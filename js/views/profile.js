@@ -246,11 +246,12 @@
           <div class="card glass overflow-hidden">
             <button type="button" data-action="open-webdav-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="indigo">
                   <i data-lucide="cloud" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
                   <p class="text-[14px] font-semibold">WebDAV 云备份</p>
+                  ${webdavCfg.lastBackupAt ? `<p class="text-[11px] truncate" style="color: var(--muted);">上次备份：${escapeHtml(webdavCfg.lastBackupAt)}</p>` : ''}
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">

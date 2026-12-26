@@ -59,6 +59,26 @@
       } catch (e) {}
     }
 
+    function syncStocktakeChrome(active) {
+      const isOn = Boolean(active);
+      if (document.body) {
+        document.body.classList.toggle('is-stocktake-mode', isOn);
+      }
+      const navWrap = document.getElementById('bottom-nav-wrap');
+      if (navWrap) {
+        navWrap.classList.toggle('is-stocktake-mode', isOn);
+      }
+    }
+
+    function getStocktakeInputDiffClass(raw, book) {
+      if (raw === undefined || raw === null || String(raw).trim() === '') return '';
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0) return 'is-diff-loss';
+      const diff = roundStockQty(num - Number(book ?? 0));
+      if (diff === 0) return 'is-diff-ok';
+      return diff > 0 ? 'is-diff-gain' : 'is-diff-loss';
+    }
+
     function resumeInventoryStocktake() {
       const draft = loadStocktakeDraft();
       if (!draft) {
@@ -95,6 +115,7 @@
       };
       const topSearchArea = document.getElementById('search-filter-area');
       if (topSearchArea) topSearchArea.classList.add('hidden');
+      syncStocktakeChrome(true);
       renderInventory();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
@@ -214,6 +235,7 @@
       };
       const topSearchArea = document.getElementById('search-filter-area');
       if (topSearchArea) topSearchArea.classList.add('hidden');
+      syncStocktakeChrome(true);
       renderInventory();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
@@ -223,6 +245,7 @@
 
     function cancelInventoryStocktake() {
       __stocktakeState = null;
+      syncStocktakeChrome(false);
       const topSearchArea = document.getElementById('search-filter-area');
       if (topSearchArea && activeTab !== 'profile' && activeTab !== 'ai') {
         topSearchArea.classList.remove('hidden');
@@ -283,7 +306,7 @@
               </div>
               <p id="stocktake-stat-sub" class="text-[11.5px] mt-1" style="color: var(--muted);">盘盈 ${stats.gainCount} · 盘亏 ${stats.lossCount}</p>
             </div>
-            <div class="flex items-center gap-3 shrink-0 text-center">
+            <div class="flex items-center gap-2.5 shrink-0 text-center">
               <div>
                 <p class="text-[10.5px]" style="color: var(--muted);">已核对</p>
                 <p id="stocktake-stat-counted" class="text-[20px] font-bold">${stats.counted}/${stats.total}</p>
@@ -292,6 +315,7 @@
                 <p class="text-[10.5px]" style="color: var(--muted);">有差异</p>
                 <p id="stocktake-stat-diff" class="text-[20px] font-bold ${stats.diffCount > 0 ? 'num-warning' : 'num-ok'}">${stats.diffCount}</p>
               </div>
+              <button type="button" data-action="stocktake-cancel" class="btn-tap glass-chip text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">退出</button>
             </div>
           </div>
           <div class="relative z-10 flex items-center">
@@ -315,12 +339,9 @@
               action: 'stocktake-filter',
               dataAttr: 'data-filter'
             })}
-            <div class="flex items-center gap-1.5">
-              <button type="button" data-action="stocktake-copy-report" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-2.5 py-1.5 rounded-full" style="color: var(--accent-deep);">
-                <i data-lucide="copy" class="w-3.5 h-3.5"></i> 复制报告
-              </button>
-              <button type="button" data-action="stocktake-cancel" class="btn-tap glass-chip text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">退出</button>
-            </div>
+            <button type="button" data-action="stocktake-copy-report" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-2.5 py-1.5 rounded-full" style="color: var(--accent-deep);">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i> 复制报告
+            </button>
           </div>
           <div class="grid grid-cols-3 gap-2 relative z-10">
             <button id="stocktake-save-draft-btn" type="button" data-action="stocktake-save-draft" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
@@ -379,7 +400,7 @@
             </div>
             <div class="flex items-center gap-1.5 shrink-0 relative z-10">
               <button type="button" data-action="stocktake-match-book" data-id="${escapeHtml(item.id)}" title="按账面确认" class="btn-tap glass-chip h-9 px-2.5 rounded-xl text-[12px] font-semibold" style="color: var(--accent-deep);">= 账面</button>
-              <input type="number" min="0" step="any" inputmode="decimal" data-stocktake-input="${escapeHtml(item.id)}" value="${escapeHtml(raw)}" placeholder="实盘" class="glass-input text-center font-bold rounded-xl" style="width: 72px; height: 36px; padding: 0 8px; font-size: 14px;" />
+              <input type="number" min="0" step="any" inputmode="decimal" data-stocktake-input="${escapeHtml(item.id)}" value="${escapeHtml(raw)}" placeholder="实盘" class="glass-input stocktake-input ${getStocktakeInputDiffClass(raw, book)} text-center font-bold rounded-xl" style="width: 72px; height: 36px; padding: 0 8px; font-size: 14px;" />
             </div>
           </article>
         `;
@@ -401,14 +422,18 @@
       const container = document.getElementById('view-inventory');
       if (state.inventory.length === 0) {
         __stocktakeState = null;
+        syncStocktakeChrome(false);
         container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">仓库是空的，点击右上角「新原料」入库第一项。</div>`;
         return;
       }
 
       if (__stocktakeState) {
+        syncStocktakeChrome(true);
         renderInventoryStocktake(container);
         return;
       }
+
+      syncStocktakeChrome(false);
 
       const lowCount = state.inventory.filter(i => Number(i.qty) <= Number(i.minQty)).length;
       const q = searchQuery.trim().toLowerCase();

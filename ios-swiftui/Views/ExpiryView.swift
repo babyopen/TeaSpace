@@ -60,14 +60,9 @@ struct ExpiryView: View {
 
                             SoftCardDivider()
 
-                            Picker("状态筛选", selection: $selectedFilter) {
-                                ForEach(filters, id: \.self) { f in
-                                    Text(f).tag(f)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            FilterBarView(options: filters, selection: $selectedFilter)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
                         }
                         .background {
                             UnifiedCardBackground(hasCustomBg: !store.state.settings.customBg.isEmpty)

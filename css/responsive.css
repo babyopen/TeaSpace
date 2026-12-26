@@ -101,9 +101,11 @@
         margin-top: 0 !important;
       }
 
-      /* 统计栏、一键复制补货清单与空状态提示跨整行显示 */
+      /* 统计栏、盘点卡片与清单、空状态提示跨整行显示 */
       #view-inventory > .grid,
       #view-expiry > .grid,
+      #view-inventory > .stocktake-summary-card,
+      #view-inventory > #stocktake-list-container,
       #view-inventory > .text-center,
       #view-expiry > .text-center,
       #view-recipes > .text-center,
@@ -174,7 +176,7 @@
         flex: 1;
         display: flex;
         flex-direction: column;
-        justify-content: center;
+        justify-content: flex-start;
       }
 
       /* 第二行：4 行 vs 4 行，等高对齐 */
@@ -231,7 +233,7 @@
 
       #search-filter-area:not(.hidden) {
         display: grid;
-        grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+        grid-template-columns: minmax(360px, 460px) minmax(0, 1fr);
         align-items: center;
         gap: 14px;
       }

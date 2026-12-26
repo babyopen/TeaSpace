@@ -282,11 +282,17 @@ struct ProfileView: View {
 
                     // 数据管理
                     profileSection("数据管理") {
-                        menuRow(icon: "icloud.and.arrow.up", color: .blue, title: "WebDAV 云备份") {
+                        let webdavLast = store.loadWebDAVConfig().config.lastBackupAt
+                        menuRow(
+                            icon: "icloud.and.arrow.up",
+                            color: .indigo,
+                            title: "WebDAV 云备份",
+                            subtitle: webdavLast.isEmpty ? nil : "上次备份：\(webdavLast)"
+                        ) {
                             showWebDAVSheet = true
                         }
                         softDivider
-                        menuRow(icon: "square.and.arrow.up", color: .green, title: "导出 JSON 备份") {
+                        menuRow(icon: "square.and.arrow.up", color: .blue, title: "导出 JSON 备份") {
                             includePrinterSecret = false
                             showExportSheet = true
                         }
@@ -488,6 +494,7 @@ struct ProfileView: View {
         icon: String,
         color: Color,
         title: String,
+        subtitle: String? = nil,
         isDestructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
@@ -498,8 +505,16 @@ struct ProfileView: View {
                     .foregroundStyle(color)
                     .frame(width: 28, height: 28)
                     .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                Text(title)
-                    .foregroundStyle(isDestructive ? Color(.systemRed) : .primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(isDestructive ? Color(.systemRed) : .primary)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -1313,17 +1328,23 @@ struct WebDAVSettingsSheet: View {
         NavigationStack {
             Form {
                 Section("服务器配置（密码存储于 Keychain）") {
-                    HStack {
-                        TextField("https://dav.jianguoyun.com/dav/", text: $config.serverUrl)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        Button("坚果云") {
+                    TextField("https://dav.jianguoyun.com/dav/", text: $config.serverUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    HStack(spacing: 8) {
+                        Button {
                             config.serverUrl = "https://dav.jianguoyun.com/dav/"
                             store.showToast("已填入坚果云地址")
+                        } label: {
+                            Text("填入坚果云")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .glassControl(in: Capsule(), interactive: true)
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.brand(for: scheme))
+                        .buttonStyle(.plain)
                     }
                     TextField("备份目录名（如 TeaSpaceBackups）", text: $config.remoteDir)
                         .textInputAutocapitalization(.never)
@@ -1390,11 +1411,11 @@ struct WebDAVSettingsSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(remoteFiles) { file in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(file.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(file.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
                                     let meta = [file.formattedSize, file.lastModified].filter { !$0.isEmpty }.joined(separator: " · ")
                                     if !meta.isEmpty {
                                         Text(meta)
@@ -1402,24 +1423,42 @@ struct WebDAVSettingsSheet: View {
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
-                                    Spacer()
-                                    Button("合并") {
+                                }
+                                HStack(spacing: 10) {
+                                    Button {
                                         runDownload(file: file, merge: true)
+                                    } label: {
+                                        Text("合并")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.brand(for: scheme))
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 6)
+                                            .contentShape(Capsule())
+                                            .glassControl(in: Capsule(), interactive: true)
                                     }
-                                    .font(.caption.weight(.semibold))
                                     .buttonStyle(.borderless)
+                                    .opacity(isBusy ? 0.5 : 1)
                                     .disabled(isBusy)
 
-                                    Button("覆盖") {
+                                    Button {
                                         runDownload(file: file, merge: false)
+                                    } label: {
+                                        Text("覆盖")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color(.systemRed))
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 6)
+                                            .contentShape(Capsule())
+                                            .glassControl(in: Capsule(), interactive: true)
                                     }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.red)
                                     .buttonStyle(.borderless)
+                                    .opacity(isBusy ? 0.5 : 1)
                                     .disabled(isBusy)
+
+                                    Spacer()
                                 }
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 4)
                         }
                     }
                 } header: {

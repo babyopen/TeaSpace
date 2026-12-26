@@ -687,37 +687,38 @@ private struct StocktakeSheet: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 12) {
-                        VStack(spacing: 2) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 4) {
                             Text("已核对")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(stats.counted)/\(scopedItems.count)")
-                                .font(.title3.bold())
+                                .font(.subheadline.bold())
+                                .monospacedDigit()
                         }
-                        .frame(maxWidth: .infinity)
-                        Divider()
-                        VStack(spacing: 2) {
+                        Text("·").foregroundStyle(.tertiary)
+                        HStack(spacing: 4) {
                             Text("盘盈")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(stats.gain)")
-                                .font(.title3.bold())
+                                .font(.subheadline.bold())
+                                .monospacedDigit()
                                 .foregroundStyle(stats.gain > 0 ? AppTheme.statusSuccess(for: scheme) : .primary)
                         }
-                        .frame(maxWidth: .infinity)
-                        Divider()
-                        VStack(spacing: 2) {
+                        Text("·").foregroundStyle(.tertiary)
+                        HStack(spacing: 4) {
                             Text("盘亏")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(stats.loss)")
-                                .font(.title3.bold())
+                                .font(.subheadline.bold())
+                                .monospacedDigit()
                                 .foregroundStyle(stats.loss > 0 ? AppTheme.statusDanger(for: scheme) : .primary)
                         }
-                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
 
                     CompactSearchField(prompt: "搜索盘点原料名、分类或单位...", text: $searchText)
 
@@ -856,6 +857,19 @@ private struct StocktakeSheet: View {
             .glassControl(in: RoundedRectangle(cornerRadius: 8), interactive: true)
             .buttonStyle(.plain)
 
+            let isFocused = focusedItemId == item.id
+            let inputBorderColor: Color = {
+                if isFocused { return AppTheme.brand(for: scheme) }
+                guard let diff else { return Color.primary.opacity(scheme == .dark ? 0.16 : 0.12) }
+                if diff == 0 { return AppTheme.statusSuccess(for: scheme).opacity(0.45) }
+                return (diff > 0 ? AppTheme.statusSuccess(for: scheme) : AppTheme.statusDanger(for: scheme)).opacity(0.6)
+            }()
+            let inputFillColor: Color = {
+                guard let diff else { return Color(.tertiarySystemFill) }
+                if diff == 0 { return AppTheme.statusSuccess(for: scheme).opacity(0.08) }
+                return (diff > 0 ? AppTheme.statusSuccess(for: scheme) : AppTheme.statusDanger(for: scheme)).opacity(0.11)
+            }()
+
             TextField("实盘", text: Binding(
                 get: { counts[item.id] ?? "" },
                 set: { counts[item.id] = $0 }
@@ -863,9 +877,13 @@ private struct StocktakeSheet: View {
             .keyboardType(.decimalPad)
             .multilineTextAlignment(.center)
             .font(.subheadline.bold())
-            .frame(width: 62)
+            .frame(width: 66)
             .padding(.vertical, 6)
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+            .background(inputFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(inputBorderColor, lineWidth: isFocused ? 1.5 : 1)
+            )
             .focused($focusedItemId, equals: item.id)
         }
         .padding(.vertical, 2)

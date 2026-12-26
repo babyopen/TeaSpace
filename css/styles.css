@@ -413,6 +413,12 @@ html, body {
       display: flex;
       animation: navMorphIn 0.28s cubic-bezier(0.22, 1.08, 0.36, 1) forwards;
     }
+    .bottom-nav-wrap.is-stocktake-mode {
+      display: none !important;
+    }
+    body.is-stocktake-mode .app-shell {
+      padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+    }
 
     @keyframes navMorphIn {
       from { opacity: 0; transform: translateY(6px) scale(0.96); }
@@ -532,8 +538,10 @@ html, body {
       display: flex;
       gap: 6px;
       overflow-x: auto;
-      padding: 2px 1px 4px;
+      padding: 2px 18px 4px 1px;
       scrollbar-width: none;
+      -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+      mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
     }
     .filter-row::-webkit-scrollbar { display: none; }
 
@@ -1780,11 +1788,30 @@ html, body {
 
     /* ========== 仓库盘点模式 ========== */
     .stocktake-summary-card,
-    .stocktake-span-full {
+    .stocktake-span-full,
+    #stocktake-list-container {
       grid-column: 1 / -1;
     }
     .stocktake-row {
       min-height: 76px;
+    }
+    .stocktake-input {
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .stocktake-input:focus {
+      border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+    .stocktake-input.is-diff-gain {
+      border-color: rgba(16, 185, 129, 0.55);
+      background-color: rgba(16, 185, 129, 0.10);
+    }
+    .stocktake-input.is-diff-loss {
+      border-color: rgba(239, 68, 68, 0.55);
+      background-color: rgba(239, 68, 68, 0.10);
+    }
+    .stocktake-input.is-diff-ok {
+      border-color: rgba(16, 185, 129, 0.32);
     }
     .stocktake-submit-btn:disabled {
       opacity: 0.48;

@@ -108,7 +108,9 @@
 
     function render() {
       applyTheme();
-      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai' || (activeTab === 'inventory' && Boolean(__stocktakeState)));
+      const isStocktakeActive = activeTab === 'inventory' && Boolean(__stocktakeState);
+      if (typeof syncStocktakeChrome === 'function') syncStocktakeChrome(isStocktakeActive);
+      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai' || isStocktakeActive);
       document.getElementById('view-recipes').classList.toggle('hidden', activeTab !== 'recipes');
       document.getElementById('view-inventory').classList.toggle('hidden', activeTab !== 'inventory');
       document.getElementById('view-expiry').classList.toggle('hidden', activeTab !== 'expiry');
@@ -681,7 +683,11 @@
           if (bookVal !== undefined) {
             __stocktakeState.counts[id] = String(bookVal);
             const input = document.querySelector(`[data-stocktake-input="${CSS.escape(id)}"]`);
-            if (input) input.value = String(bookVal);
+            if (input) {
+              input.value = String(bookVal);
+              input.classList.remove('is-diff-gain', 'is-diff-loss', 'is-diff-ok');
+              input.classList.add('is-diff-ok');
+            }
             const badgeEl = document.querySelector(`[data-stocktake-badge="${CSS.escape(id)}"]`);
             if (badgeEl) {
               const info = formatStocktakeDiffBadge(String(bookVal), bookVal);
@@ -869,6 +875,11 @@
       const itemId = inp.dataset.stocktakeInput;
       if (!itemId) return;
       __stocktakeState.counts[itemId] = inp.value;
+      inp.classList.remove('is-diff-gain', 'is-diff-loss', 'is-diff-ok');
+      if (typeof getStocktakeInputDiffClass === 'function') {
+        const diffCls = getStocktakeInputDiffClass(inp.value, __stocktakeState.bookMap[itemId]);
+        if (diffCls) inp.classList.add(diffCls);
+      }
       const badgeEl = document.querySelector(`[data-stocktake-badge="${CSS.escape(itemId)}"]`);
       if (badgeEl) {
         const info = formatStocktakeDiffBadge(inp.value, __stocktakeState.bookMap[itemId]);
