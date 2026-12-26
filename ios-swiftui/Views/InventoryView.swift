@@ -28,6 +28,9 @@ struct InventoryView: View {
     @State private var editorTarget: InventoryEditorTarget?
     @State private var showStocktake = false
     @State private var showStocktakeHistory = false
+    @State private var savedStocktakeDraft: StocktakeDraft? = StocktakeDraft.load()
+    @State private var activeResumeDraft: StocktakeDraft? = nil
+    @State private var showDiscardDraftConfirm = false
     @State private var inlineEditId: String?
     @State private var inlineQtyText = ""
     @State private var hapticTick = 0
@@ -141,6 +144,47 @@ struct InventoryView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
+
+                        if let draft = savedStocktakeDraft {
+                            let dc = draft.validCount(in: store.state.inventory)
+                            if dc > 0 {
+                                SoftCardDivider()
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("有未完成的盘点暂存")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(AppTheme.brand(for: scheme))
+                                        Text("\(draft.selectedCategory == "全部" ? "全部原料" : draft.selectedCategory) · 已核对 \(dc) 项 · \(draft.savedAt)（以暂存时账面为基准）")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Button("继续") {
+                                        activeResumeDraft = draft
+                                        showStocktake = true
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(AppTheme.onBrand(for: scheme))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(AppTheme.brand(for: scheme), in: Capsule())
+                                    .buttonStyle(.plain)
+
+                                    Button("丢弃") {
+                                        showDiscardDraftConfirm = true
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .glassControl(in: Capsule(), interactive: true)
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                            }
+                        }
                     }
                     .background {
                         UnifiedCardBackground(hasCustomBg: !store.state.settings.customBg.isEmpty)
@@ -231,15 +275,33 @@ struct InventoryView: View {
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }
-        .sheet(isPresented: $showStocktake) {
+        .sheet(isPresented: $showStocktake, onDismiss: {
+            savedStocktakeDraft = StocktakeDraft.load()
+            activeResumeDraft = nil
+        }) {
             StocktakeSheet(
                 allItems: store.state.inventory,
                 categories: store.state.settings.inventoryCategories,
-                initialCategory: (selectedFilter == "全部" || selectedFilter == "仅看缺货") ? "全部" : selectedFilter
+                initialCategory: (selectedFilter == "全部" || selectedFilter == "仅看缺货") ? "全部" : selectedFilter,
+                initialDraft: activeResumeDraft
             )
             .environmentObject(store)
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
+        }
+        .confirmationDialog(
+            "确认丢弃盘点暂存？",
+            isPresented: $showDiscardDraftConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("丢弃暂存", role: .destructive) {
+                StocktakeDraft.clear()
+                savedStocktakeDraft = nil
+                store.showToast("已丢弃盘点暂存")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("丢弃后已暂存的实盘进度无法恢复。")
         }
         .sheet(isPresented: $showStocktakeHistory) {
             StocktakeHistorySheet()
@@ -478,6 +540,44 @@ struct InventoryEditorSheet: View {
     }
 }
 
+private struct StocktakeDraft: Codable {
+    static let storageKey = "teaspace_stocktake_draft_v1"
+
+    let savedAt: String
+    let selectedCategory: String
+    let bookMap: [String: Double]
+    let counts: [String: String]
+    let filterMode: String
+
+    func validCount(in items: [InventoryItem]) -> Int {
+        let validIds = Set(items.map(\.id))
+        var count = 0
+        for (id, raw) in counts {
+            guard validIds.contains(id) else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if let v = Double(trimmed), v >= 0 { count += 1 }
+        }
+        return count
+    }
+
+    static func load() -> StocktakeDraft? {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let draft = try? JSONDecoder().decode(StocktakeDraft.self, from: data),
+              !draft.counts.isEmpty else { return nil }
+        return draft
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: storageKey)
+    }
+}
+
 private struct StocktakeSheet: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.dismiss) private var dismiss
@@ -486,18 +586,40 @@ private struct StocktakeSheet: View {
     let allItems: [InventoryItem]
     let categories: [String]
 
+    let bookMap: [String: Double]
     @State private var selectedCategory: String
-    @State private var counts: [String: String] = [:]
-    @State private var filterMode = "全部"
+    @State private var counts: [String: String]
+    @State private var filterMode: String
+    @State private var searchText = ""
     @State private var showSubmitConfirm = false
     @FocusState private var focusedItemId: String?
 
     private let filterModes = ["全部", "待盘", "差异"]
 
-    init(allItems: [InventoryItem], categories: [String], initialCategory: String = "全部") {
+    init(allItems: [InventoryItem], categories: [String], initialCategory: String = "全部", initialDraft: StocktakeDraft? = nil) {
         self.allItems = allItems
         self.categories = categories
-        _selectedCategory = State(initialValue: initialCategory)
+        var snapshot: [String: Double] = [:]
+        for item in allItems {
+            if let draftVal = initialDraft?.bookMap[item.id] {
+                snapshot[item.id] = draftVal
+            } else {
+                snapshot[item.id] = (item.qty * 100).rounded() / 100
+            }
+        }
+        self.bookMap = snapshot
+        if let draft = initialDraft {
+            let validIds = Set(allItems.map(\.id))
+            let filteredCounts = draft.counts.filter { validIds.contains($0.key) }
+            let validCats = ["全部"] + categories
+            _selectedCategory = State(initialValue: validCats.contains(draft.selectedCategory) ? draft.selectedCategory : "全部")
+            _counts = State(initialValue: filteredCounts)
+            _filterMode = State(initialValue: ["全部", "待盘", "差异"].contains(draft.filterMode) ? draft.filterMode : "全部")
+        } else {
+            _selectedCategory = State(initialValue: initialCategory)
+            _counts = State(initialValue: [:])
+            _filterMode = State(initialValue: "全部")
+        }
     }
 
     private var categoryOptions: [String] {
@@ -543,7 +665,14 @@ private struct StocktakeSheet: View {
     }
 
     private var visibleItems: [InventoryItem] {
-        scopedItems.filter { item in
+        let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        return scopedItems.filter { item in
+            if !q.isEmpty {
+                let matched = item.name.lowercased().contains(q)
+                    || item.category.lowercased().contains(q)
+                    || item.unit.lowercased().contains(q)
+                if !matched { return false }
+            }
             let actual = parsedCount(item.id)
             if filterMode == "待盘" { return actual == nil }
             if filterMode == "差异" {
@@ -590,6 +719,8 @@ private struct StocktakeSheet: View {
                     }
                     .padding(.vertical, 4)
 
+                    CompactSearchField(prompt: "搜索盘点原料名、分类或单位...", text: $searchText)
+
                     FilterBarView(options: categoryOptions, selection: $selectedCategory)
 
                     Picker("盘点筛选", selection: $filterMode) {
@@ -599,13 +730,26 @@ private struct StocktakeSheet: View {
                     }
                     .pickerStyle(.segmented)
 
-                    Button {
-                        UIPasteboard.general.string = buildReport()
-                        store.showToast("已复制盘点报告")
-                    } label: {
-                        Label("复制盘点报告（\(currentScopeLabel)）", systemImage: "doc.on.doc")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
+                    HStack(spacing: 12) {
+                        Button {
+                            saveDraftAndDismiss()
+                        } label: {
+                            Label("暂存进度", systemImage: "bookmark")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .disabled(stats.counted == 0)
+
+                        Divider().frame(height: 18)
+
+                        Button {
+                            UIPasteboard.general.string = buildReport()
+                            store.showToast("已复制盘点报告")
+                        } label: {
+                            Label("复制报告", systemImage: "doc.on.doc")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
                     }
                 }
                 .glassSheetRowBackground()
@@ -613,8 +757,8 @@ private struct StocktakeSheet: View {
                 if visibleItems.isEmpty {
                     Section {
                         ContentUnavailableView(
-                            "当前筛选下无盘点项",
-                            systemImage: "checkmark.circle"
+                            searchText.trimmingCharacters(in: .whitespaces).isEmpty ? "当前筛选下无盘点项" : "没有匹配的盘点原料",
+                            systemImage: searchText.trimmingCharacters(in: .whitespaces).isEmpty ? "checkmark.circle" : "magnifyingglass"
                         )
                         .listRowBackground(Color.clear)
                     }
@@ -642,13 +786,6 @@ private struct StocktakeSheet: View {
                     .fontWeight(.semibold)
                     .disabled(stats.counted == 0)
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("完成") {
-                        focusedItemId = nil
-                    }
-                    .fontWeight(.semibold)
-                }
             }
             .confirmationDialog(
                 "确认提交盘点结果？",
@@ -657,6 +794,9 @@ private struct StocktakeSheet: View {
             ) {
                 Button("确认提交") {
                     commitStocktake()
+                }
+                Button("暂存进度，稍后继续") {
+                    saveDraftAndDismiss()
                 }
                 Button("取消", role: .cancel) {}
             } message: {
@@ -698,6 +838,10 @@ private struct StocktakeSheet: View {
                         .foregroundStyle(.secondary)
                     StatusBadge(text: badgeText, color: badgeColor)
                 }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                focusedItemId = nil
             }
 
             Spacer(minLength: 4)
@@ -753,6 +897,26 @@ private struct StocktakeSheet: View {
         return lines.joined(separator: "\n")
     }
 
+    private func saveDraftAndDismiss() {
+        let s = stats
+        guard s.counted > 0 else {
+            store.showToast("请至少核对 1 项原料后再暂存")
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        let draft = StocktakeDraft(
+            savedAt: formatter.string(from: Date()),
+            selectedCategory: selectedCategory,
+            bookMap: bookMap,
+            counts: counts,
+            filterMode: filterMode
+        )
+        draft.save()
+        store.showToast("已暂存盘点进度（已核对 \(s.counted) 项），可随时继续")
+        dismiss()
+    }
+
     private func commitStocktake() {
         let s = stats
         var diffs: [StocktakeDiffItem] = []
@@ -782,6 +946,7 @@ private struct StocktakeSheet: View {
             diffs: diffs
         )
         store.addStocktakeLog(record)
+        StocktakeDraft.clear()
         store.showToast(s.diff > 0
             ? "盘点完成：核对 \(s.counted) 项，更新 \(s.diff) 项（已留档）"
             : "盘点完成：核对 \(s.counted) 项，账实相符（已留档）")

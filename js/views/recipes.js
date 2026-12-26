@@ -219,7 +219,7 @@
           pillClass: 'cup-size-pill'
         });
         return `
-          <article class="card glass">
+          <article class="card glass" data-recipe-id="${escapeHtml(r.id)}">
             <div class="p-4 flex items-start justify-between gap-3 relative z-10">
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" class="w-full text-left flex items-center gap-2 flex-wrap">
@@ -366,6 +366,16 @@
       }
     }
 
+    function renderFormulaCreateSwitcher(activeKind) {
+      const isRecipe = activeKind === 'recipe';
+      return `
+        <div class="grid grid-cols-2 gap-1 p-1 rounded-full" style="background: rgba(120, 120, 128, 0.14);">
+          <button type="button" data-action="switch-create-formula" data-kind="recipe" class="cup-size-pill py-1.5 text-[13px] font-semibold ${isRecipe ? 'is-active' : ''}">饮品配方</button>
+          <button type="button" data-action="switch-create-formula" data-kind="kb" class="cup-size-pill py-1.5 text-[13px] font-semibold ${!isRecipe ? 'is-active' : ''}">备料配方</button>
+        </div>
+      `;
+    }
+
     function openRecipeModal(recipe) {
       const isEdit = Boolean(recipe);
       const title = document.getElementById('modal-title');
@@ -383,7 +393,7 @@
       showCustomSizeRow = false;
       snippetInputTarget = null;
 
-      form.dataset.mode = isEdit ? 'edit-recipe' : 'create';
+      form.dataset.mode = isEdit ? 'edit-recipe' : 'create-recipe';
       if (isEdit) {
         form.dataset.editId = recipe.id;
       } else {
@@ -393,6 +403,7 @@
       title.textContent = isEdit ? '编辑配方' : '新增配方';
 
       form.innerHTML = `
+        ${!isEdit ? renderFormulaCreateSwitcher('recipe') : ''}
         <div class="space-y-3">
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">饮品名称 *</label>

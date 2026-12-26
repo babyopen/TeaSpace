@@ -10,6 +10,7 @@ struct ProfileView: View {
     @State private var showPrinterSheet = false
     @State private var showAISettingsSheet = false
     @State private var activeCategoryDomain: CategoryDomainSheet?
+    @State private var showWebDAVSheet = false
     @State private var showExportSheet = false
     @State private var includePrinterSecret = false
     @State private var showImporter = false
@@ -281,6 +282,10 @@ struct ProfileView: View {
 
                     // 数据管理
                     profileSection("数据管理") {
+                        menuRow(icon: "icloud.and.arrow.up", color: .blue, title: "WebDAV 云备份") {
+                            showWebDAVSheet = true
+                        }
+                        softDivider
                         menuRow(icon: "square.and.arrow.up", color: .green, title: "导出 JSON 备份") {
                             includePrinterSecret = false
                             showExportSheet = true
@@ -353,6 +358,11 @@ struct ProfileView: View {
         }
         .sheet(item: $activeCategoryDomain) { item in
             CategoryManagerSheet(domain: item.domain, title: item.title)
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+        }
+        .sheet(isPresented: $showWebDAVSheet) {
+            WebDAVSettingsSheet()
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
         }
@@ -1284,3 +1294,252 @@ private struct JSONDocumentPicker: UIViewControllerRepresentable {
 }
 
 
+
+
+struct WebDAVSettingsSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var config = WebDAVConfig()
+    @State private var password = ""
+    @State private var isBusy = false
+    @State private var statusResult: (ok: Bool, message: String)? = nil
+    @State private var remoteFiles: [WebDAVRemoteFile] = []
+    @State private var pendingRestore: (file: WebDAVRemoteFile, data: Data, merge: Bool)? = nil
+    @State private var showRestoreAlert = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("服务器配置（密码存储于 Keychain）") {
+                    HStack {
+                        TextField("https://dav.jianguoyun.com/dav/", text: $config.serverUrl)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Button("坚果云") {
+                            config.serverUrl = "https://dav.jianguoyun.com/dav/"
+                            store.showToast("已填入坚果云地址")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.brand(for: scheme))
+                    }
+                    TextField("备份目录名（如 TeaSpaceBackups）", text: $config.remoteDir)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("账号 / 邮箱", text: $config.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("密码 / 第三方应用密码", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Toggle("备份时包含自定义背景图", isOn: $config.includeCustomBg)
+                }
+                .glassSheetRowBackground()
+
+                Section {
+                    Button {
+                        runTest()
+                    } label: {
+                        HStack {
+                            Label("测试连接", systemImage: "wifi")
+                            if isBusy { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(isBusy)
+
+                    Button {
+                        runUpload()
+                    } label: {
+                        Label("立即上传备份", systemImage: "icloud.and.arrow.up")
+                    }
+                    .disabled(isBusy)
+                } header: {
+                    if !config.lastBackupAt.isEmpty {
+                        Text("上次备份：\(config.lastBackupAt)")
+                    }
+                } footer: {
+                    Text("公网地址仅支持 HTTPS（局域网 NAS 支持 HTTP）。上传时会自动剔除飞鹅云 UKEY 与 AI API Key。")
+                }
+                .glassSheetRowBackground()
+
+                if let statusResult {
+                    Section("状态") {
+                        Label(
+                            statusResult.message,
+                            systemImage: statusResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(statusResult.ok ? .green : .red)
+                    }
+                    .glassSheetRowBackground()
+                }
+
+                Section {
+                    Button {
+                        runRefreshList()
+                    } label: {
+                        Label("刷新云端备份列表", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isBusy)
+
+                    if remoteFiles.isEmpty {
+                        Text("暂无已读取的云端备份")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(remoteFiles) { file in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(file.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    let meta = [file.formattedSize, file.lastModified].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    if !meta.isEmpty {
+                                        Text(meta)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("合并") {
+                                        runDownload(file: file, merge: true)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderless)
+                                    .disabled(isBusy)
+
+                                    Button("覆盖") {
+                                        runDownload(file: file, merge: false)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.red)
+                                    .buttonStyle(.borderless)
+                                    .disabled(isBusy)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } header: {
+                    Text("云端备份列表")
+                }
+                .glassSheetRowBackground()
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("WebDAV 云备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        _ = store.saveWebDAVConfig(config, password: password)
+                        store.showToast("WebDAV 配置已保存")
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                let loaded = store.loadWebDAVConfig()
+                config = loaded.config
+                password = loaded.password
+            }
+            .alert(
+                pendingRestore?.merge == true ? "增量合并云端备份" : "覆盖恢复云端备份",
+                isPresented: $showRestoreAlert
+            ) {
+                if let p = pendingRestore {
+                    Button(p.merge ? "确认合并" : "确认覆盖", role: p.merge ? nil : .destructive) {
+                        _ = store.importJSON(p.data, merge: p.merge)
+                        pendingRestore = nil
+                        dismiss()
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    pendingRestore = nil
+                }
+            } message: {
+                if let p = pendingRestore {
+                    if p.merge {
+                        Text("将保留本地已有数据，并从「\(p.file.name)」合并新增的配方、原料、效期、备料与分类。")
+                    } else {
+                        Text("将用「\(p.file.name)」覆盖当前所有门店数据，未备份的本地修改会被替换。")
+                    }
+                }
+            }
+        }
+    }
+
+    private func runTest() {
+        let saved = store.saveWebDAVConfig(config, password: password)
+        config = saved
+        isBusy = true
+        statusResult = nil
+        Task {
+            let res = await store.testWebDAVConnection(saved, password: password)
+            await MainActor.run {
+                statusResult = res
+                isBusy = false
+            }
+        }
+    }
+
+    private func runUpload() {
+        isBusy = true
+        statusResult = (true, "正在上传备份…")
+        Task {
+            let res = await store.uploadWebDAVBackup(config, password: password)
+            var refreshedFiles: [WebDAVRemoteFile]? = nil
+            if res.ok {
+                let listRes = await store.listWebDAVBackups(config, password: password)
+                if listRes.ok {
+                    refreshedFiles = listRes.files
+                }
+            }
+            await MainActor.run {
+                statusResult = (res.ok, res.message)
+                if let t = res.lastBackupAt { config.lastBackupAt = t }
+                if let files = refreshedFiles { remoteFiles = files }
+                isBusy = false
+                if res.ok {
+                    store.showToast("已上传云端备份")
+                }
+            }
+        }
+    }
+
+    private func runRefreshList() {
+        let saved = store.saveWebDAVConfig(config, password: password)
+        config = saved
+        isBusy = true
+        Task {
+            let res = await store.listWebDAVBackups(saved, password: password)
+            await MainActor.run {
+                statusResult = (res.ok, res.message)
+                if res.ok { remoteFiles = res.files }
+                isBusy = false
+            }
+        }
+    }
+
+    private func runDownload(file: WebDAVRemoteFile, merge: Bool) {
+        isBusy = true
+        statusResult = (true, "正在下载 \(file.name)…")
+        Task {
+            let res = await store.downloadWebDAVBackup(url: file.url, username: config.username, password: password)
+            await MainActor.run {
+                isBusy = false
+                if res.ok, let data = res.data {
+                    statusResult = (true, "已下载 \(file.name)")
+                    pendingRestore = (file: file, data: data, merge: merge)
+                    showRestoreAlert = true
+                } else {
+                    statusResult = (false, res.message)
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum FormulaCreateKind: String, CaseIterable, Identifiable {
+    case recipe = "饮品配方"
+    case prep = "备料配方"
+    var id: String { rawValue }
+}
+
 private enum RecipeEditorTarget: Identifiable {
     case create
     case edit(Recipe)
@@ -28,6 +34,8 @@ struct RecipesView: View {
 
     @State private var expandedId: String?
     @State private var editorTarget: RecipeEditorTarget?
+    @State private var createKind: FormulaCreateKind = .recipe
+    @State private var sharedCreateTitle = ""
     @State private var pendingDeleteRecipe: Recipe?
     @State private var historyRecipeId: String?
 
@@ -131,6 +139,8 @@ struct RecipesView: View {
                     .buttonStyle(.plain)
 
                     GlassAddButton(accessibilityLabel: "新增配方") {
+                        createKind = .recipe
+                        sharedCreateTitle = ""
                         editorTarget = .create
                     }
                 }
@@ -145,13 +155,30 @@ struct RecipesView: View {
             }
         }
         .sheet(item: $editorTarget) { target in
-            RecipeEditorSheet(
-                existing: target.existing,
-                categories: store.state.settings.recipeCategories
-            ) { saved in
-                store.upsertRecipe(saved)
-            } onDelete: { id in
-                store.deleteRecipe(id)
+            Group {
+                if target.existing == nil && createKind == .prep {
+                    PrepEditorSheet(
+                        existing: nil,
+                        categories: store.state.settings.prepCategories,
+                        createKind: $createKind,
+                        sharedTitle: $sharedCreateTitle
+                    ) { saved in
+                        store.upsertSop(saved)
+                    } onDelete: { id in
+                        store.deleteSop(id)
+                    }
+                } else {
+                    RecipeEditorSheet(
+                        existing: target.existing,
+                        categories: store.state.settings.recipeCategories,
+                        createKind: target.existing == nil ? $createKind : nil,
+                        sharedTitle: target.existing == nil ? $sharedCreateTitle : nil
+                    ) { saved in
+                        store.upsertRecipe(saved)
+                    } onDelete: { id in
+                        store.deleteRecipe(id)
+                    }
+                }
             }
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
@@ -212,6 +239,7 @@ struct RecipesView: View {
         if collapsingAbove {
             // 等待上方卡片收起布局更新后，将被点开的卡片标题拉回搜索栏下方可视区
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard expandedId == id else { return }
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                     scrollProxy.scrollTo(id, anchor: .top)
                 }
@@ -348,6 +376,8 @@ struct RecipeEditorSheet: View {
 
     let existing: Recipe?
     let categories: [String]
+    var createKind: Binding<FormulaCreateKind>? = nil
+    var sharedTitle: Binding<String>? = nil
     let onSave: (Recipe) -> Void
     let onDelete: (String) -> Void
 
@@ -406,11 +436,15 @@ struct RecipeEditorSheet: View {
     init(
         existing: Recipe?,
         categories: [String],
+        createKind: Binding<FormulaCreateKind>? = nil,
+        sharedTitle: Binding<String>? = nil,
         onSave: @escaping (Recipe) -> Void,
         onDelete: @escaping (String) -> Void
     ) {
         self.existing = existing
         self.categories = categories
+        self.createKind = createKind
+        self.sharedTitle = sharedTitle
         self.onSave = onSave
         self.onDelete = onDelete
 
@@ -425,7 +459,7 @@ struct RecipeEditorSheet: View {
                     : r.variants
             )
         } else {
-            _name = State(initialValue: "")
+            _name = State(initialValue: sharedTitle?.wrappedValue ?? "")
             _category = State(initialValue: categories.first ?? "奶茶系列")
             _favorite = State(initialValue: false)
             _variants = State(initialValue: [CupVariant(size: "中杯", ingredients: "", steps: "")])
@@ -445,6 +479,18 @@ struct RecipeEditorSheet: View {
             onDelete: existing.map { r in { onDelete(r.id) } },
             dismissKeyboardAction: { focusedField = nil }
         ) {
+            if existing == nil, let kindBinding = createKind {
+                Section {
+                    Picker("新增类型", selection: kindBinding) {
+                        ForEach(FormulaCreateKind.allCases) { kind in
+                            Text(kind.rawValue).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
             basicInfoSection
             variantSection
                 .glassSheetRowBackground()
@@ -560,6 +606,11 @@ struct RecipeEditorSheet: View {
         Section("基本信息") {
             TextField("饮品名称 *", text: $name)
                 .focused($focusedField, equals: .name)
+                .onChange(of: name) { _, newValue in
+                    if existing == nil {
+                        sharedTitle?.wrappedValue = newValue
+                    }
+                }
             Picker("分类", selection: $category) {
                 ForEach(displayCategories, id: \.self) { cat in
                     Text(cat).tag(cat)

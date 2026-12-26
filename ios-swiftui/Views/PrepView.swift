@@ -26,8 +26,10 @@ struct PrepView: View {
 
     @State private var searchText = ""
     @State private var selectedFilter = "全部"
-    @State private var expandedIds: Set<String> = []
+    @State private var expandedId: String?
     @State private var editorTarget: PrepEditorTarget?
+    @State private var createKind: FormulaCreateKind = .prep
+    @State private var sharedCreateTitle = ""
     @State private var historyDocId: String?
 
     private var filters: [String] {
@@ -48,6 +50,7 @@ struct PrepView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         List {
             Section {
                 FilterBarView(options: filters, selection: $selectedFilter)
@@ -67,10 +70,12 @@ struct PrepView: View {
             } else {
                 ForEach(filteredDocs) { doc in
                     Section {
-                        prepRow(doc)
+                        prepRow(doc, scrollProxy: scrollProxy)
+                            .id(doc.id)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     store.deleteSop(doc.id)
+                                    if expandedId == doc.id { expandedId = nil }
                                 } label: {
                                     Label("删除", systemImage: "trash")
                                 }
@@ -109,6 +114,8 @@ struct PrepView: View {
                 CompactSearchField(prompt: "搜索备料名称或步骤...", text: $searchText)
 
                 GlassAddButton(accessibilityLabel: "新增备料") {
+                    createKind = .prep
+                    sharedCreateTitle = ""
                     editorTarget = .create
                 }
             }
@@ -117,14 +124,32 @@ struct PrepView: View {
             .padding(.bottom, 12)
             .topBarBackdrop()
         }
+        }
         .sheet(item: $editorTarget) { target in
-            PrepEditorSheet(
-                existing: target.existing,
-                categories: store.state.settings.prepCategories
-            ) { saved in
-                store.upsertSop(saved)
-            } onDelete: { id in
-                store.deleteSop(id)
+            Group {
+                if target.existing == nil && createKind == .recipe {
+                    RecipeEditorSheet(
+                        existing: nil,
+                        categories: store.state.settings.recipeCategories,
+                        createKind: $createKind,
+                        sharedTitle: $sharedCreateTitle
+                    ) { saved in
+                        store.upsertRecipe(saved)
+                    } onDelete: { id in
+                        store.deleteRecipe(id)
+                    }
+                } else {
+                    PrepEditorSheet(
+                        existing: target.existing,
+                        categories: store.state.settings.prepCategories,
+                        createKind: target.existing == nil ? $createKind : nil,
+                        sharedTitle: target.existing == nil ? $sharedCreateTitle : nil
+                    ) { saved in
+                        store.upsertSop(saved)
+                    } onDelete: { id in
+                        store.deleteSop(id)
+                    }
+                }
             }
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
@@ -144,8 +169,8 @@ struct PrepView: View {
         }
     }
 
-    private func prepRow(_ doc: SopDoc) -> some View {
-        let isExpanded = expandedIds.contains(doc.id)
+    private func prepRow(_ doc: SopDoc, scrollProxy: ScrollViewProxy) -> some View {
+        let isExpanded = expandedId == doc.id
         let activePortion = store.selectedPortions[doc.id] ?? doc.variants.first?.size ?? ""
         let activeVariant = doc.variants.first(where: { $0.size == activePortion }) ?? doc.variants.first
 
@@ -153,7 +178,7 @@ struct PrepView: View {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
-                        toggleExpand(doc.id)
+                        toggleExpand(doc.id, scrollProxy: scrollProxy)
                     } label: {
                         HStack(spacing: 8) {
                             Text(doc.title)
@@ -195,7 +220,7 @@ struct PrepView: View {
                 }
 
                 Button {
-                    toggleExpand(doc.id)
+                    toggleExpand(doc.id, scrollProxy: scrollProxy)
                 } label: {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
@@ -270,12 +295,30 @@ struct PrepView: View {
         .padding(.vertical, 4)
     }
 
-    private func toggleExpand(_ id: String) {
+    private func toggleExpand(_ id: String, scrollProxy: ScrollViewProxy) {
+        let previousId = expandedId
+        let isOpening = previousId != id
+        let collapsingAbove: Bool
+        if isOpening,
+           let prevId = previousId,
+           let prevIdx = filteredDocs.firstIndex(where: { $0.id == prevId }),
+           let nextIdx = filteredDocs.firstIndex(where: { $0.id == id }) {
+            collapsingAbove = prevIdx < nextIdx
+        } else {
+            collapsingAbove = false
+        }
+
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            if expandedIds.contains(id) {
-                expandedIds.remove(id)
-            } else {
-                expandedIds.insert(id)
+            expandedId = isOpening ? id : nil
+        }
+
+        if collapsingAbove {
+            // 等待上方卡片收起布局更新后，将被点开的卡片标题拉回搜索栏下方可视区
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard expandedId == id else { return }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    scrollProxy.scrollTo(id, anchor: .top)
+                }
             }
         }
     }
@@ -380,6 +423,8 @@ struct PrepEditorSheet: View {
 
     let existing: SopDoc?
     let categories: [String]
+    var createKind: Binding<FormulaCreateKind>? = nil
+    var sharedTitle: Binding<String>? = nil
     let onSave: (SopDoc) -> Void
     let onDelete: (String) -> Void
 
@@ -395,6 +440,7 @@ struct PrepEditorSheet: View {
     @State private var variants: [PrepVariant]
     @State private var activeVariantIndex = 0
     @State private var newPortionName = ""
+    @State private var showAddPortion = false
     @State private var showSaveVersionAlert = false
     @State private var newVersionNote = ""
 
@@ -402,13 +448,22 @@ struct PrepEditorSheet: View {
         if let existing {
             return title != existing.title
                 || category != existing.category
+                || storage != existing.storage
+                || shelfLife != existing.shelfLife
+                || yieldInfo != existing.yieldInfo
                 || content != existing.content
                 || tips != existing.tips
                 || vessel != existing.vessel
                 || utensils != existing.utensils
+                || variants != existing.variants
         }
         return !title.trimmingCharacters(in: .whitespaces).isEmpty
             || !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !variants.isEmpty
+            || !storage.trimmingCharacters(in: .whitespaces).isEmpty
+            || !shelfLife.trimmingCharacters(in: .whitespaces).isEmpty
+            || !yieldInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !tips.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var displayCategories: [String] {
@@ -421,11 +476,15 @@ struct PrepEditorSheet: View {
     init(
         existing: SopDoc?,
         categories: [String],
+        createKind: Binding<FormulaCreateKind>? = nil,
+        sharedTitle: Binding<String>? = nil,
         onSave: @escaping (SopDoc) -> Void,
         onDelete: @escaping (String) -> Void
     ) {
         self.existing = existing
         self.categories = categories
+        self.createKind = createKind
+        self.sharedTitle = sharedTitle
         self.onSave = onSave
         self.onDelete = onDelete
 
@@ -441,7 +500,7 @@ struct PrepEditorSheet: View {
             _tips = State(initialValue: d.tips)
             _variants = State(initialValue: d.variants)
         } else {
-            _title = State(initialValue: "")
+            _title = State(initialValue: sharedTitle?.wrappedValue ?? "")
             _category = State(initialValue: categories.first ?? ShopState.defaultPrepCategories[0])
             _storage = State(initialValue: "")
             _shelfLife = State(initialValue: "")
@@ -468,8 +527,25 @@ struct PrepEditorSheet: View {
             },
             onDelete: existing.map { d in { onDelete(d.id) } }
         ) {
+            if existing == nil, let kindBinding = createKind {
+                Section {
+                    Picker("新增类型", selection: kindBinding) {
+                        ForEach(FormulaCreateKind.allCases) { kind in
+                            Text(kind.rawValue).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
             Section("基本信息") {
                 TextField("备料标题 *", text: $title)
+                    .onChange(of: title) { _, newValue in
+                        if existing == nil {
+                            sharedTitle?.wrappedValue = newValue
+                        }
+                    }
                 Picker("分类", selection: $category) {
                     ForEach(displayCategories, id: \.self) { cat in
                         Text(cat).tag(cat)
@@ -481,67 +557,75 @@ struct PrepEditorSheet: View {
             .glassSheetRowBackground()
 
             Section("多份量配比（可选）") {
-                if !variants.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(variants.indices, id: \.self) { idx in
-                                let isActive = activeVariantIndex == idx
-                                Button {
-                                    activeVariantIndex = idx
-                                } label: {
-                                    Text(variants[idx].size)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background {
-                                            if isActive {
-                                                Capsule().fill(AppTheme.brand(for: scheme))
-                                            }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(variants.indices, id: \.self) { idx in
+                            let isActive = activeVariantIndex == idx
+                            Button {
+                                activeVariantIndex = idx
+                            } label: {
+                                Text(variants[idx].size)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background {
+                                        if isActive {
+                                            Capsule().fill(AppTheme.brand(for: scheme))
                                         }
-                                        .conditionalGlassPill(!isActive)
-                                }
-                                .buttonStyle(.plain)
+                                    }
+                                    .conditionalGlassPill(!isActive)
                             }
+                            .buttonStyle(.plain)
                         }
-                    }
-                }
 
-                HStack {
-                    TextField("新增份量（如：1份 / 2份）", text: $newPortionName)
-                    Button("添加") {
-                        let s = newPortionName.trimmingCharacters(in: .whitespaces)
-                        guard !s.isEmpty, !variants.contains(where: { $0.size == s }) else { return }
-                        variants.append(PrepVariant(size: s, ingredients: "", yieldInfo: ""))
-                        activeVariantIndex = variants.count - 1
-                        newPortionName = ""
+                        Button {
+                            newPortionName = ""
+                            showAddPortion = true
+                        } label: {
+                            Label("添加份量", systemImage: "plus")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .glassControl(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .disabled(newPortionName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .padding(.vertical, 2)
                 }
 
                 if variants.indices.contains(activeVariantIndex) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("【\(variants[activeVariantIndex].size)】配比明细")
-                                .font(.caption.weight(.semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("移除该份量", role: .destructive) {
                                 variants.remove(at: activeVariantIndex)
                                 activeVariantIndex = max(0, activeVariantIndex - 1)
                             }
-                            .font(.caption)
+                            .font(.subheadline)
                         }
                         TextEditor(text: $variants[activeVariantIndex].ingredients)
-                            .frame(minHeight: 72)
+                            .font(.body)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .frame(minHeight: 88)
+                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("【\(variants[activeVariantIndex].size)】参考出杯")
-                            .font(.caption.weight(.semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                         TextEditor(text: $variants[activeVariantIndex].yieldInfo)
-                            .frame(minHeight: 54)
+                            .font(.body)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .frame(minHeight: 68)
+                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
             }
@@ -591,6 +675,24 @@ struct PrepEditorSheet: View {
             }
         } message: {
             Text("将先把当前已保存的 v\(existing?.currentVersion ?? 1) 存入历史，再写入新内容为 v\((existing?.currentVersion ?? 1) + 1)。")
+        }
+        .alert("新增份量", isPresented: $showAddPortion) {
+            TextField("如：1份 / 2份", text: $newPortionName)
+            Button("添加") {
+                let s = newPortionName.trimmingCharacters(in: .whitespaces)
+                if !s.isEmpty && !variants.contains(where: { $0.size == s }) {
+                    let baseIngredients = variants.first?.ingredients ?? ""
+                    let baseYield = variants.first?.yieldInfo ?? ""
+                    variants.append(PrepVariant(size: s, ingredients: baseIngredients, yieldInfo: baseYield))
+                    activeVariantIndex = variants.count - 1
+                }
+                newPortionName = ""
+            }
+            Button("取消", role: .cancel) {
+                newPortionName = ""
+            }
+        } message: {
+            Text(variants.isEmpty ? "输入份量名称后点击添加。" : "输入份量名称后点击添加，将自动沿用首份的配比明细与参考出杯。")
         }
     }
 

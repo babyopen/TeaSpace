@@ -4,6 +4,14 @@
  * 从 js/app.js 拆分出来，需在 js/app.js 之后加载。
  */
 
+    document.getElementById('modal-form').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target && e.target.id === 'new-prep-portion-input') {
+        e.preventDefault();
+        addDraftPrepVariant(e.target.value);
+        e.target.value = '';
+      }
+    });
+
     document.getElementById('modal-form').addEventListener('input', (e) => {
       if (e.target && e.target.name === 'shelfLifeValue') {
         updateExpiryPreview();
@@ -11,6 +19,21 @@
       }
       if (e.target && e.target.id === 'print-copies-input') {
         syncPrintCopiesUI(e.target.value);
+        return;
+      }
+      const pfield = e.target.dataset && e.target.dataset.pfield;
+      const pidx = Number(e.target.dataset && e.target.dataset.index);
+      if (pfield && Number.isInteger(pidx) && typeof draftPrepVariants !== 'undefined' && draftPrepVariants[pidx]) {
+        draftPrepVariants[pidx][pfield] = e.target.value;
+        if (pfield === 'size') {
+          const tabBtn = document.querySelector(`#prep-variant-tabs-row [data-index="${pidx}"]`);
+          const sizeHeading = String(e.target.value || '').trim() || '未命名';
+          if (tabBtn) tabBtn.textContent = sizeHeading;
+          const ingLabel = document.querySelector('#prep-variant-editor-list [data-prep-label="ingredients"]');
+          const yieldLabel = document.querySelector('#prep-variant-editor-list [data-prep-label="yieldInfo"]');
+          if (ingLabel) ingLabel.textContent = `【${sizeHeading}】配比明细`;
+          if (yieldLabel) yieldLabel.textContent = `【${sizeHeading}】参考出杯`;
+        }
         return;
       }
       const field = e.target.dataset && e.target.dataset.vfield;
@@ -120,6 +143,159 @@
             });
           }
         });
+      } else if (action === 'webdav-fill-jianguoyun') {
+        const inp = document.getElementById('webdav-server-input');
+        if (inp) {
+          inp.value = 'https://dav.jianguoyun.com/dav/';
+          showToast('已填入坚果云 WebDAV 地址');
+        }
+      } else if (action === 'webdav-toggle-bg') {
+        const inp = document.getElementById('webdav-include-bg-input');
+        const next = !(inp && inp.value === '1');
+        if (inp) inp.value = next ? '1' : '0';
+        btn.classList.toggle('is-on', next);
+        btn.setAttribute('aria-checked', next ? 'true' : 'false');
+      } else if (action === 'webdav-test') {
+        const draft = readDraftWebDavFromForm();
+        const box = document.getElementById('webdav-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在测试 WebDAV 连接…';
+        }
+        testWebDavConnection(draft).then((res) => {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.textContent = res.msg;
+          }
+          showToast(res.ok ? 'WebDAV 连接成功' : res.msg);
+        });
+      } else if (action === 'webdav-upload') {
+        const draft = readDraftWebDavFromForm();
+        const box = document.getElementById('webdav-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在上传备份到云端…';
+        }
+        uploadWebDavBackup(draft).then((res) => {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.textContent = res.msg;
+          }
+          showToast(res.msg);
+          if (res.ok) {
+            renderProfile();
+            listWebDavBackups(draft).then((lr) => {
+              if (lr.ok) renderWebDavRemoteList(lr.files);
+            });
+          }
+        });
+      } else if (action === 'webdav-list') {
+        const draft = readDraftWebDavFromForm();
+        const box = document.getElementById('webdav-status-box');
+        const listBox = document.getElementById('webdav-remote-list');
+        if (listBox) listBox.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--muted);">正在读取云端备份…</p>`;
+        listWebDavBackups(draft).then((res) => {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.textContent = res.msg;
+          }
+          if (res.ok) {
+            renderWebDavRemoteList(res.files);
+          } else if (listBox) {
+            listBox.innerHTML = `<p class="text-[12px] text-center py-2" style="color: #C81E1E;">读取失败</p>`;
+          }
+        });
+      } else if (action === 'webdav-restore-merge' || action === 'webdav-restore-replace') {
+        const idx = Number(btn.dataset.index);
+        const file = __webdavRemoteFiles && __webdavRemoteFiles[idx];
+        if (!file) return;
+        const isMerge = action === 'webdav-restore-merge';
+        const draft = readDraftWebDavFromForm();
+        const box = document.getElementById('webdav-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = `正在下载 ${file.name}…`;
+        }
+        downloadWebDavBackup(draft, file.url).then((res) => {
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.msg;
+            }
+            showToast(res.msg);
+            return;
+          }
+          if (isMerge) {
+            const merged = mergeImportState(state, res.data);
+            if (!merged) {
+              showToast('云端备份格式无效');
+              return;
+            }
+            const { state: nextState, added } = merged;
+            openConfirmDialog({
+              title: '增量合并云端备份',
+              message: `从「${file.name}」合并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项。`,
+              confirmText: '确认合并',
+              icon: 'cloud-download',
+              onConfirm: () => {
+                const prev = state;
+                state = nextState;
+                if (!saveState()) {
+                  state = prev;
+                  return;
+                }
+                closeModal();
+                render();
+                showToast(`已从云端合并新增 ${added.recipes} 配方 / ${added.inventory} 原料`);
+              }
+            });
+          } else {
+            const clean = sanitizeState(res.data);
+            if (!clean) {
+              showToast('云端备份格式无效');
+              return;
+            }
+            openConfirmDialog({
+              title: '覆盖恢复云端备份',
+              message: `将用「${file.name}」覆盖当前数据（配方 ${clean.recipes.length} 款、原料 ${clean.inventory.length} 项、效期 ${clean.batches.length} 条）。`,
+              confirmText: '确认覆盖',
+              icon: 'cloud-download',
+              onConfirm: () => {
+                const prev = state;
+                const prevSizes = selectedSizes;
+                const prevBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
+                const prevBgCleared = Boolean(state.settings && state.settings.customBgCleared);
+                state = clean;
+                selectedSizes = {};
+                if (clean.settings.customBg) {
+                  state.settings.customBgCleared = false;
+                } else {
+                  state.settings.customBg = prevBg;
+                  state.settings.customBgCleared = prevBgCleared;
+                }
+                if (!saveState()) {
+                  state = prev;
+                  selectedSizes = prevSizes;
+                  return;
+                }
+                if (clean.settings.customBg) {
+                  window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
+                  saveCustomBg(clean.settings.customBg);
+                }
+                closeModal();
+                render();
+                showToast('已从云端覆盖恢复数据');
+              }
+            });
+          }
+        });
       } else if (action === 'goto-printer-settings') {
         openPrinterSettingsModal();
       } else if (action === 'toggle-recipe-favorite') {
@@ -128,6 +304,90 @@
         if (hiddenInput) hiddenInput.value = draftFavorite ? '1' : '0';
         btn.classList.toggle('is-on', draftFavorite);
         btn.setAttribute('aria-checked', draftFavorite ? 'true' : 'false');
+      } else if (action === 'switch-create-formula') {
+        const nextKind = btn.dataset.kind;
+        const form = document.getElementById('modal-form');
+        const curNameEl = form ? (form.querySelector('input[name="name"]') || form.querySelector('input[name="title"]')) : null;
+        const typedName = curNameEl ? String(curNameEl.value || '') : '';
+        if (nextKind === 'kb' && typeof openKbModal === 'function') {
+          openKbModal(null);
+          const nextTitleEl = form ? form.querySelector('input[name="title"]') : null;
+          if (nextTitleEl && typedName) nextTitleEl.value = typedName;
+        } else if (nextKind === 'recipe' && typeof openRecipeModal === 'function') {
+          openRecipeModal(null);
+          const nextNameEl = form ? form.querySelector('input[name="name"]') : null;
+          if (nextNameEl && typedName) nextNameEl.value = typedName;
+        }
+      } else if (action === 'switch-draft-prep-variant') {
+        const idx = Number(btn.dataset.index);
+        if (Number.isInteger(idx) && idx >= 0 && idx < draftPrepVariants.length) {
+          activeDraftPrepVariantIndex = idx;
+          renderPrepVariantEditorList();
+        }
+      } else if (action === 'toggle-prep-portion-row') {
+        showAddPrepPortionRow = !showAddPrepPortionRow;
+        const rowEl = document.getElementById('prep-add-portion-row');
+        if (rowEl) {
+          rowEl.classList.toggle('hidden', !showAddPrepPortionRow);
+          if (showAddPrepPortionRow) {
+            const inp = document.getElementById('new-prep-portion-input');
+            if (inp) inp.focus();
+          }
+        }
+      } else if (action === 'cancel-prep-portion-row') {
+        showAddPrepPortionRow = false;
+        const rowEl = document.getElementById('prep-add-portion-row');
+        if (rowEl) rowEl.classList.add('hidden');
+        const inp = document.getElementById('new-prep-portion-input');
+        if (inp) inp.value = '';
+      } else if (action === 'add-prep-portion') {
+        const inp = document.getElementById('new-prep-portion-input');
+        if (inp) {
+          addDraftPrepVariant(inp.value);
+          inp.value = '';
+        }
+      } else if (action === 'remove-prep-portion') {
+        const idx = Number(btn.dataset.index);
+        if (Number.isInteger(idx) && idx >= 0 && idx < draftPrepVariants.length) {
+          const targetVar = draftPrepVariants[idx];
+          const hasContent = Boolean(String(targetVar.ingredients || '').trim() || String(targetVar.yieldInfo || '').trim());
+          const doRemove = () => {
+            if (idx >= 0 && idx < draftPrepVariants.length) {
+              draftPrepVariants.splice(idx, 1);
+              activeDraftPrepVariantIndex = Math.max(0, Math.min(activeDraftPrepVariantIndex, draftPrepVariants.length - 1));
+              renderPrepVariantEditorList();
+            }
+          };
+          if (hasContent) {
+            openConfirmDialog({
+              title: '移除份量配比',
+              message: `确定移除「${targetVar.size || '该份量'}」及其已填写的配比与参考出杯吗？`,
+              confirmText: '确认移除',
+              icon: 'trash-2',
+              onConfirm: doRemove
+            });
+          } else {
+            doRemove();
+          }
+        }
+      } else if (action === 'delete-kb-modal') {
+        const delId = btn.dataset.id;
+        const target = getSopDocs().find(d => d.id === delId);
+        openConfirmDialog({
+          title: '删除备料',
+          message: target ? `确定删除「${target.title}」吗？删除后无法恢复。` : '确定删除这条备料吗？',
+          confirmText: '确认删除',
+          icon: 'trash-2',
+          onConfirm: () => {
+            state.sopDocs = getSopDocs().filter(d => d.id !== delId);
+            delete selectedPrepSizes[delId];
+            if (expandedKbId === delId) expandedKbId = null;
+            saveState();
+            closeModal();
+            render();
+            showToast('已删除备料');
+          }
+        });
       } else if (action === 'switch-draft-variant') {
         const idx = Number(btn.dataset.index);
         if (Number.isInteger(idx) && idx >= 0 && idx < draftVariants.length) {
@@ -274,6 +534,11 @@
           showToast('备料名称不能为空');
           return;
         }
+        if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
+          showToast('存在未填写名称的份量，请补全或移除');
+          return;
+        }
+        const nextVars = collectDraftPrepVariants();
         const noteInput = document.getElementById('kb-version-note-input');
         const note = noteInput ? noteInput.value : '';
         const nextVer = saveSopNewVersion(editId, {
@@ -286,9 +551,15 @@
           summary: String(fd.get('summary') || '').trim(),
           content: String(fd.get('content') || '').trim(),
           yieldInfo: String(fd.get('yieldInfo') || '').trim(),
-          tips: String(fd.get('tips') || '').trim()
+          tips: String(fd.get('tips') || '').trim(),
+          variants: nextVars
         }, note);
         if (nextVer !== null) {
+          if (nextVars.length > 0 && !nextVars.some(v => v.size === selectedPrepSizes[editId])) {
+            selectedPrepSizes[editId] = nextVars[0].size;
+          } else if (nextVars.length === 0) {
+            delete selectedPrepSizes[editId];
+          }
           expandedKbId = editId;
           saveState();
           closeModal();
@@ -920,6 +1191,14 @@
         return;
       }
 
+      if (mode === 'webdav-settings') {
+        saveWebDavConfig(readDraftWebDavFromForm());
+        closeModal();
+        render();
+        showToast('WebDAV 配置已保存');
+        return;
+      }
+
       if (mode === 'printer-settings') {
         state.settings.printer = readDraftPrinterFromForm();
         saveState();
@@ -963,7 +1242,17 @@
           target.summary = String(fd.get('summary') || '').trim();
           target.content = String(fd.get('content') || '').trim();
           target.yieldInfo = String(fd.get('yieldInfo') || '').trim();
+          if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
+            showToast('存在未填写名称的份量，请补全或移除');
+            return;
+          }
           target.tips = String(fd.get('tips') || '').trim();
+          target.variants = collectDraftPrepVariants();
+          if (target.variants.length > 0 && !target.variants.some(v => v.size === selectedPrepSizes[target.id])) {
+            selectedPrepSizes[target.id] = target.variants[0].size;
+          } else if (target.variants.length === 0) {
+            delete selectedPrepSizes[target.id];
+          }
           target.updatedAt = offsetDate(0);
           expandedKbId = target.id;
           saveState();
@@ -981,6 +1270,11 @@
           showToast('备料名称不能为空');
           return;
         }
+        if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
+          showToast('存在未填写名称的份量，请补全或移除');
+          return;
+        }
+        const createdVars = collectDraftPrepVariants();
         const docId = createId('bl');
         getSopDocs().unshift({
           id: docId,
@@ -994,9 +1288,12 @@
           content: String(fd.get('content') || '').trim(),
           yieldInfo: String(fd.get('yieldInfo') || '').trim(),
           tips: String(fd.get('tips') || '').trim(),
-          variants: [],
+          variants: createdVars,
           updatedAt: offsetDate(0)
         });
+        if (createdVars.length > 0) {
+          selectedPrepSizes[docId] = createdVars[0].size;
+        }
         expandedKbId = docId;
         saveState();
         closeModal();
@@ -1080,14 +1377,15 @@
         return;
       }
 
-      const id = createId(activeTab === 'recipes' ? 'r' : (activeTab === 'inventory' ? 'i' : 'b'));
+      const isCreateRecipe = mode === 'create-recipe' || (mode === 'create' && activeTab === 'recipes');
+      const id = createId(isCreateRecipe ? 'r' : (activeTab === 'inventory' ? 'i' : 'b'));
       const name = String(fd.get('name') || '').trim();
       if (!name) {
-        showToast(activeTab === 'recipes' ? '饮品名称不能为空' : (activeTab === 'inventory' ? '原料名称不能为空' : '物品/批次名称不能为空'));
+        showToast(isCreateRecipe ? '饮品名称不能为空' : (activeTab === 'inventory' ? '原料名称不能为空' : '物品/批次名称不能为空'));
         return;
       }
 
-      if (activeTab === 'recipes') {
+      if (isCreateRecipe) {
         const variants = collectDraftVariants();
         const first = variants[0] || { size: '中杯', ingredients: '', steps: '' };
         state.recipes.unshift({

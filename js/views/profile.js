@@ -237,10 +237,28 @@
         </div>
       `;
 
+      const webdavCfg = loadWebDavConfig();
+      const webdavReady = Boolean(webdavCfg.serverUrl && webdavCfg.username && webdavCfg.password);
+
       const dataSettingsGroup = `
         <div class="profile-group-data space-y-1.5">
           <p class="profile-section-title">数据管理</p>
           <div class="card glass overflow-hidden">
+            <button type="button" data-action="open-webdav-settings" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="cloud" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[14px] font-semibold">WebDAV 云备份</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${webdavReady ? 'num-ok' : ''}" ${webdavReady ? '' : 'style="color: var(--muted);"'}>${webdavReady ? '已配置' : '未配置'}</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>
+
             <button type="button" data-action="export-data" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
@@ -840,6 +858,405 @@
           <input name="apiKey" type="password" value="${escapeHtml(cfg.apiKey)}" placeholder="sk-... / AIza..." autocomplete="off" class="glass-input w-full" />
         </div>
         <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">保存 AI 设置</button>
+      `;
+      showModal();
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+
+
+    // ==================== WebDAV 云备份 ====================
+    const WEBDAV_CONFIG_KEY = 'teaspace_webdav_v1';
+    let __webdavRemoteFiles = [];
+
+    function loadWebDavConfig() {
+      try {
+        const raw = localStorage.getItem(WEBDAV_CONFIG_KEY);
+        const p = raw ? JSON.parse(raw) : {};
+        return {
+          serverUrl: String((p && p.serverUrl) || '').trim(),
+          remoteDir: String((p && p.remoteDir) !== undefined ? p.remoteDir : 'TeaSpaceBackups').trim(),
+          username: String((p && p.username) || '').trim(),
+          password: String((p && p.password) || ''),
+          includeBg: Boolean(p && p.includeBg),
+          lastBackupAt: String((p && p.lastBackupAt) || '')
+        };
+      } catch (err) {
+        return { serverUrl: '', remoteDir: 'TeaSpaceBackups', username: '', password: '', includeBg: false, lastBackupAt: '' };
+      }
+    }
+
+    function saveWebDavConfig(cfg) {
+      const clean = {
+        serverUrl: String(cfg.serverUrl || '').trim(),
+        remoteDir: String(cfg.remoteDir || '').trim().replace(/^\/+|\/+$/g, ''),
+        username: String(cfg.username || '').trim(),
+        password: String(cfg.password || ''),
+        includeBg: Boolean(cfg.includeBg),
+        lastBackupAt: String(cfg.lastBackupAt || '')
+      };
+      try {
+        localStorage.setItem(WEBDAV_CONFIG_KEY, JSON.stringify(clean));
+      } catch (err) {}
+      return clean;
+    }
+
+    function readDraftWebDavFromForm() {
+      const form = document.getElementById('modal-form');
+      if (!form) return loadWebDavConfig();
+      const fd = new FormData(form);
+      const prev = loadWebDavConfig();
+      return {
+        serverUrl: String(fd.get('serverUrl') || '').trim(),
+        remoteDir: String(fd.get('remoteDir') || '').trim().replace(/^\/+|\/+$/g, ''),
+        username: String(fd.get('username') || '').trim(),
+        password: String(fd.get('password') || ''),
+        includeBg: fd.get('includeBg') === '1',
+        lastBackupAt: prev.lastBackupAt || ''
+      };
+    }
+
+    function resolveWebDavFolderUrl(cfg) {
+      const raw = String(cfg.serverUrl || '').trim();
+      if (!raw) return { ok: false, msg: '请先填写 WebDAV 服务器地址' };
+      let u;
+      try {
+        u = new URL(raw);
+      } catch (err) {
+        return { ok: false, msg: 'WebDAV 地址格式无效' };
+      }
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+        return { ok: false, msg: '仅支持 https:// 或 http:// 地址' };
+      }
+      if (u.protocol === 'http:') {
+        const h = (u.hostname || '').toLowerCase();
+        const isLocal = h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h.endsWith('.local')
+          || h.startsWith('192.168.') || h.startsWith('10.')
+          || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+        if (!isLocal) {
+          return { ok: false, msg: '出于安全考虑，公网 WebDAV 仅支持 https://（仅局域网地址支持 http://）' };
+        }
+      }
+      let base = raw.replace(/\/+$/, '');
+      const dir = String(cfg.remoteDir || '').trim().replace(/^\/+|\/+$/g, '');
+      if (dir) {
+        const encDir = dir.split('/').filter(Boolean).map(seg => encodeURIComponent(seg)).join('/');
+        base = `${base}/${encDir}`;
+      }
+      return { ok: true, serverBase: raw.replace(/\/+$/, '') + '/', folderUrl: base + '/', rawFolderPath: dir };
+    }
+
+    function buildWebDavAuthHeader(username, password) {
+      const raw = `${username}:${password}`;
+      const bytes = new TextEncoder().encode(raw);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return `Basic ${btoa(bin)}`;
+    }
+
+    function formatWebDavError(err) {
+      const msg = String((err && err.message) || err || '请求失败');
+      if (err && err.name === 'TypeError') {
+        return '网络或跨域（CORS）拦截：浏览器直连坚果云等 WebDAV 常被拒绝，建议在 App 内使用或配置支持 CORS 的反向代理';
+      }
+      return msg;
+    }
+
+    function buildSafeWebDavBackupJson(includeBg) {
+      const safe = JSON.parse(JSON.stringify(state));
+      if (safe.settings && safe.settings.printer) {
+        safe.settings.printer.ukey = '';
+      }
+      if (safe.settings && safe.settings.ai) {
+        safe.settings.ai.apiKey = '';
+      }
+      if (!includeBg && safe.settings) {
+        safe.settings.customBg = '';
+      }
+      return JSON.stringify(safe, null, 2);
+    }
+
+    async function ensureWebDavFolder(cfg) {
+      const resolved = resolveWebDavFolderUrl(cfg);
+      if (!resolved.ok) return resolved;
+      if (!resolved.rawFolderPath) return resolved;
+      const auth = buildWebDavAuthHeader(cfg.username, cfg.password);
+      const segments = resolved.rawFolderPath.split('/').filter(Boolean);
+      let acc = resolved.serverBase;
+      for (const seg of segments) {
+        acc = `${acc}${encodeURIComponent(seg)}/`;
+        try {
+          const resp = await fetch(acc, {
+            method: 'MKCOL',
+            headers: { Authorization: auth }
+          });
+          if (!(resp.ok || resp.status === 405 || resp.status === 301 || resp.status === 302 || resp.status === 409)) {
+            if (resp.status === 401 || resp.status === 403) {
+              return { ok: false, msg: `认证失败（HTTP ${resp.status}），请检查账号或应用密码` };
+            }
+          }
+        } catch (err) {
+          return { ok: false, msg: formatWebDavError(err) };
+        }
+      }
+      return resolved;
+    }
+
+    async function testWebDavConnection(cfg) {
+      if (!cfg.username || !cfg.password) {
+        return { ok: false, msg: '请填写账号和应用密码' };
+      }
+      const resolved = resolveWebDavFolderUrl(cfg);
+      if (!resolved.ok) return resolved;
+      try {
+        const resp = await fetch(resolved.serverBase, {
+          method: 'PROPFIND',
+          headers: {
+            Authorization: buildWebDavAuthHeader(cfg.username, cfg.password),
+            Depth: '0'
+          }
+        });
+        if (resp.ok || resp.status === 207) {
+          return { ok: true, msg: `连接成功（HTTP ${resp.status}）` };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return { ok: false, msg: `认证失败（HTTP ${resp.status}），请检查账号或应用密码` };
+        }
+        return { ok: false, msg: `服务器返回 HTTP ${resp.status}` };
+      } catch (err) {
+        return { ok: false, msg: formatWebDavError(err) };
+      }
+    }
+
+    function formatWebDavTimestamp() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    }
+
+    async function uploadWebDavBackup(cfg) {
+      if (!cfg.username || !cfg.password) {
+        return { ok: false, msg: '请先填写账号和应用密码' };
+      }
+      const ensured = await ensureWebDavFolder(cfg);
+      if (!ensured.ok) return ensured;
+      const fileName = `teaspace_backup_${formatWebDavTimestamp()}.json`;
+      const targetUrl = `${ensured.folderUrl}${fileName}`;
+      const payload = buildSafeWebDavBackupJson(cfg.includeBg);
+      try {
+        const resp = await fetch(targetUrl, {
+          method: 'PUT',
+          headers: {
+            Authorization: buildWebDavAuthHeader(cfg.username, cfg.password),
+            'Content-Type': 'application/json; charset=utf-8'
+          },
+          body: payload
+        });
+        if (resp.ok || resp.status === 201 || resp.status === 204) {
+          const nowStr = formatRevisionTime();
+          saveWebDavConfig({ ...cfg, lastBackupAt: nowStr });
+          return { ok: true, msg: `已上传 ${fileName}`, fileName, lastBackupAt: nowStr };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return { ok: false, msg: `上传失败（HTTP ${resp.status}），请检查账号权限` };
+        }
+        return { ok: false, msg: `上传失败（HTTP ${resp.status}）` };
+      } catch (err) {
+        return { ok: false, msg: formatWebDavError(err) };
+      }
+    }
+
+    function parseWebDavPropfindXml(xmlText, folderUrl) {
+      const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length > 0) {
+        return null;
+      }
+      const allNodes = Array.from(doc.getElementsByTagName('*'));
+      const responses = allNodes.filter(el => el.localName === 'response');
+      const files = [];
+      let baseOrigin = '';
+      try { baseOrigin = new URL(folderUrl).origin; } catch (e) {}
+
+      for (const r of responses) {
+        const children = Array.from(r.getElementsByTagName('*'));
+        const isCollection = children.some(el => el.localName === 'collection');
+        if (isCollection) continue;
+        const hrefEl = children.find(el => el.localName === 'href');
+        const href = hrefEl ? String(hrefEl.textContent || '').trim() : '';
+        if (!href) continue;
+        let fullUrl = href;
+        try {
+          fullUrl = href.startsWith('http') ? href : new URL(href, baseOrigin || folderUrl).href;
+        } catch (e) {}
+        const rawName = decodeURIComponent(href.split('/').filter(Boolean).pop() || '');
+        if (!rawName.toLowerCase().endsWith('.json')) continue;
+        const lenEl = children.find(el => el.localName === 'getcontentlength');
+        const modEl = children.find(el => el.localName === 'getlastmodified');
+        const sizeBytes = lenEl ? (Number(lenEl.textContent) || 0) : 0;
+        const lastModified = modEl ? String(modEl.textContent || '').trim() : '';
+        files.push({ name: rawName, url: fullUrl, sizeBytes, lastModified });
+      }
+      files.sort((a, b) => {
+        const ta = a.lastModified ? Date.parse(a.lastModified) : 0;
+        const tb = b.lastModified ? Date.parse(b.lastModified) : 0;
+        if (ta && tb && ta !== tb) return tb - ta;
+        return b.name.localeCompare(a.name);
+      });
+      return files;
+    }
+
+    async function listWebDavBackups(cfg) {
+      if (!cfg.username || !cfg.password) {
+        return { ok: false, msg: '请先填写账号和应用密码', files: [] };
+      }
+      const resolved = resolveWebDavFolderUrl(cfg);
+      if (!resolved.ok) return { ...resolved, files: [] };
+      try {
+        const resp = await fetch(resolved.folderUrl, {
+          method: 'PROPFIND',
+          headers: {
+            Authorization: buildWebDavAuthHeader(cfg.username, cfg.password),
+            Depth: '1'
+          }
+        });
+        if (resp.status === 404) {
+          return { ok: true, msg: '云端备份目录尚未创建，上传一次备份后自动创建', files: [] };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return { ok: false, msg: `读取失败（HTTP ${resp.status}），请检查账号或应用密码`, files: [] };
+        }
+        if (!(resp.ok || resp.status === 207)) {
+          return { ok: false, msg: `读取列表失败（HTTP ${resp.status}）`, files: [] };
+        }
+        const xml = await resp.text();
+        const files = parseWebDavPropfindXml(xml, resolved.folderUrl);
+        if (files === null) {
+          return { ok: false, msg: '服务端返回的不是有效的 WebDAV XML 列表，请检查地址是否正确', files: [] };
+        }
+        return { ok: true, msg: `找到 ${files.length} 个云端备份`, files };
+      } catch (err) {
+        return { ok: false, msg: formatWebDavError(err), files: [] };
+      }
+    }
+
+    async function downloadWebDavBackup(cfg, fileUrl) {
+      try {
+        const resp = await fetch(fileUrl, {
+          method: 'GET',
+          headers: { Authorization: buildWebDavAuthHeader(cfg.username, cfg.password) }
+        });
+        if (!resp.ok) {
+          return { ok: false, msg: `下载失败（HTTP ${resp.status}）` };
+        }
+        const text = await resp.text();
+        if (text.length > 15 * 1024 * 1024) {
+          return { ok: false, msg: '备份文件过大（超过 15MB）' };
+        }
+        const parsed = JSON.parse(text);
+        return { ok: true, data: parsed };
+      } catch (err) {
+        return { ok: false, msg: formatWebDavError(err) };
+      }
+    }
+
+    function formatFileBytes(bytes) {
+      if (!bytes || bytes <= 0) return '';
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function renderWebDavRemoteList(files) {
+      const box = document.getElementById('webdav-remote-list');
+      if (!box) return;
+      __webdavRemoteFiles = Array.isArray(files) ? files : [];
+      if (__webdavRemoteFiles.length === 0) {
+        box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--muted);">暂无云端 JSON 备份</p>`;
+        return;
+      }
+      box.innerHTML = __webdavRemoteFiles.map((f, idx) => {
+        const sizeLabel = formatFileBytes(f.sizeBytes);
+        const modLabel = f.lastModified ? f.lastModified.replace(/GMT.*$/i, '').trim() : '';
+        const meta = [sizeLabel, modLabel].filter(Boolean).join(' · ');
+        return `
+          <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color: rgba(120,120,128,0.14);">
+            <div class="min-w-0 flex-1">
+              <p class="text-[12.5px] font-semibold truncate">${escapeHtml(f.name)}</p>
+              ${meta ? `<p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(meta)}</p>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="webdav-restore-merge" data-index="${idx}" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">合并</button>
+              <button type="button" data-action="webdav-restore-replace" data-index="${idx}" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold num-danger">覆盖</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openWebDavSettingsModal() {
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      const cfg = loadWebDavConfig();
+      __webdavRemoteFiles = [];
+
+      form.dataset.mode = 'webdav-settings';
+      delete form.dataset.editId;
+      title.textContent = 'WebDAV 云备份';
+      form.innerHTML = `
+        <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
+          <p class="font-semibold" style="color: var(--ink);">坚果云 / NAS / Alist 云端备份</p>
+          <p>凭证仅保存在本机，上传时自动剔除打印机 UKEY 与 AI Key。纯网页直连坚果云等服务可能受 CORS 跨域限制，在 App 内使用无此限制。</p>
+          ${cfg.lastBackupAt ? `<p class="text-[11.5px]" style="color: var(--accent-deep);">上次备份：${escapeHtml(cfg.lastBackupAt)}</p>` : ''}
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="field-label" style="margin-bottom:0;">WebDAV 服务器地址 *</label>
+            <button type="button" data-action="webdav-fill-jianguoyun" class="btn-tap glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">填入坚果云</button>
+          </div>
+          <input id="webdav-server-input" name="serverUrl" type="url" required value="${escapeHtml(cfg.serverUrl)}" placeholder="https://dav.jianguoyun.com/dav/" class="glass-input w-full text-[13px]" />
+        </div>
+        <div>
+          <label class="field-label">备份目录名</label>
+          <input name="remoteDir" value="${escapeHtml(cfg.remoteDir)}" placeholder="TeaSpaceBackups" class="glass-input w-full text-[13px]" />
+        </div>
+        <div>
+          <label class="field-label">账号 / 用户名 *</label>
+          <input name="username" required value="${escapeHtml(cfg.username)}" placeholder="坚果云邮箱或 NAS 用户名" autocomplete="off" class="glass-input w-full text-[13px]" />
+        </div>
+        <div>
+          <label class="field-label">密码 / 应用密码 *</label>
+          <input name="password" type="password" required value="${escapeHtml(cfg.password)}" placeholder="坚果云请使用第三方应用密码" autocomplete="off" class="glass-input w-full text-[13px]" />
+        </div>
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
+          <span class="text-[13px] font-semibold">备份时包含背景图</span>
+          <input id="webdav-include-bg-input" type="hidden" name="includeBg" value="${cfg.includeBg ? '1' : '0'}" />
+          <button type="button" role="switch" aria-checked="${cfg.includeBg ? 'true' : 'false'}" data-action="webdav-toggle-bg" class="ios-switch ${cfg.includeBg ? 'is-on' : ''}">
+            <span class="ios-switch-thumb"></span>
+          </button>
+        </div>
+        <div id="webdav-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <button type="button" data-action="webdav-test" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
+            <i data-lucide="wifi" class="w-3.5 h-3.5"></i> 测试连接
+          </button>
+          <button type="button" data-action="webdav-upload" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--ink);">
+            <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> 立即备份
+          </button>
+        </div>
+        <div class="variant-editor-card space-y-1.5">
+          <div class="flex items-center justify-between">
+            <p class="text-[12.5px] font-semibold" style="color: var(--ink);">云端备份列表</p>
+            <button type="button" data-action="webdav-list" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1" style="color: var(--accent-deep);">
+              <i data-lucide="refresh-cw" class="w-3 h-3"></i> 刷新列表
+            </button>
+          </div>
+          <div id="webdav-remote-list">
+            <p class="text-[12px] text-center py-2" style="color: var(--muted);">点击「刷新列表」读取云端备份</p>
+          </div>
+        </div>
+        <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">保存配置</button>
       `;
       showModal();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {

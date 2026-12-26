@@ -2,6 +2,107 @@
  * views/kb.js — 备料视图与编辑弹窗（对齐配方页快速检索与多规格切换）
  */
 
+    let draftPrepVariants = [];
+    let activeDraftPrepVariantIndex = 0;
+    let showAddPrepPortionRow = false;
+
+    function addDraftPrepVariant(rawName) {
+      const clean = String(rawName || '').trim();
+      if (!clean) {
+        showToast('请输入份量名称');
+        return;
+      }
+      if (draftPrepVariants.some(v => v.size === clean)) {
+        showToast(`已存在「${clean}」份量`);
+        return;
+      }
+      const first = draftPrepVariants[0] || { ingredients: '', yieldInfo: '' };
+      draftPrepVariants.push({
+        size: clean,
+        ingredients: first.ingredients || '',
+        yieldInfo: first.yieldInfo || ''
+      });
+      activeDraftPrepVariantIndex = draftPrepVariants.length - 1;
+      showAddPrepPortionRow = false;
+      renderPrepVariantEditorList();
+    }
+
+    function collectDraftPrepVariants() {
+      return draftPrepVariants
+        .map(v => ({
+          size: String(v.size || '').trim(),
+          ingredients: String(v.ingredients || '').trim(),
+          yieldInfo: String(v.yieldInfo || '').trim()
+        }))
+        .filter(v => v.size);
+    }
+
+    function renderPrepVariantEditorList() {
+      const tabsEl = document.getElementById('prep-variant-tabs-row');
+      if (tabsEl) {
+        const pillsHtml = draftPrepVariants.length > 0
+          ? renderPillSelector({
+              options: draftPrepVariants.map((v, idx) => ({ value: idx, label: String(v.size || '').trim() || '未命名' })),
+              active: activeDraftPrepVariantIndex,
+              action: 'switch-draft-prep-variant',
+              dataAttr: 'data-index',
+              pillClass: 'cup-size-pill shrink-0',
+              extraClass: 'flex-nowrap'
+            })
+          : '';
+        tabsEl.innerHTML = `
+          ${pillsHtml}
+          <button type="button" data-action="toggle-prep-portion-row" class="cup-size-pill shrink-0 inline-flex items-center gap-1 font-semibold" style="color: var(--accent-deep);">
+            <i data-lucide="plus" class="w-3.5 h-3.5"></i> 添加份量
+          </button>
+        `;
+      }
+
+      const addRowEl = document.getElementById('prep-add-portion-row');
+      if (addRowEl) {
+        addRowEl.classList.toggle('hidden', !showAddPrepPortionRow);
+      }
+
+      const box = document.getElementById('prep-variant-editor-list');
+      if (!box) return;
+      if (draftPrepVariants.length === 0) {
+        box.innerHTML = '';
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+          window.lucide.createIcons();
+        }
+        return;
+      }
+
+      if (activeDraftPrepVariantIndex >= draftPrepVariants.length || activeDraftPrepVariantIndex < 0) {
+        activeDraftPrepVariantIndex = 0;
+      }
+      const idx = activeDraftPrepVariantIndex;
+      const v = draftPrepVariants[idx];
+      const sizeLabel = String(v.size || '').trim() || '未命名';
+
+      box.innerHTML = `
+        <div class="variant-editor-card space-y-3" data-prep-variant-index="${idx}">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12.5px] font-semibold shrink-0" style="color: var(--muted);">当前份量名</span>
+            <input type="text" data-pfield="size" data-index="${idx}" value="${escapeHtml(v.size)}" required placeholder="份量名称（如 1份）" class="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[13.5px] font-semibold text-right" />
+            <button type="button" data-action="remove-prep-portion" data-index="${idx}" aria-label="移除该份量" class="btn-tap btn-danger-soft w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          </div>
+          <div class="space-y-1.5">
+            <p class="text-[13.5px] font-semibold" style="color: var(--accent-deep);" data-prep-label="ingredients">【${escapeHtml(sizeLabel)}】配比明细</p>
+            <textarea data-pfield="ingredients" data-index="${idx}" rows="4" placeholder="例如：&#10;红茶底：300g&#10;热水：1500ml" class="glass-input w-full px-3.5 py-2.5 rounded-xl text-[14px] leading-relaxed">${escapeHtml(v.ingredients)}</textarea>
+          </div>
+          <div class="space-y-1.5">
+            <p class="text-[13.5px] font-semibold" style="color: var(--accent-deep);" data-prep-label="yieldInfo">【${escapeHtml(sizeLabel)}】参考出杯</p>
+            <textarea data-pfield="yieldInfo" data-index="${idx}" rows="3" placeholder="例如：约可出 8 杯中杯奶茶" class="glass-input w-full px-3.5 py-2.5 rounded-xl text-[14px] leading-relaxed">${escapeHtml(v.yieldInfo)}</textarea>
+          </div>
+        </div>
+      `;
+
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+
     function getActivePrepVariant(doc) {
       const list = Array.isArray(doc && doc.variants) ? doc.variants : [];
       if (list.length === 0) return null;
@@ -93,7 +194,7 @@
           : escapeHtml(doc.content);
 
         return `
-          <article class="card glass">
+          <article class="card glass" data-kb-id="${escapeHtml(doc.id)}">
             <div class="p-4 flex items-center justify-between gap-3 relative z-10">
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-kb" data-id="${escapeHtml(doc.id)}" class="w-full text-left">
@@ -173,6 +274,12 @@
       if (isEdit && doc.category && !cats.includes(doc.category)) {
         cats.unshift(doc.category);
       }
+      draftPrepVariants = (isEdit && Array.isArray(doc.variants))
+        ? doc.variants.map(v => ({ size: v.size || '', ingredients: v.ingredients || '', yieldInfo: v.yieldInfo || '' }))
+        : [];
+      activeDraftPrepVariantIndex = 0;
+      showAddPrepPortionRow = false;
+
       form.dataset.mode = isEdit ? 'edit-kb' : 'create-kb';
       if (isEdit) {
         form.dataset.editId = doc.id;
@@ -181,6 +288,7 @@
       }
       title.textContent = isEdit ? '编辑备料' : '新建备料';
       form.innerHTML = `
+        ${!isEdit && typeof renderFormulaCreateSwitcher === 'function' ? renderFormulaCreateSwitcher('kb') : ''}
         <div>
           <label class="field-label">备料名称 *</label>
           <input name="title" required value="${isEdit ? escapeHtml(doc.title) : ''}" placeholder="例如：摇美味奶茶 / 黄金珍珠" class="glass-input w-full" />
@@ -202,6 +310,16 @@
             <label class="field-label">保质期 / 时长</label>
             <input name="shelfLife" value="${isEdit ? escapeHtml(doc.shelfLife || '') : ''}" placeholder="如：4小时 / 3天" class="glass-input w-full" />
           </div>
+        </div>
+        <div class="space-y-2.5">
+          <p class="field-label mb-0">多份量配比（可选）</p>
+          <div id="prep-variant-tabs-row" class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"></div>
+          <div id="prep-add-portion-row" class="hidden flex gap-2">
+            <input id="new-prep-portion-input" type="text" placeholder="份量名称（如：1份 / 2份）" class="glass-input flex-1 min-w-0 px-3 py-2 rounded-xl text-[13.5px]" />
+            <button type="button" data-action="add-prep-portion" class="btn-tap glass-pill-btn px-3.5 py-2 rounded-xl text-[13px] font-semibold text-white shrink-0">添加</button>
+            <button type="button" data-action="cancel-prep-portion-row" class="btn-tap glass-chip px-2.5 py-2 rounded-xl text-[13px] font-semibold shrink-0" style="color: var(--muted);">取消</button>
+          </div>
+          <div id="prep-variant-editor-list"></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
           <div>
@@ -240,9 +358,11 @@
               <input id="kb-version-note-input" type="text" placeholder="修改备注（选填，如：煮制时间缩短 2 分钟）" class="glass-input w-full px-3 py-2 rounded-xl text-[12.5px]" />
               <button type="button" data-action="save-kb-new-version" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">保存为新版本</button>
             </div>
+            <button type="button" data-action="delete-kb-modal" data-id="${escapeHtml(doc.id)}" class="btn-tap btn-danger-soft w-full py-2.5 rounded-full text-[13px] font-semibold">删除备料</button>
           ` : ''}
         </div>
       `;
+      renderPrepVariantEditorList();
       showModal();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();

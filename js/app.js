@@ -84,9 +84,31 @@
       refreshIcons();
     }
 
+    function applySmartAccordionScroll(viewSelector, attrName, previousId, nextId) {
+      if (!previousId || previousId === nextId) return;
+      const cards = Array.from(document.querySelectorAll(`${viewSelector} [data-${attrName}]`));
+      const key = attrName.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      const prevIdx = cards.findIndex(el => el.dataset[key] === previousId);
+      const nextIdx = cards.findIndex(el => el.dataset[key] === nextId);
+      if (prevIdx === -1 || nextIdx === -1 || prevIdx >= nextIdx) return;
+      requestAnimationFrame(() => {
+        const curExpanded = viewSelector === '#view-recipes' ? expandedRecipeId : expandedKbId;
+        if (curExpanded !== nextId) return;
+        const cardEl = document.querySelector(`${viewSelector} [data-${attrName}="${CSS.escape(nextId)}"]`);
+        if (!cardEl) return;
+        const headerEl = document.querySelector('.glass-header');
+        const stickyBottom = headerEl ? Math.max(0, headerEl.getBoundingClientRect().bottom) + 10 : 12;
+        const rect = cardEl.getBoundingClientRect();
+        if (rect.top < stickyBottom || rect.top > window.innerHeight - 120) {
+          const targetTop = Math.max(0, window.scrollY + rect.top - stickyBottom);
+          window.scrollTo({ top: targetTop, behavior: 'smooth' });
+        }
+      });
+    }
+
     function render() {
       applyTheme();
-      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai');
+      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai' || (activeTab === 'inventory' && Boolean(__stocktakeState)));
       document.getElementById('view-recipes').classList.toggle('hidden', activeTab !== 'recipes');
       document.getElementById('view-inventory').classList.toggle('hidden', activeTab !== 'inventory');
       document.getElementById('view-expiry').classList.toggle('hidden', activeTab !== 'expiry');
@@ -331,8 +353,13 @@
           render();
         }
       } else if (action === 'toggle-kb') {
-        expandedKbId = expandedKbId === id ? null : id;
+        const previousId = expandedKbId;
+        const isOpening = previousId !== id;
+        expandedKbId = isOpening ? id : null;
         render();
+        if (isOpening) {
+          applySmartAccordionScroll('#view-kb', 'kb-id', previousId, id);
+        }
       } else if (action === 'kb-history') {
         openKbHistoryModal(id);
       } else if (action === 'edit-kb') {
@@ -510,8 +537,13 @@
           showToast('已填入导入模板，补全后发送即可');
         }
       } else if (action === 'toggle-recipe') {
-        expandedRecipeId = expandedRecipeId === id ? null : id;
+        const previousId = expandedRecipeId;
+        const isOpening = previousId !== id;
+        expandedRecipeId = isOpening ? id : null;
         render();
+        if (isOpening) {
+          applySmartAccordionScroll('#view-recipes', 'recipe-id', previousId, id);
+        }
       } else if (action === 'recipe-history') {
         openRecipeHistoryModal(id);
       } else if (action === 'edit-recipe') {
@@ -583,6 +615,32 @@
         });
       } else if (action === 'start-stocktake') {
         startInventoryStocktake();
+      } else if (action === 'resume-stocktake-draft') {
+        resumeInventoryStocktake();
+      } else if (action === 'discard-stocktake-draft') {
+        openConfirmDialog({
+          title: '丢弃盘点暂存',
+          message: '确定丢弃已暂存的盘点进度吗？丢弃后无法恢复。',
+          confirmText: '确认丢弃',
+          icon: 'trash-2',
+          onConfirm: () => {
+            clearStocktakeDraft();
+            render();
+            showToast('已丢弃盘点暂存');
+          }
+        });
+      } else if (action === 'stocktake-save-draft') {
+        if (!__stocktakeState) return;
+        const stats = getStocktakeStats();
+        if (stats.counted === 0) {
+          showToast('请至少核对 1 项原料后再暂存');
+          return;
+        }
+        if (saveStocktakeDraft()) {
+          __stocktakeState = null;
+          render();
+          showToast(`已暂存盘点进度（已核对 ${stats.counted} 项），可随时继续`);
+        }
       } else if (action === 'open-stocktake-history') {
         openStocktakeHistoryModal();
       } else if (action === 'stocktake-cancel') {
@@ -606,6 +664,16 @@
         if (__stocktakeState && (btn.dataset.filter === 'all' || btn.dataset.filter === 'pending' || btn.dataset.filter === 'diff')) {
           __stocktakeState.filter = btn.dataset.filter;
           render();
+        }
+      } else if (action === 'stocktake-clear-search') {
+        if (__stocktakeState) {
+          __stocktakeState.query = '';
+          const searchEl = document.querySelector('[data-stocktake-search]');
+          if (searchEl) {
+            searchEl.value = '';
+            searchEl.focus();
+          }
+          updateStocktakeListDOM();
         }
       } else if (action === 'stocktake-match-book') {
         if (__stocktakeState && id) {
@@ -683,6 +751,7 @@
               lossCount: finalStats.lossCount,
               diffs
             });
+            clearStocktakeDraft();
             __stocktakeState = null;
             saveState();
             render();
@@ -761,6 +830,8 @@
         openResetConfirmModal();
       } else if (action === 'check-update') {
         openCheckUpdateModal();
+      } else if (action === 'open-webdav-settings') {
+        openWebDavSettingsModal();
       } else if (action === 'open-printer-settings') {
         openPrinterSettingsModal();
       } else if (action === 'print-expiry') {
@@ -787,6 +858,12 @@
     });
 
     document.querySelector('main').addEventListener('input', (e) => {
+      const searchInp = e.target && e.target.closest ? e.target.closest('[data-stocktake-search]') : null;
+      if (searchInp && __stocktakeState) {
+        __stocktakeState.query = searchInp.value;
+        updateStocktakeListDOM();
+        return;
+      }
       const inp = e.target && e.target.closest ? e.target.closest('[data-stocktake-input]') : null;
       if (!inp || !__stocktakeState) return;
       const itemId = inp.dataset.stocktakeInput;

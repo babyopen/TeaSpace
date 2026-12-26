@@ -3,6 +3,105 @@
  */
 
     let __stocktakeState = null;
+    const STOCKTAKE_DRAFT_KEY = 'teaspace_stocktake_draft_v1';
+
+    function loadStocktakeDraft() {
+      try {
+        const raw = localStorage.getItem(STOCKTAKE_DRAFT_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || !parsed.counts || typeof parsed.counts !== 'object') return null;
+        const counted = countStocktakeDraftEntries(parsed);
+        if (counted === 0) return null;
+        return parsed;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function countStocktakeDraftEntries(draft) {
+      if (!draft || !draft.counts || typeof draft.counts !== 'object') return 0;
+      const itemIds = new Set(state.inventory.map(i => i.id));
+      let count = 0;
+      Object.entries(draft.counts).forEach(([id, val]) => {
+        if (!itemIds.has(id)) return;
+        const s = val === undefined || val === null ? '' : String(val).trim();
+        if (s === '') return;
+        const num = Number(s);
+        if (Number.isFinite(num) && num >= 0) count++;
+      });
+      return count;
+    }
+
+    function saveStocktakeDraft() {
+      if (!__stocktakeState) return false;
+      const savedAt = formatRevisionTime();
+      const payload = {
+        savedAt,
+        selectedCategory: __stocktakeState.selectedCategory || '全部',
+        bookMap: __stocktakeState.bookMap || {},
+        counts: __stocktakeState.counts || {},
+        filter: __stocktakeState.filter || 'all',
+        query: __stocktakeState.query || ''
+      };
+      try {
+        localStorage.setItem(STOCKTAKE_DRAFT_KEY, JSON.stringify(payload));
+        return true;
+      } catch (e) {
+        showToast('暂存失败：本地存储空间不足');
+        return false;
+      }
+    }
+
+    function clearStocktakeDraft() {
+      try {
+        localStorage.removeItem(STOCKTAKE_DRAFT_KEY);
+      } catch (e) {}
+    }
+
+    function resumeInventoryStocktake() {
+      const draft = loadStocktakeDraft();
+      if (!draft) {
+        showToast('没有可继续的盘点暂存');
+        return;
+      }
+      if (state.inventory.length === 0) {
+        showToast('当前没有可盘点的原料');
+        return;
+      }
+      const bookMap = {};
+      state.inventory.forEach(item => {
+        if (draft.bookMap && draft.bookMap[item.id] !== undefined && Number.isFinite(Number(draft.bookMap[item.id]))) {
+          bookMap[item.id] = roundStockQty(Number(draft.bookMap[item.id]));
+        } else {
+          bookMap[item.id] = roundStockQty(Number(item.qty) || 0);
+        }
+      });
+      const validIds = new Set(state.inventory.map(i => i.id));
+      const counts = {};
+      Object.entries(draft.counts || {}).forEach(([id, val]) => {
+        if (validIds.has(id)) counts[id] = val;
+      });
+      const cats = ['全部', ...getInventoryCategories()];
+      const selectedCategory = cats.includes(draft.selectedCategory) ? draft.selectedCategory : '全部';
+      __stocktakeState = {
+        allIds: state.inventory.map(i => i.id),
+        ids: state.inventory.map(i => i.id),
+        selectedCategory,
+        bookMap,
+        counts,
+        filter: (draft.filter === 'pending' || draft.filter === 'diff') ? draft.filter : 'all',
+        query: String(draft.query || '')
+      };
+      const topSearchArea = document.getElementById('search-filter-area');
+      if (topSearchArea) topSearchArea.classList.add('hidden');
+      renderInventory();
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast(`已恢复暂存盘点（${draft.savedAt || ''}）`);
+    }
 
     function roundStockQty(val) {
       return Math.round(Number(val) * 100) / 100;
@@ -110,8 +209,11 @@
         selectedCategory: initialCategory,
         bookMap,
         counts: {},
-        filter: 'all'
+        filter: 'all',
+        query: ''
       };
+      const topSearchArea = document.getElementById('search-filter-area');
+      if (topSearchArea) topSearchArea.classList.add('hidden');
       renderInventory();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
@@ -121,6 +223,10 @@
 
     function cancelInventoryStocktake() {
       __stocktakeState = null;
+      const topSearchArea = document.getElementById('search-filter-area');
+      if (topSearchArea && activeTab !== 'profile' && activeTab !== 'ai') {
+        topSearchArea.classList.remove('hidden');
+      }
       renderInventory();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
@@ -134,6 +240,7 @@
       const diffEl = document.getElementById('stocktake-stat-diff');
       const subEl = document.getElementById('stocktake-stat-sub');
       const submitBtn = document.getElementById('stocktake-submit-btn');
+      const draftBtn = document.getElementById('stocktake-save-draft-btn');
       if (countedEl) countedEl.textContent = `${stats.counted}/${stats.total}`;
       if (diffEl) {
         diffEl.textContent = String(stats.diffCount);
@@ -143,6 +250,9 @@
       if (submitBtn) {
         submitBtn.disabled = stats.counted === 0;
         submitBtn.textContent = stats.diffCount > 0 ? `提交盘点（更新 ${stats.diffCount} 项）` : '完成盘点';
+      }
+      if (draftBtn) {
+        draftBtn.disabled = stats.counted === 0;
       }
     }
 
@@ -161,21 +271,7 @@
         extraClass: 'flex-nowrap'
       });
 
-      const itemMap = new Map(state.inventory.map(i => [i.id, i]));
-      const visibleItems = getStocktakeScopedIds()
-        .map(id => itemMap.get(id))
-        .filter(Boolean)
-        .filter(item => {
-          const raw = __stocktakeState.counts[item.id];
-          const hasCount = raw !== undefined && raw !== null && String(raw).trim() !== '' && Number.isFinite(Number(raw));
-          if (viewFilter === 'pending') return !hasCount;
-          if (viewFilter === 'diff') {
-            if (!hasCount) return false;
-            return roundStockQty(Number(raw) - Number(__stocktakeState.bookMap[item.id] ?? 0)) !== 0;
-          }
-          return true;
-        });
-
+      const stQuery = String(__stocktakeState.query || '');
       const summaryCard = `
         <div class="card glass p-4 space-y-3 stocktake-summary-card">
           <div class="flex items-center justify-between gap-2 relative z-10">
@@ -198,6 +294,13 @@
               </div>
             </div>
           </div>
+          <div class="relative z-10 flex items-center">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3 pointer-events-none" style="color: var(--muted);"></i>
+            <input type="text" data-stocktake-search value="${escapeHtml(stQuery)}" placeholder="搜索盘点原料名、分类或单位..." class="glass-input w-full rounded-full pl-9 pr-8 py-2 text-[13px]" />
+            <button id="stocktake-search-clear" type="button" data-action="stocktake-clear-search" aria-label="清除搜索" class="btn-tap absolute right-2 w-6 h-6 rounded-full flex items-center justify-center ${stQuery.trim() ? '' : 'hidden'}" style="color: var(--muted);">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
           <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar relative z-10">
             ${catPillsHtml}
           </div>
@@ -219,37 +322,79 @@
               <button type="button" data-action="stocktake-cancel" class="btn-tap glass-chip text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">退出</button>
             </div>
           </div>
-          <button id="stocktake-submit-btn" type="button" data-action="stocktake-submit" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-pill-btn w-full py-2.5 rounded-full text-[13.5px] font-bold text-white relative z-10 stocktake-submit-btn">${stats.diffCount > 0 ? `提交盘点（更新 ${stats.diffCount} 项）` : '完成盘点'}</button>
+          <div class="grid grid-cols-3 gap-2 relative z-10">
+            <button id="stocktake-save-draft-btn" type="button" data-action="stocktake-save-draft" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
+              <i data-lucide="bookmark" class="w-3.5 h-3.5"></i> 暂存
+            </button>
+            <button id="stocktake-submit-btn" type="button" data-action="stocktake-submit" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-pill-btn col-span-2 py-2.5 rounded-full text-[13.5px] font-bold text-white stocktake-submit-btn">${stats.diffCount > 0 ? `提交盘点（更新 ${stats.diffCount} 项）` : '完成盘点'}</button>
+          </div>
         </div>
       `;
 
-      const listHtml = visibleItems.length === 0
-        ? `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">当前筛选下没有需要显示的盘点项。</div>`
-        : visibleItems.map(item => {
-            const book = Number(__stocktakeState.bookMap[item.id] ?? 0);
-            const raw = __stocktakeState.counts[item.id] ?? '';
-            const badge = formatStocktakeDiffBadge(raw, book);
-            return `
-              <article class="card glass p-3.5 flex items-center justify-between gap-2.5 stocktake-row" data-stocktake-card="${escapeHtml(item.id)}">
-                <div class="min-w-0 flex-1 relative z-10">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <h3 class="text-[14.5px] font-bold truncate">${escapeHtml(item.name)}</h3>
-                    <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${escapeHtml(item.category)}</span>
-                  </div>
-                  <div class="flex items-center gap-2 mt-1 flex-wrap">
-                    <span class="text-[12px]" style="color: var(--muted);">账面 ${escapeHtml(book)} ${escapeHtml(item.unit)}</span>
-                    <span data-stocktake-badge="${escapeHtml(item.id)}" class="status-badge ${badge.cls} text-[10.5px] px-2 py-0.5 font-semibold">${escapeHtml(badge.text)}</span>
-                  </div>
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0 relative z-10">
-                  <button type="button" data-action="stocktake-match-book" data-id="${escapeHtml(item.id)}" title="按账面确认" class="btn-tap glass-chip h-9 px-2.5 rounded-xl text-[12px] font-semibold" style="color: var(--accent-deep);">= 账面</button>
-                  <input type="number" min="0" step="any" inputmode="decimal" data-stocktake-input="${escapeHtml(item.id)}" value="${escapeHtml(raw)}" placeholder="实盘" class="glass-input text-center font-bold rounded-xl" style="width: 72px; height: 36px; padding: 0 8px; font-size: 14px;" />
-                </div>
-              </article>
-            `;
-          }).join('');
+      const listHtml = buildStocktakeListHtml();
+      container.innerHTML = summaryCard + `<div id="stocktake-list-container" class="space-y-3">${listHtml}</div>`;
+    }
 
-      container.innerHTML = summaryCard + listHtml;
+    function buildStocktakeListHtml() {
+      if (!__stocktakeState) return '';
+      const viewFilter = __stocktakeState.filter || 'all';
+      const q = String(__stocktakeState.query || '').trim().toLowerCase();
+      const itemMap = new Map(state.inventory.map(i => [i.id, i]));
+      const visibleItems = getStocktakeScopedIds()
+        .map(id => itemMap.get(id))
+        .filter(Boolean)
+        .filter(item => {
+          if (q && ![item.name, item.category, item.unit].some(v => String(v || '').toLowerCase().includes(q))) {
+            return false;
+          }
+          const raw = __stocktakeState.counts[item.id];
+          const hasCount = raw !== undefined && raw !== null && String(raw).trim() !== '' && Number.isFinite(Number(raw));
+          if (viewFilter === 'pending') return !hasCount;
+          if (viewFilter === 'diff') {
+            if (!hasCount) return false;
+            return roundStockQty(Number(raw) - Number(__stocktakeState.bookMap[item.id] ?? 0)) !== 0;
+          }
+          return true;
+        });
+
+      if (visibleItems.length === 0) {
+        const emptyMsg = q ? '没有找到匹配的盘点原料，换个关键词试试。' : '当前筛选下没有需要显示的盘点项。';
+        return `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">${emptyMsg}</div>`;
+      }
+      return visibleItems.map(item => {
+        const book = Number(__stocktakeState.bookMap[item.id] ?? 0);
+        const raw = __stocktakeState.counts[item.id] ?? '';
+        const badge = formatStocktakeDiffBadge(raw, book);
+        return `
+          <article class="card glass p-3.5 flex items-center justify-between gap-2.5 stocktake-row" data-stocktake-card="${escapeHtml(item.id)}">
+            <div class="min-w-0 flex-1 relative z-10">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <h3 class="text-[14.5px] font-bold truncate">${escapeHtml(item.name)}</h3>
+                <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${escapeHtml(item.category)}</span>
+              </div>
+              <div class="flex items-center gap-2 mt-1 flex-wrap">
+                <span class="text-[12px]" style="color: var(--muted);">账面 ${escapeHtml(book)} ${escapeHtml(item.unit)}</span>
+                <span data-stocktake-badge="${escapeHtml(item.id)}" class="status-badge ${badge.cls} text-[10.5px] px-2 py-0.5 font-semibold">${escapeHtml(badge.text)}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 relative z-10">
+              <button type="button" data-action="stocktake-match-book" data-id="${escapeHtml(item.id)}" title="按账面确认" class="btn-tap glass-chip h-9 px-2.5 rounded-xl text-[12px] font-semibold" style="color: var(--accent-deep);">= 账面</button>
+              <input type="number" min="0" step="any" inputmode="decimal" data-stocktake-input="${escapeHtml(item.id)}" value="${escapeHtml(raw)}" placeholder="实盘" class="glass-input text-center font-bold rounded-xl" style="width: 72px; height: 36px; padding: 0 8px; font-size: 14px;" />
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function updateStocktakeListDOM() {
+      const listEl = document.getElementById('stocktake-list-container');
+      if (!listEl) return;
+      listEl.innerHTML = buildStocktakeListHtml();
+      const clearBtn = document.getElementById('stocktake-search-clear');
+      if (clearBtn) {
+        const hasQuery = Boolean(__stocktakeState && String(__stocktakeState.query || '').trim());
+        clearBtn.classList.toggle('hidden', !hasQuery);
+      }
     }
 
     function renderInventory() {
@@ -299,6 +444,24 @@
               <span>盘点记录${getStocktakeLogs().length > 0 ? `（${getStocktakeLogs().length}）` : ''}</span>
             </button>
           </div>
+          ${(() => {
+            const draft = loadStocktakeDraft();
+            if (!draft) return '';
+            const dc = countStocktakeDraftEntries(draft);
+            const scope = draft.selectedCategory && draft.selectedCategory !== '全部' ? draft.selectedCategory : '全部原料';
+            return `
+              <div class="col-span-2 card glass px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-[12.5px] font-bold truncate" style="color: var(--accent-deep);">有未完成的盘点暂存</p>
+                  <p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(scope)} · 已核对 ${dc} 项 · ${escapeHtml(draft.savedAt || '')}（以暂存时账面为基准）</p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" data-action="resume-stocktake-draft" class="btn-tap glass-pill-btn px-3 py-1.5 rounded-full text-[12px] font-bold text-white">继续</button>
+                  <button type="button" data-action="discard-stocktake-draft" class="btn-tap glass-chip px-2.5 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">丢弃</button>
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       `;
 
