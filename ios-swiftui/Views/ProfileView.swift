@@ -1055,6 +1055,9 @@ struct AppUpdateSheet: View {
     @State private var state: UpdateState = .checking
     @State private var apiURLText: String = UserDefaults.standard.string(forKey: "teaspace_release_api_url") ?? ""
 
+    /// 默认仓库 latest Releases API（apiURLText 为空时回退到此地址）
+    private static let defaultReleaseAPIURL = "https://api.github.com/repos/babyopen/TeaSpace/releases/latest"
+
     private var currentVersion: String { ShopState.appVersion }
     private var currentBuild: Int {
         Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
@@ -1070,25 +1073,6 @@ struct AppUpdateSheet: View {
                         Text("v\(currentVersion)\(currentBuild > 0 ? " (b\(currentBuild))" : "")")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.brand(for: scheme))
-                    }
-                }
-
-                .glassSheetRowBackground()
-
-                Section("更新接口（可选自定义）") {
-                    TextField("粘贴 GitHub Releases latest API 地址", text: $apiURLText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.caption)
-                    Button("保存并重新检查") {
-                        let cleaned = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !cleaned.isEmpty,
-                           (URL(string: cleaned)?.scheme?.lowercased() != "https" || (URL(string: cleaned)?.host ?? "").isEmpty) {
-                            state = .failed("更新接口必须为有效的 https:// 地址")
-                            return
-                        }
-                        UserDefaults.standard.set(cleaned, forKey: "teaspace_release_api_url")
-                        Task { await checkForUpdate() }
                     }
                 }
 
@@ -1134,9 +1118,39 @@ struct AppUpdateSheet: View {
                         }
                         .padding(.vertical, 4)
                     case .failed(let message):
-                        Label(message, systemImage: "info.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(message, systemImage: "info.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Button("重新检查") {
+                                Task { await checkForUpdate() }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                .glassSheetRowBackground()
+
+                Section {
+                    DisclosureGroup("高级：自定义更新源（可选）") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("填入 GitHub Releases latest API 地址", text: $apiURLText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.caption)
+                            Button("保存并重新检查") {
+                                let cleaned = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !cleaned.isEmpty,
+                                   (URL(string: cleaned)?.scheme?.lowercased() != "https" || (URL(string: cleaned)?.host ?? "").isEmpty) {
+                                    state = .failed("更新接口必须为有效的 https:// 地址")
+                                    return
+                                }
+                                UserDefaults.standard.set(cleaned, forKey: "teaspace_release_api_url")
+                                Task { await checkForUpdate() }
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        .padding(.top, 4)
                     }
                 }
                 .glassSheetRowBackground()
@@ -1168,9 +1182,10 @@ struct AppUpdateSheet: View {
     }
 
     private func checkForUpdate() async {
-        let rawURL = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawURL.isEmpty, let url = URL(string: rawURL), url.scheme == "https" else {
-            state = .failed("请先在上方填入仓库的 GitHub Releases latest API 地址后再检查更新。")
+        let customURL = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawURL = customURL.isEmpty ? Self.defaultReleaseAPIURL : customURL
+        guard let url = URL(string: rawURL), url.scheme == "https" else {
+            state = .failed("更新地址无效，请检查「高级：自定义更新源」配置。")
             return
         }
 

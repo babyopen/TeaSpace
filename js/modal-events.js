@@ -105,12 +105,13 @@
           showToast('清单地址必须为 https://');
           return;
         }
-        const saved = otaSetManifestUrl(raw);
-        if (saved && typeof runOtaCheckUI === 'function') {
-          runOtaCheckUI(saved);
+        otaSetManifestUrl(raw);
+        const effectiveUrl = otaGetManifestUrl();
+        if (effectiveUrl && typeof runOtaCheckUI === 'function') {
+          runOtaCheckUI(effectiveUrl);
         } else {
           const box = document.getElementById('ota-status-box');
-          if (box) box.innerHTML = `<p style="color: var(--muted);">已清空更新清单地址。</p>`;
+          if (box) box.innerHTML = `<p style="color: var(--muted);">尚未设置默认更新源地址，请在下方「高级：自定义更新源」中填入 update-manifest.json 的 HTTPS 链接。</p>`;
         }
       } else if (action === 'ota-download-apply') {
         const applyBtn = document.getElementById('ota-apply-btn');

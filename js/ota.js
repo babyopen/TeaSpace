@@ -7,6 +7,7 @@
  * - 通过 update-manifest.json（含 appVersion / bundleVersion / buildNumber / zipUrl / sha256）判新与校验
  */
 
+const DEFAULT_OTA_MANIFEST_URL = 'https://github.com/babyopen/TeaSpace/releases/latest/download/update-manifest.json';
 const OTA_MANIFEST_URL_KEY = 'teaspace_ota_manifest_url';
 const OTA_APPLIED_SHA_KEY = 'teaspace_ota_applied_sha256';
 const OTA_APPLIED_VERSION_KEY = 'teaspace_ota_applied_version';
@@ -38,12 +39,16 @@ function otaSanitizeHttpsUrl(raw) {
   return s;
 }
 
-function otaGetManifestUrl() {
+function otaGetCustomManifestUrl() {
   try {
     return otaSanitizeHttpsUrl(localStorage.getItem(OTA_MANIFEST_URL_KEY) || '');
   } catch (_) {
     return '';
   }
+}
+
+function otaGetManifestUrl() {
+  return otaGetCustomManifestUrl() || DEFAULT_OTA_MANIFEST_URL;
 }
 
 function otaSetManifestUrl(rawUrl) {

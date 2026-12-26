@@ -616,7 +616,8 @@
       if (!title || !form) return;
 
       const isNative = typeof isOtaNativeSupported === 'function' && isOtaNativeSupported();
-      const savedUrl = typeof otaGetManifestUrl === 'function' ? otaGetManifestUrl() : '';
+      const customUrl = typeof otaGetCustomManifestUrl === 'function' ? otaGetCustomManifestUrl() : '';
+      const effectiveUrl = typeof otaGetManifestUrl === 'function' ? otaGetManifestUrl() : '';
       const applied = typeof otaGetAppliedMeta === 'function' ? otaGetAppliedMeta() : { sha256: '', version: '' };
 
       form.dataset.mode = 'check-update';
@@ -634,21 +635,23 @@
             ${applied.version ? `<p class="text-[11px] mt-0.5" style="color: var(--muted);">已记录热更新：${escapeHtml(applied.version)}${applied.sha256 ? ` · ${escapeHtml(applied.sha256.slice(0, 8))}` : ''}</p>` : ''}
           </div>
         </div>
-        <div class="variant-editor-card space-y-2">
-          <label class="field-label" style="margin-bottom: 0;">热更新清单地址（HTTPS）</label>
-          <input id="ota-manifest-url-input" type="url" value="${escapeHtml(savedUrl)}" placeholder="粘贴 update-manifest.json 的 HTTPS 地址" autocomplete="off" class="glass-input w-full text-[12.5px]" />
-          <div class="flex items-center gap-2">
-            <button type="button" data-action="ota-save-and-check" class="btn-tap glass-chip flex-1 py-2 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 保存并检查更新
-            </button>
-            ${isNative ? `<button type="button" data-action="ota-reset-builtin" id="ota-reset-btn" class="btn-tap glass-chip hidden px-3 py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">恢复内置</button>` : ''}
-          </div>
-        </div>
         <div id="ota-status-box" class="variant-editor-card space-y-2 text-[13px] leading-relaxed">
-          <p class="font-semibold" style="color: var(--ink);">热更新说明</p>
-          <p style="color: var(--muted);">${isNative ? '已接入 Capacitor Updater 自托管热更新（手动模式，含 SHA-256 校验与启动异常自动回滚）。填入 update-manifest.json 地址即可检查并应用新版 Web 资源包。' : '当前处于普通浏览器中，仍可测试读取 update-manifest.json 检查是否有新版本；实际下载与切换热更新包需在 Android / Legacy iOS Capacitor 安装包内执行。'}</p>
+          <p style="color: var(--muted);">正在检查新版本…</p>
         </div>
-        <button type="button" data-action="ota-download-apply" id="ota-apply-btn" class="hidden btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">下载并应用热更新</button>
+        <button type="button" data-action="ota-download-apply" id="ota-apply-btn" class="hidden btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">立即更新</button>
+        <div class="flex items-center gap-2">
+          <button type="button" data-action="ota-save-and-check" class="btn-tap glass-chip flex-1 py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 重新检查
+          </button>
+          ${isNative ? `<button type="button" data-action="ota-reset-builtin" id="ota-reset-btn" class="btn-tap glass-chip hidden px-3.5 py-2.5 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">恢复内置</button>` : ''}
+        </div>
+        <details class="variant-editor-card text-[12.5px]">
+          <summary class="cursor-pointer font-semibold select-none" style="color: var(--muted);">高级：自定义更新源（可选）</summary>
+          <div class="space-y-2 pt-2.5">
+            <input id="ota-manifest-url-input" type="url" value="${escapeHtml(customUrl)}" placeholder="留空使用官方 GitHub Release 更新源" autocomplete="off" class="glass-input w-full text-[12px]" />
+            <p class="text-[11px] leading-relaxed" style="color: var(--muted);">默认使用官方最新 Release 清单，留空点击「重新检查」即可恢复默认。</p>
+          </div>
+        </details>
         <button type="submit" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13.5px] font-semibold" style="color: var(--ink);">关闭</button>
       `;
       showModal();
@@ -667,8 +670,13 @@
           if (resetBtn) resetBtn.classList.toggle('hidden', info.isBuiltin);
         });
       }
-      if (savedUrl && typeof runOtaCheckUI === 'function') {
-        runOtaCheckUI(savedUrl);
+      if (effectiveUrl && typeof runOtaCheckUI === 'function') {
+        runOtaCheckUI(effectiveUrl);
+      } else {
+        const box = document.getElementById('ota-status-box');
+        if (box) {
+          box.innerHTML = `<p style="color: var(--muted);">尚未配置默认更新源地址，请在下方「高级：自定义更新源」中填入 <code>update-manifest.json</code> 的 HTTPS 链接。</p>`;
+        }
       }
     }
 
