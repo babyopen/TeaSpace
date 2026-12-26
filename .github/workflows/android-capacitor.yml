@@ -12,6 +12,7 @@ on:
       - "package.json"
       - "capacitor.config.json"
       - "scripts/**"
+      - "android/res/**"
       - ".github/workflows/android-capacitor.yml"
   workflow_dispatch:
 
