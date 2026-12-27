@@ -89,28 +89,32 @@ struct RecipesView: View {
                             recipeRow(recipe, scrollProxy: scrollProxy)
                                 .id(recipe.id)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        pendingDeleteRecipe = recipe
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
+                                    if !store.isCloudReadOnly {
+                                        Button(role: .destructive) {
+                                            pendingDeleteRecipe = recipe
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                        Button {
+                                            editorTarget = .edit(recipe)
+                                        } label: {
+                                            Label("编辑", systemImage: "pencil")
+                                        }
+                                        .tint(AppTheme.brand(for: scheme))
                                     }
-                                    Button {
-                                        editorTarget = .edit(recipe)
-                                    } label: {
-                                        Label("编辑", systemImage: "pencil")
-                                    }
-                                    .tint(AppTheme.brand(for: scheme))
                                 }
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    Button {
-                                        store.toggleFavorite(recipe.id)
-                                    } label: {
-                                        Label(
-                                            recipe.favorite ? "取消收藏" : "收藏",
-                                            systemImage: recipe.favorite ? "heart.slash" : "heart"
-                                        )
+                                    if !store.isCloudReadOnly {
+                                        Button {
+                                            store.toggleFavorite(recipe.id)
+                                        } label: {
+                                            Label(
+                                                recipe.favorite ? "取消收藏" : "收藏",
+                                                systemImage: recipe.favorite ? "heart.slash" : "heart"
+                                            )
+                                        }
+                                        .tint(.pink)
                                     }
-                                    .tint(.pink)
                                 }
                                 .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
                         }
@@ -138,10 +142,12 @@ struct RecipesView: View {
                     }
                     .buttonStyle(.plain)
 
-                    GlassAddButton(accessibilityLabel: "新增配方") {
-                        createKind = .recipe
-                        sharedCreateTitle = ""
-                        editorTarget = .create
+                    if !store.isCloudReadOnly {
+                        GlassAddButton(accessibilityLabel: "新增配方") {
+                            createKind = .recipe
+                            sharedCreateTitle = ""
+                            editorTarget = .create
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -289,6 +295,7 @@ struct RecipesView: View {
                 }
 
                 Button {
+                    guard store.guardCloudWritable("修改收藏") else { return }
                     store.toggleFavorite(recipe.id)
                 } label: {
                     Image(systemName: recipe.favorite ? "heart.fill" : "heart")

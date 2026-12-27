@@ -144,18 +144,176 @@
             });
           }
         });
+      } else if (action === 'open-cloud-settings') {
+        if (typeof openCloudSyncModal === 'function') openCloudSyncModal();
+      } else if (action === 'cloud-switch-auth-tab') {
+        if (typeof openCloudSyncModal === 'function') openCloudSyncModal(btn.dataset.tab);
+      } else if (action === 'cloud-pull') {
+        const box = document.getElementById('cloud-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在从云端拉取最新数据…';
+        }
+        cloudPullData().then((res) => {
+          if (res.ok) {
+            render();
+            const msg = res.hasPayload ? `已同步云端最新数据（v${res.dataVersion || 0}）` : '云端暂无快照，当前保留本机数据';
+            showToast(msg);
+            openCloudSyncModal();
+          } else {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '拉取失败';
+            }
+            showToast(res.error || '拉取失败', true);
+          }
+        });
+      } else if (action === 'cloud-push') {
+        const box = document.getElementById('cloud-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在推送当前数据到云端…';
+        }
+        cloudPushData().then((res) => {
+          if (res.ok) {
+            render();
+            showToast(`已推送到云端（v${res.dataVersion || 0}）`);
+            openCloudSyncModal();
+          } else if (res.code === 'VERSION_CONFLICT') {
+            openConfirmDialog({
+              title: '云端版本冲突',
+              message: `云端已有更新版本（v${res.currentVersion ?? '?'}）。覆盖推送将用本机数据替换云端，建议先取消并点「拉取最新数据」。`,
+              confirmText: '强制覆盖推送',
+              icon: 'alert-triangle',
+              onConfirm: () => {
+                cloudPushData({ force: true }).then((fRes) => {
+                  if (fRes.ok) {
+                    render();
+                    showToast(`已覆盖推送（v${fRes.dataVersion || 0}）`);
+                    openCloudSyncModal();
+                  } else {
+                    showToast(fRes.error || '推送失败', true);
+                  }
+                });
+              }
+            });
+          } else {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '推送失败';
+            }
+            showToast(res.error || '推送失败', true);
+          }
+        });
+      } else if (action === 'cloud-toggle-auto-sync') {
+        const cfg = loadCloudConfig();
+        const next = !cfg.autoSync;
+        saveCloudConfig({ autoSync: next });
+        btn.classList.toggle('is-on', next);
+        btn.setAttribute('aria-checked', next ? 'true' : 'false');
+        showToast(next ? '已开启自动同步' : '已关闭自动同步');
+      } else if (action === 'cloud-refresh-members') {
+        const box = document.getElementById('cloud-members-list');
+        if (box) box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--muted);">正在刷新成员…</p>`;
+        cloudListMembers().then((res) => {
+          const cfg = loadCloudConfig();
+          if (box && res.ok) {
+            box.innerHTML = renderCloudMembersHtml(res.members, cfg.user && cfg.user.userId);
+          } else if (box) {
+            box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: #C81E1E;">${escapeHtml(res.error || '刷新失败')}</p>`;
+          }
+        });
+      } else if (action === 'cloud-open-create-member') {
+        if (typeof openCloudCreateMemberModal === 'function') openCloudCreateMemberModal();
+      } else if (action === 'cloud-toggle-member-role') {
+        const userId = btn.dataset.userId;
+        const nextRole = btn.dataset.nextRole === 'owner' ? 'owner' : 'viewer';
+        cloudUpdateMember({ userId, role: nextRole }).then((res) => {
+          if (res.ok) {
+            showToast(nextRole === 'owner' ? '已设为店长' : '已设为只读');
+            openCloudSyncModal();
+          } else {
+            showToast(res.error || '修改权限失败', true);
+          }
+        });
+      } else if (action === 'cloud-toggle-member-active') {
+        const userId = btn.dataset.userId;
+        const nextActive = btn.dataset.nextActive === '1';
+        cloudUpdateMember({ userId, active: nextActive }).then((res) => {
+          if (res.ok) {
+            showToast(nextActive ? '已启用账号' : '已停用账号');
+            openCloudSyncModal();
+          } else {
+            showToast(res.error || '更新状态失败', true);
+          }
+        });
+      } else if (action === 'cloud-reset-member-pwd') {
+        const userId = btn.dataset.userId;
+        const uname = btn.dataset.username || '';
+        openConfirmDialog({
+          title: '重置成员密码',
+          message: `为账号「${uname}」设置新密码（至少 6 位）。`,
+          confirmText: '保存密码',
+          cancelText: '取消',
+          icon: 'key-round',
+          danger: false,
+          input: { value: '', placeholder: '请输入至少 6 位新密码', maxLength: 60 },
+          onConfirm: (newPwd) => {
+            const clean = String(newPwd || '').trim();
+            if (clean.length < 6) {
+              showToast('密码长度至少 6 位', true);
+              return;
+            }
+            cloudUpdateMember({ userId, password: clean }).then((res) => {
+              if (res.ok) showToast(`已重置「${uname}」密码`);
+              else showToast(res.error || '重置失败', true);
+            });
+          }
+        });
+      } else if (action === 'cloud-open-change-pwd') {
+        if (typeof openCloudChangePasswordModal === 'function') openCloudChangePasswordModal();
+      } else if (action === 'cloud-logout') {
+        openConfirmDialog({
+          title: '退出云端账号',
+          message: '确定退出当前云端账号吗？本机已有数据不会被删除，退出后恢复为本地模式。',
+          confirmText: '确认退出',
+          icon: 'log-out',
+          onConfirm: () => {
+            cloudLogout().then(() => {
+              closeModal();
+              render();
+              showToast('已退出云端账号');
+            });
+          }
+        });
       } else if (action === 'webdav-fill-jianguoyun') {
         const inp = document.getElementById('webdav-server-input');
         if (inp) {
           inp.value = 'https://dav.jianguoyun.com/dav/';
           showToast('已填入坚果云 WebDAV 地址');
         }
-      } else if (action === 'webdav-toggle-bg') {
-        const inp = document.getElementById('webdav-include-bg-input');
-        const next = !(inp && inp.value === '1');
-        if (inp) inp.value = next ? '1' : '0';
-        btn.classList.toggle('is-on', next);
-        btn.setAttribute('aria-checked', next ? 'true' : 'false');
+      } else if (action === 'webdav-toggle-mod') {
+        const mod = btn.dataset.mod;
+        const inp = mod ? document.getElementById(`webdav-mod-input-${mod}`) : null;
+        if (inp) {
+          const next = inp.value !== '1';
+          inp.value = next ? '1' : '0';
+          syncWebDavSelectionUI();
+        }
+      } else if (action === 'webdav-select-preset') {
+        const preset = btn.dataset.preset;
+        WEBDAV_BACKUP_MODULES.forEach((m) => {
+          const inp = document.getElementById(`webdav-mod-input-${m.key}`);
+          if (!inp) return;
+          if (preset === 'all') inp.value = '1';
+          else if (preset === 'none') inp.value = '0';
+          else inp.value = m.defaultOn ? '1' : '0';
+        });
+        syncWebDavSelectionUI();
       } else if (action === 'webdav-test') {
         const draft = readDraftWebDavFromForm();
         const box = document.getElementById('webdav-status-box');
@@ -175,22 +333,61 @@
       } else if (action === 'webdav-upload') {
         const draft = readDraftWebDavFromForm();
         const box = document.getElementById('webdav-status-box');
-        if (box) {
-          box.classList.remove('hidden');
-          box.style.color = 'var(--muted)';
-          box.textContent = '正在上传备份到云端…';
-        }
-        uploadWebDavBackup(draft).then((res) => {
+        const showErr = (msg) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
-            box.textContent = res.msg;
+            box.style.color = '#C81E1E';
+            box.textContent = msg;
           }
-          showToast(res.msg);
-          if (res.ok) {
-            renderProfile();
-            listWebDavBackups(draft).then((lr) => {
-              if (lr.ok) renderWebDavRemoteList(lr.files);
+          showToast(msg);
+        };
+        if (getWebDavSelectionKeys(draft.backupSelection).length === 0) {
+          showErr('请先勾选至少 1 个需要上传的模块');
+          return;
+        }
+        const resolved = resolveWebDavFolderUrl(draft);
+        if (!resolved.ok) {
+          showErr(resolved.msg);
+          return;
+        }
+        if (!draft.username || !draft.password) {
+          showErr('请先填写账号和应用密码');
+          return;
+        }
+        saveWebDavConfig(draft);
+        openConfirmDialog({
+          title: '上传云端备份',
+          message: '可为本次备份自定义名称（选填，留空自动命名）。',
+          confirmText: '开始上传',
+          cancelText: '取消',
+          icon: 'cloud-upload',
+          danger: false,
+          input: {
+            value: '',
+            placeholder: '例如：配方备份',
+            maxLength: 40,
+            hint: '填写后自动附加时间戳，如：配方备份_YYYYMMDD_HHMMSS.json'
+          },
+          onConfirm: (rawName) => {
+            const customFileName = String(rawName || '').trim();
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = 'var(--muted)';
+              box.textContent = '正在上传备份到云端…';
+            }
+            uploadWebDavBackup(draft, customFileName).then((res) => {
+              if (box) {
+                box.classList.remove('hidden');
+                box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+                box.textContent = res.msg;
+              }
+              showToast(res.msg);
+              if (res.ok) {
+                renderProfile();
+                listWebDavBackups(draft).then((lr) => {
+                  if (lr.ok) renderWebDavRemoteList(lr.files);
+                });
+              }
             });
           }
         });
@@ -231,6 +428,42 @@
               box.textContent = res.msg;
             }
             showToast(res.msg);
+            return;
+          }
+          const partial = applyPartialWebDavRestore(state, res.data, isMerge);
+          if (partial) {
+            const labelText = partial.restoredLabels.length > 0 ? partial.restoredLabels.join('、') : '指定模块';
+            openConfirmDialog({
+              title: isMerge ? '按模块合并云端备份' : '按模块覆盖云端备份',
+              message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}。未包含的本地模块保持不变。`,
+              confirmText: isMerge ? '确认合并' : '确认覆盖',
+              icon: 'cloud-download',
+              onConfirm: () => {
+                const prev = state;
+                state = partial.state;
+                if (!saveState()) {
+                  state = prev;
+                  return;
+                }
+                if (partial.customBgChanged) {
+                  window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
+                  saveCustomBg(state.settings.customBg || '');
+                }
+                if (partial.webdavAccount) {
+                  const curCfg = loadWebDavConfig();
+                  saveWebDavConfig({
+                    ...curCfg,
+                    serverUrl: partial.webdavAccount.serverUrl || curCfg.serverUrl,
+                    remoteDir: partial.webdavAccount.remoteDir !== undefined ? partial.webdavAccount.remoteDir : curCfg.remoteDir,
+                    username: partial.webdavAccount.username || curCfg.username,
+                    password: partial.webdavAccount.password || curCfg.password
+                  });
+                }
+                closeModal();
+                render();
+                showToast(`已从云端${isMerge ? '合并' : '覆盖'}：${labelText}`);
+              }
+            });
             return;
           }
           if (isMerge) {
@@ -1160,7 +1393,9 @@
           return;
         }
         const cfg = getPrinterSettings();
-        if (!cfg.user || !cfg.ukey || !cfg.sn) {
+        const localReady = Boolean(cfg.user && cfg.ukey && cfg.sn);
+        const cloudReady = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+        if (!localReady && !cloudReady) {
           openPrinterSettingsModal();
           return;
         }
@@ -1188,6 +1423,105 @@
             }
             showToast(`打印失败：${res.msg}`);
           }
+        });
+        return;
+      }
+
+      if (mode === 'cloud-login' || mode === 'cloud-register') {
+        const box = document.getElementById('cloud-status-box');
+        const submitBtn = document.getElementById('cloud-auth-submit');
+        const apiUrl = String(fd.get('apiUrl') || loadCloudConfig().apiUrl || CLOUD_DEFAULT_API_URL).trim();
+        const username = String(fd.get('username') || '').trim();
+        const password = String(fd.get('password') || '');
+        const showErr = (msg) => {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = '#C81E1E';
+            box.textContent = msg;
+          }
+          showToast(msg, true);
+        };
+        if (!/^https:\/\//i.test(apiUrl)) {
+          showErr('请填写有效的 https:// 云端 API 地址');
+          return;
+        }
+        if (submitBtn) submitBtn.disabled = true;
+        const req = mode === 'cloud-register'
+          ? cloudRegisterOwner({
+              apiUrl,
+              storeName: String(fd.get('storeName') || '').trim(),
+              displayName: String(fd.get('displayName') || '').trim(),
+              username,
+              password
+            })
+          : cloudLogin({ apiUrl, username, password });
+        req.then((res) => {
+          if (submitBtn) submitBtn.disabled = false;
+          if (!res.ok) {
+            showErr(res.error || '操作失败');
+            return;
+          }
+          if (mode === 'cloud-login') {
+            cloudPullData().then((pullRes) => {
+              applyReadOnlyChrome();
+              render();
+              if (pullRes.ok && pullRes.hasPayload) {
+                showToast(`已登录并同步门店数据（v${pullRes.dataVersion || 0}）`);
+              } else {
+                showToast('登录成功（云端暂无历史数据）');
+              }
+              openCloudSyncModal();
+            });
+          } else {
+            applyReadOnlyChrome();
+            render();
+            showToast('门店已创建并登录');
+            openCloudSyncModal();
+          }
+        });
+        return;
+      }
+
+      if (mode === 'cloud-create-member') {
+        const box = document.getElementById('cloud-status-box');
+        const payload = {
+          displayName: String(fd.get('displayName') || '').trim(),
+          username: String(fd.get('username') || '').trim(),
+          password: String(fd.get('password') || ''),
+          role: String(fd.get('role') || 'viewer')
+        };
+        cloudCreateMember(payload).then((res) => {
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '创建失败';
+            }
+            showToast(res.error || '创建失败', true);
+            return;
+          }
+          showToast(`已创建账号「${payload.displayName || payload.username}」`);
+          openCloudSyncModal();
+        });
+        return;
+      }
+
+      if (mode === 'cloud-change-password') {
+        const box = document.getElementById('cloud-status-box');
+        const oldPassword = String(fd.get('oldPassword') || '');
+        const newPassword = String(fd.get('newPassword') || '');
+        cloudChangePassword(oldPassword, newPassword).then((res) => {
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '修改失败';
+            }
+            showToast(res.error || '修改失败', true);
+            return;
+          }
+          showToast('密码已修改');
+          openCloudSyncModal();
         });
         return;
       }

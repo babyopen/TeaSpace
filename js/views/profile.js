@@ -195,7 +195,10 @@
       `;
 
       const printerCfg = getPrinterSettings();
-      const printerReady = Boolean(printerCfg.user && printerCfg.ukey && printerCfg.sn);
+      const printerLocalReady = Boolean(printerCfg.user && printerCfg.ukey && printerCfg.sn);
+      const cloudSignedForPrinter = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const printerReady = printerLocalReady || cloudSignedForPrinter;
+      const printerBadgeText = printerLocalReady ? '已配置' : (cloudSignedForPrinter ? '云端代理' : '未配置');
 
       const aiCfg = getAiSettings();
       const aiReady = aiCfg.enabled && Boolean(aiCfg.apiKey);
@@ -214,7 +217,7 @@
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${printerReady ? 'num-ok' : ''}" ${printerReady ? '' : 'style="color: var(--muted);"'}>${printerReady ? '已配置' : '未配置'}</span>
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${printerReady ? 'num-ok' : ''}" ${printerReady ? '' : 'style="color: var(--muted);"'}>${printerBadgeText}</span>
                 <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
               </div>
             </button>
@@ -239,11 +242,34 @@
 
       const webdavCfg = loadWebDavConfig();
       const webdavReady = Boolean(webdavCfg.serverUrl && webdavCfg.username && webdavCfg.password);
+      const cloudCfg = typeof loadCloudConfig === 'function' ? loadCloudConfig() : { token: '', user: null, store: null, lastSyncAt: '' };
+      const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const cloudIsOwner = typeof isCloudOwner === 'function' && isCloudOwner();
+      const cloudBadgeText = cloudSignedIn ? (cloudIsOwner ? '店长' : '只读') : '未登录';
+      const cloudSubText = cloudSignedIn
+        ? `${(cloudCfg.store && cloudCfg.store.name) || '云端门店'}${cloudCfg.lastSyncAt ? ` · ${cloudCfg.lastSyncAt}` : ''}`
+        : '多端账号同步与只读权限控制';
 
       const dataSettingsGroup = `
         <div class="profile-group-data space-y-1.5">
           <p class="profile-section-title">数据管理</p>
           <div class="card glass overflow-hidden">
+            <button type="button" data-action="open-cloud-settings" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="users" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[14px] font-semibold">门店云同步 · 账号与角色</p>
+                  <p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(cloudSubText)}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${cloudSignedIn ? (cloudIsOwner ? 'num-ok' : 'num-warning') : ''}" ${cloudSignedIn ? '' : 'style="color: var(--muted);"'}>${cloudBadgeText}</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>
+
             <button type="button" data-action="open-webdav-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="indigo">
@@ -741,26 +767,27 @@
       form.dataset.mode = 'printer-settings';
       delete form.dataset.editId;
       title.textContent = '飞鹅标签打印机';
+      const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
           <p class="font-semibold" style="color: var(--ink);">效期贴打印说明（Open_printLabelMsg）</p>
-          <p>参数仅保存在当前浏览器本地，不会上传到第三方。纯网页直接请求飞鹅接口可能触发 CORS 跨域限制，如遇报错可在下方填写代理网关地址，或打包为 App 后使用。</p>
+          <p>${cloudSigned ? '当前已登录「门店云同步」，Web 端打印会自动走云端代理（不再受 CORS 限制）。下方 USER / UKEY / SN 可留空使用云函数环境变量默认配置，也可在此单独填写覆盖。' : '参数仅保存在当前浏览器本地。纯网页直接请求飞鹅接口可能触发 CORS 跨域限制，建议先登录「门店云同步」走云端代理打印，或打包为 App 后使用。'}</p>
         </div>
         <div>
-          <label class="field-label">接口地址（支持代理网关）</label>
+          <label class="field-label">接口地址（国内/国际节点）</label>
           <input name="apiUrl" type="url" required value="${escapeHtml(cfg.apiUrl)}" placeholder="https://api.de.feieyun.com:443/Api/Open/" class="glass-input w-full" />
         </div>
         <div>
-          <label class="field-label">飞鹅开发者 USER *</label>
-          <input name="user" required value="${escapeHtml(cfg.user)}" placeholder="飞鹅云后台注册邮箱/用户名" autocomplete="off" class="glass-input w-full" />
+          <label class="field-label">飞鹅开发者 USER${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
+          <input name="user" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.user)}" placeholder="飞鹅云后台注册邮箱/用户名" autocomplete="off" class="glass-input w-full" />
         </div>
         <div>
-          <label class="field-label">飞鹅开发者 UKEY *</label>
-          <input name="ukey" type="password" required value="${escapeHtml(cfg.ukey)}" placeholder="飞鹅云后台获取的 UKEY" autocomplete="off" class="glass-input w-full" />
+          <label class="field-label">飞鹅开发者 UKEY${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
+          <input name="ukey" type="password" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.ukey)}" placeholder="飞鹅云后台获取的 UKEY" autocomplete="off" class="glass-input w-full" />
         </div>
         <div>
-          <label class="field-label">打印机编号 SN *</label>
-          <input name="sn" required value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
+          <label class="field-label">打印机编号 SN${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
+          <input name="sn" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
@@ -877,32 +904,78 @@
 
     // ==================== WebDAV 云备份 ====================
     const WEBDAV_CONFIG_KEY = 'teaspace_webdav_v1';
+    const WEBDAV_BACKUP_MODULES = [
+      { key: 'recipes', label: '配方（含分类与标签）', icon: 'book-open', defaultOn: true, sensitive: false },
+      { key: 'inventory', label: '仓库（含分类与盘点）', icon: 'boxes', defaultOn: true, sensitive: false },
+      { key: 'batches', label: '效期批次', icon: 'calendar-clock', defaultOn: true, sensitive: false },
+      { key: 'sopDocs', label: '备料 / SOP（含分类）', icon: 'chef-hat', defaultOn: true, sensitive: false },
+      { key: 'account', label: '门店账号（含头像）', icon: 'user-round', defaultOn: true, sensitive: false },
+      { key: 'customBg', label: '自定义背景图', icon: 'image', defaultOn: false, sensitive: false },
+      { key: 'aiConfig', label: 'AI 模型账号与 Key', icon: 'sparkles', defaultOn: false, sensitive: true },
+      { key: 'webdavConfig', label: 'WebDAV 账号与密码', icon: 'cloud-cog', defaultOn: false, sensitive: true },
+      { key: 'printerConfig', label: '飞鹅打印机账号与 UKEY', icon: 'printer', defaultOn: false, sensitive: true }
+    ];
     let __webdavRemoteFiles = [];
+
+    function getDefaultWebDavSelection(includeBg) {
+      const sel = {};
+      WEBDAV_BACKUP_MODULES.forEach((m) => {
+        sel[m.key] = m.key === 'customBg' ? Boolean(includeBg) : Boolean(m.defaultOn);
+      });
+      return sel;
+    }
+
+    function normalizeWebDavSelection(raw, legacyIncludeBg) {
+      const base = getDefaultWebDavSelection(legacyIncludeBg);
+      if (!raw || typeof raw !== 'object') return base;
+      WEBDAV_BACKUP_MODULES.forEach((m) => {
+        if (typeof raw[m.key] === 'boolean') {
+          base[m.key] = raw[m.key];
+        }
+      });
+      return base;
+    }
+
+    function getWebDavSelectionKeys(sel) {
+      const s = sel || {};
+      return WEBDAV_BACKUP_MODULES.filter(m => Boolean(s[m.key])).map(m => m.key);
+    }
+
+    function hasSensitiveWebDavSelection(sel) {
+      const s = sel || {};
+      return WEBDAV_BACKUP_MODULES.some(m => m.sensitive && Boolean(s[m.key]));
+    }
 
     function loadWebDavConfig() {
       try {
         const raw = localStorage.getItem(WEBDAV_CONFIG_KEY);
         const p = raw ? JSON.parse(raw) : {};
+        const legacyBg = Boolean(p && p.includeBg);
+        const backupSelection = normalizeWebDavSelection(p && p.backupSelection, legacyBg);
         return {
           serverUrl: String((p && p.serverUrl) || '').trim(),
           remoteDir: String((p && p.remoteDir) !== undefined ? p.remoteDir : 'TeaSpaceBackups').trim(),
           username: String((p && p.username) || '').trim(),
           password: String((p && p.password) || ''),
-          includeBg: Boolean(p && p.includeBg),
+          includeBg: Boolean(backupSelection.customBg),
+          backupSelection,
           lastBackupAt: String((p && p.lastBackupAt) || '')
         };
       } catch (err) {
-        return { serverUrl: '', remoteDir: 'TeaSpaceBackups', username: '', password: '', includeBg: false, lastBackupAt: '' };
+        const backupSelection = getDefaultWebDavSelection(false);
+        return { serverUrl: '', remoteDir: 'TeaSpaceBackups', username: '', password: '', includeBg: false, backupSelection, lastBackupAt: '' };
       }
     }
 
     function saveWebDavConfig(cfg) {
+      const backupSelection = normalizeWebDavSelection(cfg.backupSelection, cfg.includeBg);
       const clean = {
         serverUrl: String(cfg.serverUrl || '').trim(),
         remoteDir: String(cfg.remoteDir || '').trim().replace(/^\/+|\/+$/g, ''),
         username: String(cfg.username || '').trim(),
         password: String(cfg.password || ''),
-        includeBg: Boolean(cfg.includeBg),
+        includeBg: Boolean(backupSelection.customBg),
+        backupSelection,
         lastBackupAt: String(cfg.lastBackupAt || '')
       };
       try {
@@ -916,14 +989,59 @@
       if (!form) return loadWebDavConfig();
       const fd = new FormData(form);
       const prev = loadWebDavConfig();
+      const backupSelection = {};
+      WEBDAV_BACKUP_MODULES.forEach((m) => {
+        backupSelection[m.key] = fd.get(`mod_${m.key}`) === '1';
+      });
       return {
         serverUrl: String(fd.get('serverUrl') || '').trim(),
         remoteDir: String(fd.get('remoteDir') || '').trim().replace(/^\/+|\/+$/g, ''),
         username: String(fd.get('username') || '').trim(),
         password: String(fd.get('password') || ''),
-        includeBg: fd.get('includeBg') === '1',
+        includeBg: Boolean(backupSelection.customBg),
+        backupSelection,
         lastBackupAt: prev.lastBackupAt || ''
       };
+    }
+
+    function syncWebDavSelectionUI(form) {
+      const root = form || document.getElementById('modal-form');
+      if (!root) return;
+      const sel = {};
+      WEBDAV_BACKUP_MODULES.forEach((m) => {
+        const inp = document.getElementById(`webdav-mod-input-${m.key}`);
+        const on = Boolean(inp && inp.value === '1');
+        sel[m.key] = on;
+        const btn = root.querySelector(`[data-action="webdav-toggle-mod"][data-mod="${m.key}"]`);
+        if (btn) {
+          btn.classList.toggle('is-on', on);
+          btn.setAttribute('aria-checked', on ? 'true' : 'false');
+        }
+      });
+      const count = getWebDavSelectionKeys(sel).length;
+      const countEl = document.getElementById('webdav-selected-count');
+      if (countEl) countEl.textContent = `已选 ${count}/${WEBDAV_BACKUP_MODULES.length}`;
+      const hintEl = document.getElementById('webdav-sensitive-hint');
+      if (hintEl) {
+        if (hasSensitiveWebDavSelection(sel)) {
+          hintEl.textContent = '已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。';
+          hintEl.style.color = '#B45309';
+        } else {
+          hintEl.textContent = '默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅更新备份内包含的模块。';
+          hintEl.style.color = 'var(--muted)';
+        }
+      }
+      const uploadBtn = root.querySelector('[data-action="webdav-upload"]');
+      if (uploadBtn) {
+        uploadBtn.disabled = count === 0;
+        uploadBtn.style.opacity = count === 0 ? '0.5' : '';
+        uploadBtn.innerHTML = count > 0
+          ? `<i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> 立即备份（${count}）`
+          : '请先勾选模块';
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+          window.lucide.createIcons();
+        }
+      }
     }
 
     function resolveWebDavFolderUrl(cfg) {
@@ -972,18 +1090,238 @@
       return msg;
     }
 
-    function buildSafeWebDavBackupJson(includeBg) {
-      const safe = JSON.parse(JSON.stringify(state));
-      if (safe.settings && safe.settings.printer) {
-        safe.settings.printer.ukey = '';
+    function buildSafeWebDavBackupJson(cfgOrIncludeBg) {
+      const cfg = (cfgOrIncludeBg && typeof cfgOrIncludeBg === 'object')
+        ? cfgOrIncludeBg
+        : { includeBg: Boolean(cfgOrIncludeBg), backupSelection: getDefaultWebDavSelection(Boolean(cfgOrIncludeBg)) };
+      const sel = normalizeWebDavSelection(cfg.backupSelection, cfg.includeBg);
+      const keys = getWebDavSelectionKeys(sel);
+      const isPartial = keys.length < WEBDAV_BACKUP_MODULES.length;
+      const clone = JSON.parse(JSON.stringify(state));
+      const payload = { _backupModules: keys };
+      const srcSettings = (clone && clone.settings) || {};
+
+      if (sel.recipes) {
+        payload.recipes = Array.isArray(clone.recipes) ? clone.recipes : [];
       }
-      if (safe.settings && safe.settings.ai) {
-        safe.settings.ai.apiKey = '';
+      if (sel.inventory) {
+        payload.inventory = Array.isArray(clone.inventory) ? clone.inventory : [];
+        if (Array.isArray(clone.stocktakeLogs)) payload.stocktakeLogs = clone.stocktakeLogs;
       }
-      if (!includeBg && safe.settings) {
-        safe.settings.customBg = '';
+      if (sel.batches) {
+        payload.batches = Array.isArray(clone.batches) ? clone.batches : [];
       }
-      return JSON.stringify(safe, null, 2);
+      if (sel.sopDocs) {
+        payload.sopDocs = Array.isArray(clone.sopDocs) ? clone.sopDocs : [];
+      }
+      if (sel.account && clone.account) {
+        payload.account = clone.account;
+      }
+
+      const outSettings = {};
+      if (sel.recipes) {
+        if (Array.isArray(srcSettings.recipeCategories)) outSettings.recipeCategories = srcSettings.recipeCategories;
+        if (Array.isArray(srcSettings.recipeSnippets)) outSettings.recipeSnippets = srcSettings.recipeSnippets;
+        if (Array.isArray(srcSettings.recipeStepSnippets)) outSettings.recipeStepSnippets = srcSettings.recipeStepSnippets;
+      }
+      if (sel.inventory) {
+        if (Array.isArray(srcSettings.inventoryCategories)) outSettings.inventoryCategories = srcSettings.inventoryCategories;
+      }
+      if (sel.sopDocs) {
+        if (Array.isArray(srcSettings.prepCategories)) outSettings.prepCategories = srcSettings.prepCategories;
+      }
+      if (sel.customBg) {
+        outSettings.customBg = srcSettings.customBg || '';
+        outSettings.customBgCleared = Boolean(srcSettings.customBgCleared);
+      }
+      if (sel.aiConfig && srcSettings.ai) {
+        outSettings.ai = srcSettings.ai;
+      }
+      if (sel.printerConfig && srcSettings.printer) {
+        outSettings.printer = srcSettings.printer;
+      }
+      if (Object.keys(outSettings).length > 0) {
+        payload.settings = outSettings;
+      }
+
+      if (sel.webdavConfig) {
+        payload.webdavAccount = {
+          serverUrl: String(cfg.serverUrl || '').trim(),
+          remoteDir: String(cfg.remoteDir || '').trim().replace(/^\/+|\/+$/g, ''),
+          username: String(cfg.username || '').trim(),
+          password: String(cfg.password || '')
+        };
+      }
+
+      return { json: JSON.stringify(payload, null, 2), keys, isPartial };
+    }
+
+    function applyPartialWebDavRestore(baseState, incomingData, merge) {
+      if (!incomingData || typeof incomingData !== 'object') return null;
+      const modList = Array.isArray(incomingData._backupModules)
+        ? incomingData._backupModules.map(k => String(k || '').trim()).filter(Boolean)
+        : null;
+      if (!modList || modList.length === 0) return null;
+
+      const modSet = new Set(modList);
+      const next = JSON.parse(JSON.stringify(baseState));
+      if (!next.settings) next.settings = {};
+      const inSettings = (incomingData.settings && typeof incomingData.settings === 'object') ? incomingData.settings : {};
+      const added = { recipes: 0, inventory: 0, batches: 0, sopDocs: 0 };
+      const restoredLabels = [];
+
+      const mergeByIdOrName = (localArr, inArr, keyFn) => {
+        const res = Array.isArray(localArr) ? [...localArr] : [];
+        const seenIds = new Set(res.map(x => x && x.id).filter(Boolean));
+        const seenKeys = new Set(res.map(keyFn).filter(Boolean));
+        let count = 0;
+        (Array.isArray(inArr) ? inArr : []).forEach((item) => {
+          if (!item || typeof item !== 'object') return;
+          const k = keyFn(item);
+          if ((item.id && seenIds.has(item.id)) || (k && seenKeys.has(k))) return;
+          res.push(item);
+          if (item.id) seenIds.add(item.id);
+          if (k) seenKeys.add(k);
+          count++;
+        });
+        return { list: res, count };
+      };
+
+      const mergeStrings = (localArr, inArr) => {
+        const res = Array.isArray(localArr) ? [...localArr] : [];
+        const seen = new Set(res);
+        (Array.isArray(inArr) ? inArr : []).forEach((s) => {
+          const val = String(s || '').trim();
+          if (val && !seen.has(val)) {
+            res.push(val);
+            seen.add(val);
+          }
+        });
+        return res;
+      };
+
+      if (modSet.has('recipes')) {
+        if (Array.isArray(incomingData.recipes)) {
+          if (merge) {
+            const m = mergeByIdOrName(next.recipes, incomingData.recipes, x => String(x.name || '').trim().toLowerCase());
+            next.recipes = m.list;
+            added.recipes = m.count;
+          } else {
+            next.recipes = incomingData.recipes;
+            added.recipes = incomingData.recipes.length;
+          }
+        }
+        if (Array.isArray(inSettings.recipeCategories)) {
+          next.settings.recipeCategories = merge
+            ? mergeStrings(next.settings.recipeCategories, inSettings.recipeCategories)
+            : inSettings.recipeCategories;
+        }
+        const inIngSnips = Array.isArray(inSettings.recipeSnippets)
+          ? inSettings.recipeSnippets
+          : (Array.isArray(inSettings.ingredientSnippets) ? inSettings.ingredientSnippets : null);
+        if (inIngSnips) {
+          next.settings.recipeSnippets = merge
+            ? mergeStrings(next.settings.recipeSnippets, inIngSnips)
+            : inIngSnips;
+        }
+        const inStepSnips = Array.isArray(inSettings.recipeStepSnippets)
+          ? inSettings.recipeStepSnippets
+          : (Array.isArray(inSettings.stepSnippets) ? inSettings.stepSnippets : null);
+        if (inStepSnips) {
+          next.settings.recipeStepSnippets = merge
+            ? mergeStrings(next.settings.recipeStepSnippets, inStepSnips)
+            : inStepSnips;
+        }
+        restoredLabels.push('配方');
+      }
+
+      if (modSet.has('inventory')) {
+        if (Array.isArray(incomingData.inventory)) {
+          if (merge) {
+            const m = mergeByIdOrName(next.inventory, incomingData.inventory, x => String(x.name || '').trim().toLowerCase());
+            next.inventory = m.list;
+            added.inventory = m.count;
+          } else {
+            next.inventory = incomingData.inventory;
+            added.inventory = incomingData.inventory.length;
+          }
+        }
+        if (Array.isArray(incomingData.stocktakeLogs)) {
+          next.stocktakeLogs = merge
+            ? mergeByIdOrName(next.stocktakeLogs, incomingData.stocktakeLogs, x => x.id).list
+            : incomingData.stocktakeLogs;
+        }
+        if (Array.isArray(inSettings.inventoryCategories)) {
+          next.settings.inventoryCategories = merge
+            ? mergeStrings(next.settings.inventoryCategories, inSettings.inventoryCategories)
+            : inSettings.inventoryCategories;
+        }
+        restoredLabels.push('仓库');
+      }
+
+      if (modSet.has('batches')) {
+        if (Array.isArray(incomingData.batches)) {
+          if (merge) {
+            const m = mergeByIdOrName(next.batches, incomingData.batches, x => `${x.name || ''}_${x.expiryDate || ''}`);
+            next.batches = m.list;
+            added.batches = m.count;
+          } else {
+            next.batches = incomingData.batches;
+            added.batches = incomingData.batches.length;
+          }
+        }
+        restoredLabels.push('效期');
+      }
+
+      if (modSet.has('sopDocs')) {
+        if (Array.isArray(incomingData.sopDocs)) {
+          if (merge) {
+            const m = mergeByIdOrName(next.sopDocs, incomingData.sopDocs, x => String(x.title || '').trim().toLowerCase());
+            next.sopDocs = m.list;
+            added.sopDocs = m.count;
+          } else {
+            next.sopDocs = incomingData.sopDocs;
+            added.sopDocs = incomingData.sopDocs.length;
+          }
+        }
+        if (Array.isArray(inSettings.prepCategories)) {
+          next.settings.prepCategories = merge
+            ? mergeStrings(next.settings.prepCategories, inSettings.prepCategories)
+            : inSettings.prepCategories;
+        }
+        restoredLabels.push('备料');
+      }
+
+      if (modSet.has('account') && incomingData.account && typeof incomingData.account === 'object') {
+        next.account = merge ? { ...(next.account || {}), ...incomingData.account } : incomingData.account;
+        restoredLabels.push('账号');
+      }
+
+      let customBgChanged = false;
+      if (modSet.has('customBg')) {
+        next.settings.customBg = sanitizeAvatarUrl(inSettings.customBg || '');
+        next.settings.customBgCleared = !next.settings.customBg;
+        customBgChanged = true;
+        restoredLabels.push('背景图');
+      }
+
+      if (modSet.has('aiConfig') && inSettings.ai && typeof inSettings.ai === 'object') {
+        next.settings.ai = sanitizeAiSettings(inSettings.ai);
+        restoredLabels.push('AI 模型账号');
+      }
+
+      if (modSet.has('printerConfig') && inSettings.printer && typeof inSettings.printer === 'object') {
+        next.settings.printer = sanitizePrinterSettings(inSettings.printer);
+        restoredLabels.push('打印机账号');
+      }
+
+      let webdavAccount = null;
+      if (modSet.has('webdavConfig') && incomingData.webdavAccount && typeof incomingData.webdavAccount === 'object') {
+        webdavAccount = incomingData.webdavAccount;
+        restoredLabels.push('WebDAV 账号');
+      }
+
+      return { state: next, added, restoredLabels, customBgChanged, webdavAccount };
     }
 
     async function ensureWebDavFolder(cfg) {
@@ -1044,15 +1382,35 @@
       return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
     }
 
-    async function uploadWebDavBackup(cfg) {
+    function sanitizeWebDavFileNamePrefix(raw) {
+      let name = String(raw || '').trim();
+      if (/\.json$/i.test(name)) {
+        name = name.slice(0, -5).trim();
+      }
+      if (!name) return '';
+      name = name
+        .replace(/[\\/:*?"<>|\x00-\x1f\s]+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^[_ .]+|[_ .]+$/g, '');
+      return name.slice(0, 40);
+    }
+
+    async function uploadWebDavBackup(cfg, customFileName) {
       if (!cfg.username || !cfg.password) {
         return { ok: false, msg: '请先填写账号和应用密码' };
       }
+      const sel = normalizeWebDavSelection(cfg.backupSelection, cfg.includeBg);
+      const keys = getWebDavSelectionKeys(sel);
+      if (keys.length === 0) {
+        return { ok: false, msg: '请先勾选至少 1 个需要上传的模块' };
+      }
       const ensured = await ensureWebDavFolder(cfg);
       if (!ensured.ok) return ensured;
-      const fileName = `teaspace_backup_${formatWebDavTimestamp()}.json`;
+      const built = buildSafeWebDavBackupJson({ ...cfg, backupSelection: sel, includeBg: sel.customBg });
+      const customPrefix = sanitizeWebDavFileNamePrefix(customFileName);
+      const prefix = customPrefix || (built.isPartial ? 'teaspace_partial' : 'teaspace_backup');
+      const fileName = `${prefix}_${formatWebDavTimestamp()}.json`;
       const targetUrl = `${ensured.folderUrl}${fileName}`;
-      const payload = buildSafeWebDavBackupJson(cfg.includeBg);
       try {
         const resp = await fetch(targetUrl, {
           method: 'PUT',
@@ -1060,12 +1418,12 @@
             Authorization: buildWebDavAuthHeader(cfg.username, cfg.password),
             'Content-Type': 'application/json; charset=utf-8'
           },
-          body: payload
+          body: built.json
         });
         if (resp.ok || resp.status === 201 || resp.status === 204) {
           const nowStr = formatRevisionTime();
-          saveWebDavConfig({ ...cfg, lastBackupAt: nowStr });
-          return { ok: true, msg: `已上传 ${fileName}`, fileName, lastBackupAt: nowStr };
+          saveWebDavConfig({ ...cfg, backupSelection: sel, includeBg: sel.customBg, lastBackupAt: nowStr });
+          return { ok: true, msg: `已上传 ${fileName}（${built.keys.length} 个模块）`, fileName, lastBackupAt: nowStr };
         }
         if (resp.status === 401 || resp.status === 403) {
           return { ok: false, msg: `上传失败（HTTP ${resp.status}），请检查账号权限` };
@@ -1208,7 +1566,26 @@
       const form = document.getElementById('modal-form');
       if (!title || !form) return;
       const cfg = loadWebDavConfig();
+      const sel = normalizeWebDavSelection(cfg.backupSelection, cfg.includeBg);
+      const selectedCount = getWebDavSelectionKeys(sel).length;
+      const hasSensitive = hasSensitiveWebDavSelection(sel);
       __webdavRemoteFiles = [];
+
+      const moduleRowsHtml = WEBDAV_BACKUP_MODULES.map((m) => {
+        const on = Boolean(sel[m.key]);
+        return `
+          <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color: rgba(120,120,128,0.12);">
+            <div class="flex items-center gap-2 min-w-0">
+              <i data-lucide="${m.icon}" class="w-4 h-4 shrink-0" style="color: ${m.sensitive ? '#D97706' : 'var(--accent-deep)'};"></i>
+              <span class="text-[12.5px] font-medium truncate">${escapeHtml(m.label)}</span>
+            </div>
+            <input id="webdav-mod-input-${m.key}" type="hidden" name="mod_${m.key}" value="${on ? '1' : '0'}" />
+            <button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-action="webdav-toggle-mod" data-mod="${m.key}" class="ios-switch shrink-0 ${on ? 'is-on' : ''}">
+              <span class="ios-switch-thumb"></span>
+            </button>
+          </div>
+        `;
+      }).join('');
 
       form.dataset.mode = 'webdav-settings';
       delete form.dataset.editId;
@@ -1216,7 +1593,7 @@
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
           <p class="font-semibold" style="color: var(--ink);">坚果云 / NAS / Alist 云端备份</p>
-          <p>凭证仅保存在本机，上传时自动剔除打印机 UKEY 与 AI Key。纯网页直连坚果云等服务可能受 CORS 跨域限制，在 App 内使用无此限制。</p>
+          <p>凭证仅保存在本机。可按模块自由勾选上传；纯网页直连坚果云等服务可能受 CORS 跨域限制，在 App 内使用无此限制。</p>
           ${cfg.lastBackupAt ? `<p class="text-[11.5px]" style="color: var(--accent-deep);">上次备份：${escapeHtml(cfg.lastBackupAt)}</p>` : ''}
         </div>
         <div>
@@ -1238,20 +1615,28 @@
           <label class="field-label">密码 / 应用密码 *</label>
           <input name="password" type="password" required value="${escapeHtml(cfg.password)}" placeholder="坚果云请使用第三方应用密码" autocomplete="off" class="glass-input w-full text-[13px]" />
         </div>
-        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
-          <span class="text-[13px] font-semibold">备份时包含背景图</span>
-          <input id="webdav-include-bg-input" type="hidden" name="includeBg" value="${cfg.includeBg ? '1' : '0'}" />
-          <button type="button" role="switch" aria-checked="${cfg.includeBg ? 'true' : 'false'}" data-action="webdav-toggle-bg" class="ios-switch ${cfg.includeBg ? 'is-on' : ''}">
-            <span class="ios-switch-thumb"></span>
-          </button>
+        <div class="variant-editor-card space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[12.5px] font-semibold" style="color: var(--ink);">上传模块筛选</p>
+            <span id="webdav-selected-count" class="text-[11px] font-semibold" style="color: var(--muted);">已选 ${selectedCount}/${WEBDAV_BACKUP_MODULES.length}</span>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap pb-1">
+            <button type="button" data-action="webdav-select-preset" data-preset="business" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">仅业务数据</button>
+            <button type="button" data-action="webdav-select-preset" data-preset="all" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--ink);">全选</button>
+            <button type="button" data-action="webdav-select-preset" data-preset="none" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--muted);">清空</button>
+          </div>
+          <div>
+            ${moduleRowsHtml}
+          </div>
+          <p id="webdav-sensitive-hint" class="text-[11px] leading-relaxed pt-1" style="color: ${hasSensitive ? '#B45309' : 'var(--muted)'};">${hasSensitive ? '已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。' : '默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅更新备份内包含的模块。'}</p>
         </div>
         <div id="webdav-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
         <div class="grid grid-cols-2 gap-2.5">
           <button type="button" data-action="webdav-test" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
             <i data-lucide="wifi" class="w-3.5 h-3.5"></i> 测试连接
           </button>
-          <button type="button" data-action="webdav-upload" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--ink);">
-            <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> 立即备份
+          <button type="button" data-action="webdav-upload" ${selectedCount === 0 ? 'disabled' : ''} class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--ink);${selectedCount === 0 ? 'opacity:0.5;' : ''}">
+            <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> ${selectedCount > 0 ? `立即备份（${selectedCount}）` : '请先勾选模块'}
           </button>
         </div>
         <div class="variant-editor-card space-y-1.5">

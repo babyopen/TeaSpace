@@ -73,18 +73,20 @@ struct PrepView: View {
                         prepRow(doc, scrollProxy: scrollProxy)
                             .id(doc.id)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    store.deleteSop(doc.id)
-                                    if expandedId == doc.id { expandedId = nil }
-                                } label: {
-                                    Label("删除", systemImage: "trash")
+                                if !store.isCloudReadOnly {
+                                    Button(role: .destructive) {
+                                        store.deleteSop(doc.id)
+                                        if expandedId == doc.id { expandedId = nil }
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                    Button {
+                                        editorTarget = .edit(doc)
+                                    } label: {
+                                        Label("编辑", systemImage: "pencil")
+                                    }
+                                    .tint(AppTheme.brand(for: scheme))
                                 }
-                                Button {
-                                    editorTarget = .edit(doc)
-                                } label: {
-                                    Label("编辑", systemImage: "pencil")
-                                }
-                                .tint(AppTheme.brand(for: scheme))
                             }
                             .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
                     }
@@ -113,10 +115,12 @@ struct PrepView: View {
 
                 CompactSearchField(prompt: "搜索备料名称或步骤...", text: $searchText)
 
-                GlassAddButton(accessibilityLabel: "新增备料") {
-                    createKind = .prep
-                    sharedCreateTitle = ""
-                    editorTarget = .create
+                if !store.isCloudReadOnly {
+                    GlassAddButton(accessibilityLabel: "新增备料") {
+                        createKind = .prep
+                        sharedCreateTitle = ""
+                        editorTarget = .create
+                    }
                 }
             }
             .padding(.horizontal, 16)

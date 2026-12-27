@@ -175,10 +175,10 @@ function escapeHtml(str) {
     }
 
 
-    function openConfirmDialog({ title = '确认操作', message = '确定要继续吗？', confirmText = '确认', cancelText = '取消', icon = 'alert-triangle', onConfirm = null } = {}) {
+    function openConfirmDialog({ title = '确认操作', message = '确定要继续吗？', confirmText = '确认', cancelText = '取消', icon = 'alert-triangle', danger = true, input = null, onConfirm = null } = {}) {
       const modal = document.getElementById('confirm-modal');
       if (!modal) {
-        if (typeof onConfirm === 'function') onConfirm();
+        if (typeof onConfirm === 'function') onConfirm(input ? String(input.value || '') : undefined);
         return;
       }
       const titleEl = document.getElementById('confirm-title');
@@ -186,17 +186,52 @@ function escapeHtml(str) {
       const okBtn = document.getElementById('confirm-ok-btn');
       const cancelBtn = document.getElementById('confirm-cancel-btn');
       const iconEl = document.getElementById('confirm-icon');
+      const inputWrap = document.getElementById('confirm-input-wrap');
+      const inputEl = document.getElementById('confirm-input');
+      const inputHint = document.getElementById('confirm-input-hint');
       if (titleEl) titleEl.textContent = title;
       if (msgEl) msgEl.textContent = message;
-      if (okBtn) okBtn.textContent = confirmText;
+      if (okBtn) {
+        okBtn.textContent = confirmText;
+        okBtn.classList.toggle('confirm-danger-btn', Boolean(danger));
+        okBtn.classList.toggle('glass-pill-btn', !danger);
+      }
       if (cancelBtn) cancelBtn.textContent = cancelText;
       if (iconEl) iconEl.setAttribute('data-lucide', icon);
+
+      if (inputWrap && inputEl) {
+        if (input && typeof input === 'object') {
+          inputWrap.classList.remove('hidden');
+          inputEl.value = String(input.value || '');
+          inputEl.placeholder = String(input.placeholder || '');
+          if (input.maxLength) inputEl.maxLength = Number(input.maxLength) || 40;
+          if (inputHint) {
+            const h = String(input.hint || '').trim();
+            inputHint.textContent = h;
+            inputHint.classList.toggle('hidden', !h);
+          }
+        } else {
+          inputWrap.classList.add('hidden');
+          inputEl.value = '';
+          inputEl.placeholder = '';
+          if (inputHint) {
+            inputHint.textContent = '';
+            inputHint.classList.add('hidden');
+          }
+        }
+      }
 
       __confirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
       clearTimeout(__confirmCloseTimer);
       modal.classList.remove('hidden', 'is-closing');
       void modal.offsetWidth;
       modal.classList.add('is-open');
+      if (input && inputEl) {
+        setTimeout(() => {
+          inputEl.focus();
+          inputEl.select();
+        }, 60);
+      }
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
       }
@@ -206,6 +241,20 @@ function escapeHtml(str) {
       const modal = document.getElementById('confirm-modal');
       if (!modal || modal.classList.contains('hidden')) return;
       __confirmCallback = null;
+      const okBtn = document.getElementById('confirm-ok-btn');
+      if (okBtn) {
+        okBtn.classList.add('confirm-danger-btn');
+        okBtn.classList.remove('glass-pill-btn');
+      }
+      const inputWrap = document.getElementById('confirm-input-wrap');
+      const inputEl = document.getElementById('confirm-input');
+      const inputHint = document.getElementById('confirm-input-hint');
+      if (inputWrap) inputWrap.classList.add('hidden');
+      if (inputEl) inputEl.value = '';
+      if (inputHint) {
+        inputHint.textContent = '';
+        inputHint.classList.add('hidden');
+      }
       clearTimeout(__confirmCloseTimer);
       modal.classList.remove('is-open');
       modal.classList.add('is-closing');

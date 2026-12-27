@@ -145,6 +145,7 @@
           break;
       }
       updateBadgesAndHeader();
+      if (typeof applyReadOnlyChrome === 'function') applyReadOnlyChrome();
       refreshIcons();
     }
 
@@ -292,7 +293,10 @@
       });
     }
 
-    document.getElementById('add-btn').addEventListener('click', openModal);
+    document.getElementById('add-btn').addEventListener('click', () => {
+      if (typeof guardCloudWritable === 'function' && !guardCloudWritable('新增内容')) return;
+      openModal();
+    });
     document.getElementById('modal-close').addEventListener('click', closeModal);
     document.getElementById('modal').addEventListener('click', (e) => {
       if (e.target.id === 'modal') closeModal();
@@ -300,14 +304,28 @@
     const __confirmModalEl = document.getElementById('confirm-modal');
     const __confirmCancelBtn = document.getElementById('confirm-cancel-btn');
     const __confirmOkBtn = document.getElementById('confirm-ok-btn');
+    const __confirmInputEl = document.getElementById('confirm-input');
+    const __submitConfirmDialog = () => {
+      const inputWrap = document.getElementById('confirm-input-wrap');
+      const inputVal = (inputWrap && !inputWrap.classList.contains('hidden') && __confirmInputEl)
+        ? String(__confirmInputEl.value || '')
+        : undefined;
+      const fn = __confirmCallback;
+      closeConfirmDialog();
+      if (typeof fn === 'function') fn(inputVal);
+    };
     if (__confirmCancelBtn) {
       __confirmCancelBtn.addEventListener('click', closeConfirmDialog);
     }
     if (__confirmOkBtn) {
-      __confirmOkBtn.addEventListener('click', () => {
-        const fn = __confirmCallback;
-        closeConfirmDialog();
-        if (typeof fn === 'function') fn();
+      __confirmOkBtn.addEventListener('click', __submitConfirmDialog);
+    }
+    if (__confirmInputEl) {
+      __confirmInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          __submitConfirmDialog();
+        }
       });
     }
     if (__confirmModalEl) {
@@ -331,6 +349,17 @@
       if (!btn) return;
       const action = btn.dataset.action;
       const id = btn.dataset.id;
+      const __writeActions = new Set([
+        'edit-recipe', 'delete-recipe', 'edit-kb', 'delete-kb',
+        'edit-inventory', 'edit-expiry', 'edit-stock-qty',
+        'dec-stock', 'inc-stock', 'start-stocktake', 'resume-stocktake-draft',
+        'discard-stocktake-draft', 'stocktake-submit', 'remove-batch',
+        'ai-confirm-expiry-draft', 'ai-confirm-stock-draft', 'ai-confirm-recipe-draft',
+        'import-merge-data', 'import-data', 'confirm-reset'
+      ]);
+      if (__writeActions.has(action) && typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) {
+        return;
+      }
 
       if (action === 'switch-cup-size') {
         const size = btn.dataset.size;
@@ -836,6 +865,8 @@
         openResetConfirmModal();
       } else if (action === 'check-update') {
         openCheckUpdateModal();
+      } else if (action === 'open-cloud-settings') {
+        if (typeof openCloudSyncModal === 'function') openCloudSyncModal();
       } else if (action === 'open-webdav-settings') {
         openWebDavSettingsModal();
       } else if (action === 'open-printer-settings') {
@@ -918,8 +949,8 @@
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const mode = e.target.dataset.mode === 'merge' ? 'merge' : 'replace';
-      if (file.size > 2 * 1024 * 1024) {
-        showToast('备份文件过大（超过 2MB）');
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('备份文件过大（超过 15MB）');
         e.target.value = '';
         return;
       }
@@ -927,6 +958,44 @@
       reader.onload = () => {
         try {
           const parsed = JSON.parse(String(reader.result || ''));
+          if (typeof applyPartialWebDavRestore === 'function') {
+            const isMerge = mode === 'merge';
+            const partial = applyPartialWebDavRestore(state, parsed, isMerge);
+            if (partial) {
+              const labelText = partial.restoredLabels.length > 0 ? partial.restoredLabels.join('、') : '指定模块';
+              openConfirmDialog({
+                title: isMerge ? '按模块合并备份' : '按模块覆盖备份',
+                message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}。未包含的本地模块保持不变。`,
+                confirmText: isMerge ? '确认合并' : '确认覆盖',
+                icon: isMerge ? 'file-plus-2' : 'upload',
+                onConfirm: () => {
+                  const prevState = state;
+                  state = partial.state;
+                  if (!saveState()) {
+                    state = prevState;
+                    return;
+                  }
+                  if (partial.customBgChanged) {
+                    window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
+                    saveCustomBg(state.settings.customBg || '');
+                  }
+                  if (partial.webdavAccount && typeof loadWebDavConfig === 'function' && typeof saveWebDavConfig === 'function') {
+                    const curCfg = loadWebDavConfig();
+                    saveWebDavConfig({
+                      ...curCfg,
+                      serverUrl: partial.webdavAccount.serverUrl || curCfg.serverUrl,
+                      remoteDir: partial.webdavAccount.remoteDir !== undefined ? partial.webdavAccount.remoteDir : curCfg.remoteDir,
+                      username: partial.webdavAccount.username || curCfg.username,
+                      password: partial.webdavAccount.password || curCfg.password
+                    });
+                  }
+                  render();
+                  showToast(`已按模块${isMerge ? '合并' : '覆盖'}：${labelText}`);
+                }
+              });
+              return;
+            }
+          }
           if (mode === 'merge') {
             const merged = mergeImportState(state, parsed);
             if (!merged) {
@@ -1063,6 +1132,17 @@
     render();
     if (typeof initOtaUpdater === 'function') {
       initOtaUpdater();
+    }
+    if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+      cloudRefreshSession().then((res) => {
+        if (res && res.ok && typeof cloudPullData === 'function') {
+          cloudPullData().then((pullRes) => {
+            if (pullRes && pullRes.ok) render();
+          });
+        } else {
+          render();
+        }
+      }).catch(() => {});
     }
     const __bgInitSeq = window.__customBgMutationSeq || 0;
     if (!state.settings || !state.settings.customBgCleared) {

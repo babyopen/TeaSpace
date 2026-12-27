@@ -10,6 +10,7 @@ struct ProfileView: View {
     @State private var showPrinterSheet = false
     @State private var showAISettingsSheet = false
     @State private var activeCategoryDomain: CategoryDomainSheet?
+    @State private var showCloudSyncSheet = false
     @State private var showWebDAVSheet = false
     @State private var showExportSheet = false
     @State private var includePrinterSecret = false
@@ -282,6 +283,22 @@ struct ProfileView: View {
 
                     // 数据管理
                     profileSection("数据管理") {
+                        let cloudSubtitle: String? = {
+                            if store.isCloudSignedIn, let u = store.cloudUser {
+                                let name = store.cloudStore?.name ?? store.state.account.storeName
+                                return "\(u.roleLabel) · \(name)（v\(store.cloudConfig.dataVersion)）"
+                            }
+                            return "多设备登录与角色权限"
+                        }()
+                        menuRow(
+                            icon: "person.2.badge.gearshape",
+                            color: .orange,
+                            title: "门店云同步 · 账号与角色",
+                            subtitle: cloudSubtitle
+                        ) {
+                            showCloudSyncSheet = true
+                        }
+                        softDivider
                         let webdavLast = store.loadWebDAVConfig().config.lastBackupAt
                         menuRow(
                             icon: "icloud.and.arrow.up",
@@ -364,6 +381,11 @@ struct ProfileView: View {
         }
         .sheet(item: $activeCategoryDomain) { item in
             CategoryManagerSheet(domain: item.domain, title: item.title)
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+        }
+        .sheet(isPresented: $showCloudSyncSheet) {
+            CloudSyncSheet()
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
         }
@@ -1332,12 +1354,19 @@ struct WebDAVSettingsSheet: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var config = WebDAVConfig()
+    @State private var selection = WebDAVBackupSelection.businessOnly
+    @State private var customBackupName = ""
+    @State private var showUploadNameAlert = false
     @State private var password = ""
     @State private var isBusy = false
     @State private var statusResult: (ok: Bool, message: String)? = nil
     @State private var remoteFiles: [WebDAVRemoteFile] = []
     @State private var pendingRestore: (file: WebDAVRemoteFile, data: Data, merge: Bool)? = nil
     @State private var showRestoreAlert = false
+
+    private var hasSensitiveAccountSelected: Bool {
+        selection.aiConfig || selection.webdavConfig || selection.printerConfig
+    }
 
     var body: some View {
         NavigationStack {
@@ -1370,7 +1399,86 @@ struct WebDAVSettingsSheet: View {
                     SecureField("密码 / 第三方应用密码", text: $password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Toggle("备份时包含自定义背景图", isOn: $config.includeCustomBg)
+                }
+                .glassSheetRowBackground()
+
+                Section {
+                    HStack(spacing: 8) {
+                        Button {
+                            selection = .businessOnly
+                        } label: {
+                            Text("仅业务数据")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .glassControl(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.borderless)
+                        Button {
+                            selection = .all
+                        } label: {
+                            Text("全选")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .glassControl(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.borderless)
+                        Button {
+                            selection = .none
+                        } label: {
+                            Text("清空")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .glassControl(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.borderless)
+                        Spacer()
+                        Text("已选 \(selection.selectedCount)/9")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+
+                    Toggle(isOn: $selection.recipes) {
+                        Label("配方（含分类与标签）", systemImage: "book.closed")
+                    }
+                    Toggle(isOn: $selection.inventory) {
+                        Label("仓库（含分类与盘点）", systemImage: "shippingbox")
+                    }
+                    Toggle(isOn: $selection.batches) {
+                        Label("效期批次", systemImage: "calendar.badge.clock")
+                    }
+                    Toggle(isOn: $selection.sopDocs) {
+                        Label("备料 / SOP（含分类）", systemImage: "tray.full")
+                    }
+                    Toggle(isOn: $selection.account) {
+                        Label("门店账号（含头像）", systemImage: "person.crop.circle")
+                    }
+                    Toggle(isOn: $selection.customBg) {
+                        Label("自定义背景图", systemImage: "photo")
+                    }
+                    Toggle(isOn: $selection.aiConfig) {
+                        Label("AI 模型账号与 Key", systemImage: "sparkles")
+                    }
+                    Toggle(isOn: $selection.webdavConfig) {
+                        Label("WebDAV 账号与密码", systemImage: "externaldrive.badge.icloud")
+                    }
+                    Toggle(isOn: $selection.printerConfig) {
+                        Label("飞鹅打印机账号与 UKEY", systemImage: "printer")
+                    }
+                } header: {
+                    Text("上传模块筛选")
+                } footer: {
+                    if hasSensitiveAccountSelected {
+                        Text("已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。")
+                    } else {
+                        Text("默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅会更新备份内包含的模块。")
+                    }
                 }
                 .glassSheetRowBackground()
 
@@ -1386,17 +1494,33 @@ struct WebDAVSettingsSheet: View {
                     .disabled(isBusy)
 
                     Button {
-                        runUpload()
+                        guard selection.hasAnySelected else {
+                            statusResult = (false, "请先勾选至少 1 个需要上传的模块")
+                            return
+                        }
+                        if config.serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            statusResult = (false, "请先填写 WebDAV 服务器地址")
+                            return
+                        }
+                        if config.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty {
+                            statusResult = (false, "请先填写账号和应用密码")
+                            return
+                        }
+                        customBackupName = ""
+                        showUploadNameAlert = true
                     } label: {
-                        Label("立即上传备份", systemImage: "icloud.and.arrow.up")
+                        Label(
+                            selection.hasAnySelected ? "立即上传备份（已选 \(selection.selectedCount) 项）" : "请先勾选至少 1 个模块",
+                            systemImage: "icloud.and.arrow.up"
+                        )
                     }
-                    .disabled(isBusy)
+                    .disabled(isBusy || !selection.hasAnySelected)
                 } header: {
                     if !config.lastBackupAt.isEmpty {
                         Text("上次备份：\(config.lastBackupAt)")
                     }
                 } footer: {
-                    Text("公网地址仅支持 HTTPS（局域网 NAS 支持 HTTP）。上传时会自动剔除飞鹅云 UKEY 与 AI API Key。")
+                    Text("公网地址仅支持 HTTPS（局域网 NAS 支持 HTTP）。未勾选的模块不会上传，也不会在恢复时覆盖本地数据。")
                 }
                 .glassSheetRowBackground()
 
@@ -1490,7 +1614,10 @@ struct WebDAVSettingsSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        _ = store.saveWebDAVConfig(config, password: password)
+                        var toSave = config
+                        toSave.backupSelection = selection
+                        toSave.includeCustomBg = selection.customBg
+                        _ = store.saveWebDAVConfig(toSave, password: password)
                         store.showToast("WebDAV 配置已保存")
                         dismiss()
                     }
@@ -1499,7 +1626,19 @@ struct WebDAVSettingsSheet: View {
             .onAppear {
                 let loaded = store.loadWebDAVConfig()
                 config = loaded.config
+                selection = loaded.config.effectiveSelection
                 password = loaded.password
+            }
+            .alert("上传云端备份", isPresented: $showUploadNameAlert) {
+                TextField("自定义名称（选填，留空自动命名）", text: $customBackupName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("取消", role: .cancel) {}
+                Button("开始上传") {
+                    runUpload(fileName: customBackupName)
+                }
+            } message: {
+                Text("填写后自动附加时间戳，如：配方备份_YYYYMMDD_HHMMSS.json")
             }
             .alert(
                 pendingRestore?.merge == true ? "增量合并云端备份" : "覆盖恢复云端备份",
@@ -1517,7 +1656,28 @@ struct WebDAVSettingsSheet: View {
                 }
             } message: {
                 if let p = pendingRestore {
-                    if p.merge {
+                    let modLabelMap: [String: String] = [
+                        "recipes": "配方",
+                        "inventory": "仓库",
+                        "batches": "效期",
+                        "sopDocs": "备料",
+                        "account": "账号",
+                        "customBg": "背景图",
+                        "aiConfig": "AI 模型账号",
+                        "webdavConfig": "WebDAV 账号",
+                        "printerConfig": "打印机账号"
+                    ]
+                    let rootObj = (try? JSONSerialization.jsonObject(with: p.data)) as? [String: Any]
+                    let rawMods = (rootObj?["_backupModules"] as? [String])?.filter { !$0.isEmpty }
+                    if let rawMods, !rawMods.isEmpty {
+                        let names = rawMods.compactMap { modLabelMap[$0] }.joined(separator: "、")
+                        let targetDesc = names.isEmpty ? "指定模块" : names
+                        if p.merge {
+                            Text("检测到分模块备份「\(p.file.name)」，将按模块合并：\(targetDesc)。未包含的本地模块保持不变。")
+                        } else {
+                            Text("检测到分模块备份「\(p.file.name)」，将仅覆盖：\(targetDesc)。未包含的本地模块保持不变。")
+                        }
+                    } else if p.merge {
                         Text("将保留本地已有数据，并从「\(p.file.name)」合并新增的配方、原料、效期、备料与分类。")
                     } else {
                         Text("将用「\(p.file.name)」覆盖当前所有门店数据，未备份的本地修改会被替换。")
@@ -1528,7 +1688,10 @@ struct WebDAVSettingsSheet: View {
     }
 
     private func runTest() {
-        let saved = store.saveWebDAVConfig(config, password: password)
+        var toUse = config
+        toUse.backupSelection = selection
+        toUse.includeCustomBg = selection.customBg
+        let saved = store.saveWebDAVConfig(toUse, password: password)
         config = saved
         isBusy = true
         statusResult = nil
@@ -1541,14 +1704,23 @@ struct WebDAVSettingsSheet: View {
         }
     }
 
-    private func runUpload() {
+    private func runUpload(fileName: String = "") {
+        guard selection.hasAnySelected else {
+            statusResult = (false, "请先勾选至少 1 个需要上传的模块")
+            return
+        }
+        var toUse = config
+        toUse.backupSelection = selection
+        toUse.includeCustomBg = selection.customBg
+        let saved = store.saveWebDAVConfig(toUse, password: password)
+        config = saved
         isBusy = true
         statusResult = (true, "正在上传备份…")
         Task {
-            let res = await store.uploadWebDAVBackup(config, password: password)
+            let res = await store.uploadWebDAVBackup(saved, password: password, customFileName: fileName)
             var refreshedFiles: [WebDAVRemoteFile]? = nil
             if res.ok {
-                let listRes = await store.listWebDAVBackups(config, password: password)
+                let listRes = await store.listWebDAVBackups(saved, password: password)
                 if listRes.ok {
                     refreshedFiles = listRes.files
                 }
@@ -1566,7 +1738,10 @@ struct WebDAVSettingsSheet: View {
     }
 
     private func runRefreshList() {
-        let saved = store.saveWebDAVConfig(config, password: password)
+        var toUse = config
+        toUse.backupSelection = selection
+        toUse.includeCustomBg = selection.customBg
+        let saved = store.saveWebDAVConfig(toUse, password: password)
         config = saved
         isBusy = true
         Task {
@@ -1592,6 +1767,561 @@ struct WebDAVSettingsSheet: View {
                     showRestoreAlert = true
                 } else {
                     statusResult = (false, res.message)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - CloudBase V2 门店云同步与多角色管理 Sheet
+
+struct CloudSyncSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    private enum AuthTab: String, CaseIterable {
+        case login = "登录门店"
+        case register = "创建新门店"
+    }
+
+    @State private var authTab: AuthTab = .login
+    @State private var apiUrl = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var storeName = ""
+    @State private var displayName = ""
+    @State private var statusMsg: (ok: Bool, text: String)? = nil
+
+    // 已登录状态
+    @State private var members: [CloudMember] = []
+    @State private var showCreateMemberSheet = false
+    @State private var showChangePwdSheet = false
+    @State private var showConflictAlert = false
+    @State private var conflictRemoteVersion: Int? = nil
+    @State private var resetPwdMember: CloudMember? = nil
+    @State private var resetPwdText = ""
+    @State private var showLogoutConfirm = false
+    @State private var editStoreNameText = ""
+    @State private var showRenameStoreAlert = false
+
+    private var trimmedApiUrl: String {
+        var s = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty {
+            s = store.cloudConfig.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if store.isCloudSignedIn, let user = store.cloudUser {
+                    signedInContent(user: user)
+                } else {
+                    signedOutContent
+                }
+
+                if let statusMsg {
+                    Section("状态") {
+                        Label(
+                            statusMsg.text,
+                            systemImage: statusMsg.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(statusMsg.ok ? .green : .red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("门店云同步")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                apiUrl = store.cloudConfig.apiUrl
+                if store.isCloudSignedIn && store.isCloudOwner {
+                    Task { await refreshMembers() }
+                }
+            }
+            .sheet(isPresented: $showCreateMemberSheet) {
+                CloudCreateMemberSheet {
+                    Task { await refreshMembers() }
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showChangePwdSheet) {
+                CloudChangePasswordSheet()
+                    .glassSheetStyle()
+                    .tint(AppTheme.brand(for: scheme))
+            }
+            .alert("云端版本冲突", isPresented: $showConflictAlert) {
+                Button("先拉取云端") {
+                    Task {
+                        let r = await store.cloudPullData()
+                        statusMsg = (r.ok, r.message)
+                    }
+                }
+                Button("强制覆盖云端", role: .destructive) {
+                    Task {
+                        let r = await store.cloudPushData(force: true)
+                        statusMsg = (r.ok, r.message)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                let remoteVer = conflictRemoteVersion.map { "v\($0)" } ?? "更高版本"
+                Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)。请选择先拉取最新云端数据，或强制用本机数据覆盖云端。")
+            }
+            .alert("重设成员密码", isPresented: Binding(
+                get: { resetPwdMember != nil },
+                set: { if !$0 { resetPwdMember = nil; resetPwdText = "" } }
+            )) {
+                SecureField("新密码（至少 6 位）", text: $resetPwdText)
+                Button("取消", role: .cancel) {
+                    resetPwdMember = nil
+                    resetPwdText = ""
+                }
+                Button("确认重设") {
+                    guard let member = resetPwdMember else { return }
+                    let pwd = resetPwdText
+                    resetPwdMember = nil
+                    resetPwdText = ""
+                    Task {
+                        let r = await store.cloudUpdateMember(userId: member.userId, password: pwd)
+                        statusMsg = (r.ok, r.message)
+                        if r.ok { store.showToast("已重设「\(member.displayName)」密码") }
+                    }
+                }
+            } message: {
+                Text("将为成员「\(resetPwdMember?.displayName ?? "")」设置新密码。")
+            }
+            .alert("修改门店名称", isPresented: $showRenameStoreAlert) {
+                TextField("门店名称", text: $editStoreNameText)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let next = editStoreNameText
+                    Task {
+                        let r = await store.cloudUpdateStoreName(next)
+                        statusMsg = (r.ok, r.message)
+                    }
+                }
+            }
+            .confirmationDialog("确定退出云同步账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    Task {
+                        await store.cloudLogout()
+                        members = []
+                        statusMsg = (true, "已退出云同步账号，本机数据保留")
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("退出后本机配方、仓库与效期数据不会被删除。")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var signedOutContent: some View {
+        Section {
+            Picker("操作", selection: $authTab) {
+                ForEach(AuthTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .glassSheetRowBackground()
+
+        Section(authTab == .login ? "账号登录" : "创建门店与店长账号") {
+            if authTab == .register {
+                TextField("门店名称（如：茶铺总店）", text: $storeName)
+                TextField("店长昵称（选填）", text: $displayName)
+            }
+            TextField("用户名（如：owner01）", text: $username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField("密码", text: $password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            Button {
+                submitAuth()
+            } label: {
+                HStack {
+                    Spacer()
+                    if store.cloudSyncBusy {
+                        ProgressView()
+                    } else {
+                        Text(authTab == .login ? "登录并同步数据" : "创建门店并登录")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Spacer()
+                }
+            }
+            .disabled(store.cloudSyncBusy || trimmedApiUrl.isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty || (authTab == .register && storeName.trimmingCharacters(in: .whitespaces).isEmpty))
+        }
+        .glassSheetRowBackground()
+    }
+
+    @ViewBuilder
+    private func signedInContent(user: CloudUser) -> some View {
+        Section("当前账号与门店") {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(user.displayName)
+                            .font(.headline.weight(.semibold))
+                        Text(user.roleLabel)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(user.isOwner ? AppTheme.brand(for: scheme) : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background((user.isOwner ? AppTheme.brand(for: scheme) : Color.secondary).opacity(0.14), in: Capsule())
+                    }
+                    Text("账号：\(user.username) · 门店：\(store.cloudStore?.name ?? store.state.account.storeName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if user.isOwner {
+                    Button("改名") {
+                        editStoreNameText = store.cloudStore?.name ?? store.state.account.storeName
+                        showRenameStoreAlert = true
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+            }
+
+            HStack {
+                Text("数据版本 / 上次同步")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("v\(store.cloudConfig.dataVersion)\(store.cloudConfig.lastSyncAt.isEmpty ? "" : " · \(store.cloudConfig.lastSyncAt)")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !user.isOwner {
+                Label("当前为只读成员，仅可查看、搜索、筛选与拉取最新门店数据。", systemImage: "lock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .glassSheetRowBackground()
+
+        Section("数据同步") {
+            Button {
+                Task {
+                    let r = await store.cloudPullData()
+                    statusMsg = (r.ok, r.message)
+                }
+            } label: {
+                HStack {
+                    Label("立即拉取云端数据", systemImage: "icloud.and.arrow.down")
+                    if store.cloudSyncBusy { Spacer(); ProgressView() }
+                }
+            }
+            .disabled(store.cloudSyncBusy)
+
+            if user.isOwner {
+                Button {
+                    Task {
+                        let r = await store.cloudPushData(force: false)
+                        if r.conflict {
+                            conflictRemoteVersion = r.currentVersion
+                            showConflictAlert = true
+                        } else {
+                            statusMsg = (r.ok, r.message)
+                        }
+                    }
+                } label: {
+                    Label("立即推送本机数据到云端", systemImage: "icloud.and.arrow.up")
+                }
+                .disabled(store.cloudSyncBusy)
+
+                Toggle(
+                    "数据变更后自动推送（2 秒防抖）",
+                    isOn: Binding(
+                        get: { store.cloudConfig.autoSync },
+                        set: { enabled in
+                            var cfg = store.cloudConfig
+                            cfg.autoSync = enabled
+                            store.saveCloudConfig(cfg)
+                        }
+                    )
+                )
+            }
+        }
+        .glassSheetRowBackground()
+
+        if user.isOwner {
+            Section("成员与角色管理") {
+                Button {
+                    showCreateMemberSheet = true
+                } label: {
+                    Label("新增成员 / 角色账号", systemImage: "person.badge.plus")
+                }
+
+                Button {
+                    Task { await refreshMembers() }
+                } label: {
+                    Label("刷新成员列表", systemImage: "arrow.clockwise")
+                }
+
+                if members.isEmpty {
+                    Text("暂无成员数据，点击「刷新成员列表」或新增成员。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(members) { m in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(m.displayName)
+                                    .font(.subheadline.weight(.medium))
+                                Text(m.roleLabel)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(m.isOwner ? AppTheme.brand(for: scheme) : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((m.isOwner ? AppTheme.brand(for: scheme) : Color.secondary).opacity(0.14), in: Capsule())
+                                if !m.active {
+                                    Text("已停用")
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                }
+                                Spacer()
+                                Text(m.username)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if m.userId != user.userId {
+                                HStack(spacing: 12) {
+                                    Button(m.isOwner ? "设为只读" : "设为店长") {
+                                        let nextRole = m.isOwner ? "viewer" : "owner"
+                                        Task {
+                                            let r = await store.cloudUpdateMember(userId: m.userId, role: nextRole)
+                                            statusMsg = (r.ok, r.message)
+                                            if r.ok { await refreshMembers() }
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.borderless)
+
+                                    Button(m.active ? "停用" : "启用") {
+                                        Task {
+                                            let r = await store.cloudUpdateMember(userId: m.userId, active: !m.active)
+                                            statusMsg = (r.ok, r.message)
+                                            if r.ok { await refreshMembers() }
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(m.active ? Color.orange : Color.green)
+                                    .buttonStyle(.borderless)
+
+                                    Button("重设密码") {
+                                        resetPwdMember = m
+                                        resetPwdText = ""
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .glassSheetRowBackground()
+        }
+
+        Section("账号安全") {
+            Button {
+                showChangePwdSheet = true
+            } label: {
+                Label("修改登录密码", systemImage: "key")
+            }
+            Button(role: .destructive) {
+                showLogoutConfirm = true
+            } label: {
+                Label("退出云同步账号", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+        }
+        .glassSheetRowBackground()
+    }
+
+    private func submitAuth() {
+        var cfg = store.cloudConfig
+        cfg.apiUrl = trimmedApiUrl
+        store.saveCloudConfig(cfg)
+        statusMsg = nil
+        Task {
+            if authTab == .login {
+                let r = await store.cloudLogin(apiUrl: trimmedApiUrl, username: username, password: password)
+                statusMsg = (r.ok, r.message)
+                if r.ok {
+                    password = ""
+                    if store.isCloudOwner { await refreshMembers() }
+                }
+            } else {
+                let r = await store.cloudRegisterOwner(
+                    apiUrl: trimmedApiUrl,
+                    storeName: storeName,
+                    username: username,
+                    password: password,
+                    displayName: displayName
+                )
+                statusMsg = (r.ok, r.message)
+                if r.ok {
+                    password = ""
+                    await refreshMembers()
+                }
+            }
+        }
+    }
+
+    private func refreshMembers() async {
+        let res = await store.cloudListMembers()
+        if res.ok {
+            members = res.members
+        } else {
+            statusMsg = (false, res.message)
+        }
+    }
+}
+
+private struct CloudCreateMemberSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let onCreated: () -> Void
+
+    @State private var username = ""
+    @State private var displayName = ""
+    @State private var password = ""
+    @State private var role = "viewer"
+    @State private var errorMsg = ""
+    @State private var isBusy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("成员账号信息") {
+                    TextField("用户名（英文字母/数字）", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("显示昵称（如：吧台小李）", text: $displayName)
+                    SecureField("初始密码（至少 6 位）", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Picker("角色权限", selection: $role) {
+                        Text("只读成员（仅查看/搜索/拉取）").tag("viewer")
+                        Text("店长（完整编辑 + 成员管理）").tag("owner")
+                    }
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("新增成员")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudCreateMember(
+                                username: username,
+                                password: password,
+                                displayName: displayName.isEmpty ? username : displayName,
+                                role: role
+                            )
+                            isBusy = false
+                            if r.ok {
+                                store.showToast("已创建成员账号")
+                                onCreated()
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(isBusy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 6)
+                }
+            }
+        }
+    }
+}
+
+private struct CloudChangePasswordSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var oldPassword = ""
+    @State private var newPassword = ""
+    @State private var errorMsg = ""
+    @State private var isBusy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("修改当前账号密码") {
+                    SecureField("原密码", text: $oldPassword)
+                    SecureField("新密码（至少 6 位）", text: $newPassword)
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("修改密码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudChangePassword(oldPassword: oldPassword, newPassword: newPassword)
+                            isBusy = false
+                            if r.ok {
+                                store.showToast("密码已修改")
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(isBusy || oldPassword.isEmpty || newPassword.count < 6)
                 }
             }
         }

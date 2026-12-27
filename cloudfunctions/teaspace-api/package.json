@@ -1,0 +1,12 @@
+{
+  "name": "teaspace-api",
+  "version": "1.0.0",
+  "description": "Tea Space CloudBase V2 API (账号登录 / 店长与只读角色 / 多端数据同步)",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@cloudbase/node-sdk": "^4.0.0"
+  }
+}

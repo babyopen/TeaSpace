@@ -93,7 +93,9 @@ function openLabelPrintModal(batch) {
   if (!batch) return;
   __activePrintBatch = batch;
   const cfg = getPrinterSettings();
-  const ready = Boolean(cfg.user && cfg.ukey && cfg.sn);
+  const localReady = Boolean(cfg.user && cfg.ukey && cfg.sn);
+  const cloudReady = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+  const ready = localReady || cloudReady;
   const info = getExpiryInfo(batch, getWarnMinutes());
   const openedAt = formatDateTime ? formatDateTime(new Date()) : '';
   const footerText = batch.note ? `备注：${String(batch.note).slice(0, 14)}` : ((state.account && state.account.storeName) || 'Tea Space');
@@ -134,12 +136,17 @@ function openLabelPrintModal(batch) {
         <span>出纸方向</span>
         <span>${cfg.direction === 0 ? '反向（0）' : '正向（1）'}</span>
       </div>
-      ${ready ? '' : `
+      ${localReady ? '' : (cloudReady ? `
+        <div class="pt-2 border-t flex items-center justify-between gap-2" style="border-color: var(--divider);">
+          <span class="text-[12px] font-medium" style="color: var(--muted);">已通过云端代理打印（使用云端默认打印机配置）</span>
+          <button type="button" data-action="goto-printer-settings" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">自定义</button>
+        </div>
+      ` : `
         <div class="pt-2 border-t flex items-center justify-between gap-2" style="border-color: var(--divider);">
           <span class="text-[12px] font-medium" style="color: #D97706;">尚未配置飞鹅云打印机</span>
           <button type="button" data-action="goto-printer-settings" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">去配置</button>
         </div>
-      `}
+      `)}
     </div>
     <div id="print-modal-result" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     <div class="grid grid-cols-2 gap-2.5 pt-1">

@@ -221,6 +221,14 @@ final class ShopStore: ObservableObject {
     /// 备料份量选择 { [docId]: size }，供列表与 AI 助手共享
     @Published var selectedPortions: [String: String] = [:]
 
+    // MARK: - CloudBase V2 云同步状态
+    @Published var cloudConfig: CloudSyncConfig = CloudSyncConfig()
+    @Published var cloudUser: CloudUser? = nil
+    @Published var cloudStore: CloudStoreInfo? = nil
+    @Published var cloudSyncBusy: Bool = false
+    var cloudAutoPushTask: Task<Void, Never>? = nil
+    var isApplyingCloudPull: Bool = false
+
     init() {
         let loadedData = Self.loadStoredState()
         if var decoded = loadedData {
@@ -256,6 +264,7 @@ final class ShopStore: ObservableObject {
         self.messages = loadAIMessages()
         recomputeBadgeCounts()
         refreshCustomBgImage(from: self.state.settings.customBg)
+        bootstrapCloudSession()
     }
 
     /// 读取主状态：新键优先，其次旧版键（迁移一次后写入新键，旧键保留作兜底）
@@ -341,6 +350,7 @@ final class ShopStore: ObservableObject {
                 UserDefaults.standard.set(data, forKey: storageKey)
             }
         }
+        scheduleCloudAutoPush()
     }
 
     func refreshCustomBgImage(from raw: String) {
@@ -912,10 +922,189 @@ final class ShopStore: ObservableObject {
             showToast("备份文件过大（超过 15MB），请检查后重试", isError: true)
             return false
         }
-        guard var incoming = try? JSONDecoder().decode(ShopState.self, from: data) else {
+        guard let rootDict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             showToast("备份文件格式无效", isError: true)
             return false
         }
+
+        let decoder = JSONDecoder()
+        func decodeValue<T: Decodable>(_ obj: Any?, as type: T.Type) -> T? {
+            guard let obj, !(obj is NSNull),
+                  JSONSerialization.isValidJSONObject(obj) else { return nil }
+            guard let sub = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+            return try? decoder.decode(T.self, from: sub)
+        }
+
+        let rawModules = (rootDict["_backupModules"] as? [String])?
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let partialSet: Set<String>? = rawModules.flatMap { $0.isEmpty ? nil : Set($0) }
+
+        // 分模块备份（兼容 iOS 全键与 Web 省略未选键两种格式）
+        if let partialSet {
+            let inSettings = (rootDict["settings"] as? [String: Any]) ?? [:]
+            var restoredLabels: [String] = []
+
+            if partialSet.contains("recipes") {
+                if let inRecipes = decodeValue(rootDict["recipes"], as: [Recipe].self) {
+                    if merge {
+                        let existingIds = Set(state.recipes.map(\.id))
+                        state.recipes.append(contentsOf: inRecipes.filter { !existingIds.contains($0.id) })
+                    } else {
+                        state.recipes = inRecipes
+                    }
+                }
+                if let inCats = inSettings["recipeCategories"] as? [String] {
+                    if merge {
+                        for cat in inCats where !state.settings.recipeCategories.contains(cat) {
+                            state.settings.recipeCategories.append(cat)
+                        }
+                    } else {
+                        state.settings.recipeCategories = inCats
+                    }
+                }
+                let inIngSnips = (inSettings["ingredientSnippets"] as? [String]) ?? (inSettings["recipeSnippets"] as? [String])
+                if let inIngSnips {
+                    if merge {
+                        for tag in inIngSnips where !state.settings.ingredientSnippets.contains(tag) {
+                            state.settings.ingredientSnippets.append(tag)
+                        }
+                    } else {
+                        state.settings.ingredientSnippets = inIngSnips
+                    }
+                }
+                let inStepSnips = (inSettings["stepSnippets"] as? [String]) ?? (inSettings["recipeStepSnippets"] as? [String])
+                if let inStepSnips {
+                    if merge {
+                        for tag in inStepSnips where !state.settings.stepSnippets.contains(tag) {
+                            state.settings.stepSnippets.append(tag)
+                        }
+                    } else {
+                        state.settings.stepSnippets = inStepSnips
+                    }
+                }
+                restoredLabels.append("配方")
+            }
+
+            if partialSet.contains("inventory") {
+                if let inInv = decodeValue(rootDict["inventory"], as: [InventoryItem].self) {
+                    if merge {
+                        let existingIds = Set(state.inventory.map(\.id))
+                        state.inventory.append(contentsOf: inInv.filter { !existingIds.contains($0.id) })
+                    } else {
+                        state.inventory = inInv
+                    }
+                }
+                if let inCats = inSettings["inventoryCategories"] as? [String] {
+                    if merge {
+                        for cat in inCats where !state.settings.inventoryCategories.contains(cat) {
+                            state.settings.inventoryCategories.append(cat)
+                        }
+                    } else {
+                        state.settings.inventoryCategories = inCats
+                    }
+                }
+                if let inLogs = decodeValue(rootDict["stocktakeLogs"], as: [StocktakeRecord].self) {
+                    if merge {
+                        let existingLogIds = Set((state.stocktakeLogs ?? []).map(\.id))
+                        var merged = state.stocktakeLogs ?? []
+                        merged.append(contentsOf: inLogs.filter { !existingLogIds.contains($0.id) })
+                        state.stocktakeLogs = Array(merged.prefix(Self.maxStocktakeLogs))
+                    } else {
+                        state.stocktakeLogs = Array(inLogs.prefix(Self.maxStocktakeLogs))
+                    }
+                }
+                restoredLabels.append("仓库")
+            }
+
+            if partialSet.contains("batches") {
+                if let inBatches = decodeValue(rootDict["batches"], as: [ExpiryBatch].self) {
+                    if merge {
+                        let existingIds = Set(state.batches.map(\.id))
+                        state.batches.append(contentsOf: inBatches.filter { !existingIds.contains($0.id) })
+                    } else {
+                        state.batches = inBatches
+                    }
+                }
+                restoredLabels.append("效期")
+            }
+
+            if partialSet.contains("sopDocs") {
+                if let inSops = decodeValue(rootDict["sopDocs"], as: [SopDoc].self) {
+                    if merge {
+                        let existingIds = Set(state.sopDocs.map(\.id))
+                        state.sopDocs.append(contentsOf: inSops.filter { !existingIds.contains($0.id) })
+                    } else {
+                        state.sopDocs = inSops
+                    }
+                }
+                if let inCats = inSettings["prepCategories"] as? [String] {
+                    if merge {
+                        for cat in inCats where !state.settings.prepCategories.contains(cat) {
+                            state.settings.prepCategories.append(cat)
+                        }
+                    } else {
+                        state.settings.prepCategories = inCats
+                    }
+                }
+                restoredLabels.append("备料")
+            }
+
+            if partialSet.contains("account"), let inAccount = decodeValue(rootDict["account"], as: AccountInfo.self) {
+                state.account = inAccount
+                restoredLabels.append("账号")
+            }
+
+            if partialSet.contains("customBg") {
+                let rawBg = (inSettings["customBg"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanBg = (!rawBg.isEmpty && rawBg.hasPrefix("data:image/")) ? rawBg : ""
+                state.settings.customBg = cleanBg
+                refreshCustomBgImage(from: cleanBg)
+                restoredLabels.append("背景图")
+            }
+
+            if partialSet.contains("aiConfig"), let inAI = decodeValue(inSettings["ai"], as: AISettings.self) {
+                state.settings.ai = inAI
+                restoredLabels.append("AI 模型账号")
+            }
+
+            if partialSet.contains("printerConfig"), var inPrinter = decodeValue(inSettings["printer"], as: PrinterSettings.self) {
+                let trimmedApiUrl = inPrinter.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedApiUrl.isEmpty,
+                   let parsedUrl = URL(string: trimmedApiUrl),
+                   parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
+                    inPrinter.apiUrl = "https://api.de.feieyun.com:443/Api/Open/"
+                }
+                if inPrinter.ukey.isEmpty {
+                    inPrinter.ukey = state.settings.printer.ukey
+                }
+                state.settings.printer = inPrinter
+                restoredLabels.append("打印机账号")
+            }
+
+            if partialSet.contains("webdavConfig"), let wdDict = rootDict["webdavAccount"] as? [String: Any] {
+                let current = loadWebDAVConfig()
+                var nextWd = current.config
+                if let s = wdDict["serverUrl"] as? String { nextWd.serverUrl = s }
+                if let d = wdDict["remoteDir"] as? String { nextWd.remoteDir = d }
+                if let u = wdDict["username"] as? String { nextWd.username = u }
+                let nextPwd = (wdDict["password"] as? String) ?? current.password
+                saveWebDAVConfig(nextWd, password: nextPwd)
+                restoredLabels.append("WebDAV 账号")
+            }
+
+            saveNow()
+            let suffix = restoredLabels.isEmpty ? "" : "：\(restoredLabels.joined(separator: "、"))"
+            showToast("已按模块\(merge ? "合并" : "覆盖")恢复\(suffix)")
+            return true
+        }
+
+        // 旧版全量备份（无 _backupModules）保持原有逻辑不变
+        guard var incoming = try? decoder.decode(ShopState.self, from: data) else {
+            showToast("备份文件格式无效", isError: true)
+            return false
+        }
+
         // 安全清洗：仅允许 HTTPS 打印机接口与合法 data:image 背景图
         let trimmedApiUrl = incoming.settings.printer.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedApiUrl.isEmpty,
@@ -930,6 +1119,7 @@ final class ShopStore: ObservableObject {
         if incoming.settings.printer.ukey.isEmpty {
             incoming.settings.printer.ukey = state.settings.printer.ukey
         }
+
         if !merge {
             state = incoming
             refreshCustomBgImage(from: incoming.settings.customBg)
@@ -937,27 +1127,40 @@ final class ShopStore: ObservableObject {
             showToast("已覆盖恢复备份数据")
             return true
         }
+
         let existingRecipeIds = Set(state.recipes.map(\.id))
         state.recipes.append(contentsOf: incoming.recipes.filter { !existingRecipeIds.contains($0.id) })
+        for cat in incoming.settings.recipeCategories where !state.settings.recipeCategories.contains(cat) {
+            state.settings.recipeCategories.append(cat)
+        }
+        for tag in incoming.settings.ingredientSnippets where !state.settings.ingredientSnippets.contains(tag) {
+            state.settings.ingredientSnippets.append(tag)
+        }
+        for tag in incoming.settings.stepSnippets where !state.settings.stepSnippets.contains(tag) {
+            state.settings.stepSnippets.append(tag)
+        }
 
         let existingInvIds = Set(state.inventory.map(\.id))
         state.inventory.append(contentsOf: incoming.inventory.filter { !existingInvIds.contains($0.id) })
+        for cat in incoming.settings.inventoryCategories where !state.settings.inventoryCategories.contains(cat) {
+            state.settings.inventoryCategories.append(cat)
+        }
+        if let incLogs = incoming.stocktakeLogs, !incLogs.isEmpty {
+            let existingLogIds = Set((state.stocktakeLogs ?? []).map(\.id))
+            var merged = state.stocktakeLogs ?? []
+            merged.append(contentsOf: incLogs.filter { !existingLogIds.contains($0.id) })
+            state.stocktakeLogs = Array(merged.prefix(Self.maxStocktakeLogs))
+        }
 
         let existingBatchIds = Set(state.batches.map(\.id))
         state.batches.append(contentsOf: incoming.batches.filter { !existingBatchIds.contains($0.id) })
 
         let existingSopIds = Set(state.sopDocs.map(\.id))
         state.sopDocs.append(contentsOf: incoming.sopDocs.filter { !existingSopIds.contains($0.id) })
-
-        for cat in incoming.settings.recipeCategories where !state.settings.recipeCategories.contains(cat) {
-            state.settings.recipeCategories.append(cat)
-        }
-        for cat in incoming.settings.inventoryCategories where !state.settings.inventoryCategories.contains(cat) {
-            state.settings.inventoryCategories.append(cat)
-        }
         for cat in incoming.settings.prepCategories where !state.settings.prepCategories.contains(cat) {
             state.settings.prepCategories.append(cat)
         }
+
         saveNow()
         showToast("已合并导入备份数据")
         return true
@@ -2193,12 +2396,60 @@ final class ShopStore: ObservableObject {
 
 // MARK: - WebDAV 云备份模型与 XML 解析
 
+struct WebDAVBackupSelection: Codable, Equatable {
+    var recipes: Bool = true
+    var inventory: Bool = true
+    var batches: Bool = true
+    var sopDocs: Bool = true
+    var account: Bool = true
+    var customBg: Bool = false
+    var aiConfig: Bool = false
+    var webdavConfig: Bool = false
+    var printerConfig: Bool = false
+
+    static let businessOnly = WebDAVBackupSelection()
+    static let all = WebDAVBackupSelection(
+        recipes: true, inventory: true, batches: true, sopDocs: true,
+        account: true, customBg: true, aiConfig: true, webdavConfig: true, printerConfig: true
+    )
+    static let none = WebDAVBackupSelection(
+        recipes: false, inventory: false, batches: false, sopDocs: false,
+        account: false, customBg: false, aiConfig: false, webdavConfig: false, printerConfig: false
+    )
+
+    var selectedKeys: [String] {
+        var keys: [String] = []
+        if recipes { keys.append("recipes") }
+        if inventory { keys.append("inventory") }
+        if batches { keys.append("batches") }
+        if sopDocs { keys.append("sopDocs") }
+        if account { keys.append("account") }
+        if customBg { keys.append("customBg") }
+        if aiConfig { keys.append("aiConfig") }
+        if webdavConfig { keys.append("webdavConfig") }
+        if printerConfig { keys.append("printerConfig") }
+        return keys
+    }
+
+    var hasAnySelected: Bool { !selectedKeys.isEmpty }
+    var isFullBusinessAndMeta: Bool { recipes && inventory && batches && sopDocs && account && customBg && aiConfig && webdavConfig && printerConfig }
+    var selectedCount: Int { selectedKeys.count }
+}
+
 struct WebDAVConfig: Codable, Equatable {
     var serverUrl: String = ""
     var remoteDir: String = "TeaSpaceBackups"
     var username: String = ""
     var includeCustomBg: Bool = false
+    var backupSelection: WebDAVBackupSelection? = nil
     var lastBackupAt: String = ""
+
+    var effectiveSelection: WebDAVBackupSelection {
+        if let sel = backupSelection { return sel }
+        var fallback = WebDAVBackupSelection.businessOnly
+        fallback.customBg = includeCustomBg
+        return fallback
+    }
 
     var isConfigured: Bool {
         !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -2437,21 +2688,100 @@ extension ShopStore {
         }
     }
 
-    func uploadWebDAVBackup(_ config: WebDAVConfig, password: String) async -> (ok: Bool, message: String, lastBackupAt: String?) {
+    func buildWebDAVBackupData(config: WebDAVConfig, password: String) -> (data: Data, keys: [String], isPartial: Bool)? {
+        let sel = config.effectiveSelection
+        let keys = sel.selectedKeys
+        guard !keys.isEmpty else { return nil }
+
+        var exportState = state
+        if !sel.recipes {
+            exportState.recipes = []
+            exportState.settings.recipeCategories = []
+            exportState.settings.ingredientSnippets = []
+            exportState.settings.stepSnippets = []
+        }
+        if !sel.inventory {
+            exportState.inventory = []
+            exportState.stocktakeLogs = []
+            exportState.settings.inventoryCategories = []
+        }
+        if !sel.batches {
+            exportState.batches = []
+        }
+        if !sel.sopDocs {
+            exportState.sopDocs = []
+            exportState.settings.prepCategories = []
+        }
+        if !sel.account {
+            exportState.account = AccountInfo()
+        }
+        if !sel.customBg {
+            exportState.settings.customBg = ""
+        }
+        if !sel.aiConfig {
+            exportState.settings.ai = AISettings()
+        }
+        if !sel.printerConfig {
+            exportState.settings.printer = PrinterSettings()
+        }
+
+        let encoder = JSONEncoder()
+        guard let stateData = try? encoder.encode(exportState),
+              var rootObj = try? JSONSerialization.jsonObject(with: stateData) as? [String: Any] else {
+            return nil
+        }
+        rootObj["_backupModules"] = keys
+        if sel.webdavConfig {
+            rootObj["webdavAccount"] = [
+                "serverUrl": config.serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                "remoteDir": config.remoteDir.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t")),
+                "username": config.username.trimmingCharacters(in: .whitespacesAndNewlines),
+                "password": password
+            ]
+        }
+        guard let finalData = try? JSONSerialization.data(withJSONObject: rootObj, options: [.prettyPrinted, .sortedKeys]) else {
+            return nil
+        }
+        return (finalData, keys, !sel.isFullBusinessAndMeta)
+    }
+
+    private static func sanitizeBackupFileNamePrefix(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.lowercased().hasSuffix(".json") {
+            name = String(name.dropLast(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !name.isEmpty else { return "" }
+        let replaced = name.replacingOccurrences(
+            of: #"[\\/:*?"<>|\u0000-\u001F\s]+"#,
+            with: "_",
+            options: .regularExpression
+        )
+        let collapsed = replaced
+            .replacingOccurrences(of: #"_+"#, with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_."))
+        return String(collapsed.prefix(40))
+    }
+
+    func uploadWebDAVBackup(_ config: WebDAVConfig, password: String, customFileName: String = "") async -> (ok: Bool, message: String, lastBackupAt: String?) {
         guard !config.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty else {
             return (false, "请先填写账号和应用密码", nil)
+        }
+        let sel = config.effectiveSelection
+        guard sel.hasAnySelected else {
+            return (false, "请至少勾选一个要备份的模块", nil)
         }
         let ensured = await ensureWebDAVFolder(config, password: password)
         guard ensured.ok, let folderURL = ensured.folderURL else {
             return (false, ensured.message, nil)
         }
-        guard let jsonString = exportJSONString(includePrinterSecret: false, includeCustomBg: config.includeCustomBg),
-              let bodyData = jsonString.data(using: .utf8) else {
+        guard let built = buildWebDAVBackupData(config: config, password: password) else {
             return (false, "生成备份 JSON 失败", nil)
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd_HHmmss"
-        let fileName = "teaspace_backup_\(formatter.string(from: Date())).json"
+        let customPrefix = Self.sanitizeBackupFileNamePrefix(customFileName)
+        let prefix = customPrefix.isEmpty ? (built.isPartial ? "teaspace_partial" : "teaspace_backup") : customPrefix
+        let fileName = "\(prefix)_\(formatter.string(from: Date())).json"
         let targetURL = folderURL.appendingPathComponent(fileName)
 
         var req = URLRequest(url: targetURL)
@@ -2459,7 +2789,7 @@ extension ShopStore {
         req.timeoutInterval = 30
         req.setValue(webdavAuthHeader(username: config.username, password: password), forHTTPHeaderField: "Authorization")
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = bodyData
+        req.httpBody = built.data
 
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
@@ -2467,9 +2797,10 @@ extension ShopStore {
             if (200...299).contains(code) || code == 201 || code == 204 {
                 let nowStr = DateHelper.formatDateTime(Date())
                 var updated = config
+                updated.includeCustomBg = sel.customBg
                 updated.lastBackupAt = nowStr
                 saveWebDAVConfig(updated, password: password)
-                return (true, "已上传 \(fileName)", nowStr)
+                return (true, "已上传 \(fileName)（\(built.keys.count) 个模块）", nowStr)
             }
             if code == 401 || code == 403 {
                 return (false, "上传失败（HTTP \(code)），请检查账号权限", nil)
@@ -2526,6 +2857,467 @@ extension ShopStore {
             return (true, "下载完成", data)
         } catch {
             return (false, "下载失败：\(error.localizedDescription)", nil)
+        }
+    }
+}
+
+// MARK: - CloudBase V2 门店云同步与多角色权限
+
+struct CloudUser: Codable, Equatable, Identifiable {
+    var id: String { userId }
+    var userId: String
+    var username: String
+    var displayName: String
+    var role: String // "owner" | "viewer"
+    var active: Bool?
+    var storeId: String?
+
+    var isOwner: Bool { role == "owner" }
+    var roleLabel: String { isOwner ? "店长" : "只读成员" }
+}
+
+struct CloudStoreInfo: Codable, Equatable {
+    var storeId: String
+    var name: String
+    var dataVersion: Int
+    var updatedAt: String?
+    var updatedBy: String?
+}
+
+struct CloudMember: Codable, Equatable, Identifiable {
+    var id: String { userId }
+    var userId: String
+    var username: String
+    var displayName: String
+    var role: String
+    var active: Bool
+    var createdAt: String?
+
+    var isOwner: Bool { role == "owner" }
+    var roleLabel: String { isOwner ? "店长" : "只读成员" }
+}
+
+struct CloudSyncConfig: Codable, Equatable {
+    var apiUrl: String = "https://teaspace-prod-d0gb6l2x57ad15e75-1583681022.ap-shanghai.app.tcloudbase.com/api"
+    var autoSync: Bool = true
+    var lastSyncAt: String = ""
+    var dataVersion: Int = 0
+
+    var trimmedApiUrl: String {
+        var s = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+}
+
+extension ShopStore {
+    private static let cloudConfigKey = "teaspace_cloud_config_v1"
+    private static let cloudTokenAccount = "cloud_session_token"
+
+    var isCloudSignedIn: Bool {
+        guard let token = KeychainHelper.read(account: Self.cloudTokenAccount), !token.isEmpty else {
+            return false
+        }
+        return cloudUser != nil
+    }
+
+    var isCloudOwner: Bool {
+        cloudUser?.role == "owner"
+    }
+
+    var isCloudReadOnly: Bool {
+        isCloudSignedIn && !isCloudOwner
+    }
+
+    @discardableResult
+    func guardCloudWritable(_ actionLabel: String = "修改门店数据") -> Bool {
+        if isCloudReadOnly {
+            showToast("当前为只读账号，仅店长可\(actionLabel)", isError: true)
+            return false
+        }
+        return true
+    }
+
+    func loadCloudConfig() -> CloudSyncConfig {
+        guard let data = UserDefaults.standard.data(forKey: Self.cloudConfigKey),
+              let decoded = try? JSONDecoder().decode(CloudSyncConfig.self, from: data) else {
+            return CloudSyncConfig()
+        }
+        return decoded
+    }
+
+    func saveCloudConfig(_ cfg: CloudSyncConfig) {
+        var clean = cfg
+        clean.apiUrl = clean.trimmedApiUrl
+        cloudConfig = clean
+        if let data = try? JSONEncoder().encode(clean) {
+            UserDefaults.standard.set(data, forKey: Self.cloudConfigKey)
+        }
+    }
+
+    private func cloudToken() -> String {
+        KeychainHelper.read(account: Self.cloudTokenAccount) ?? ""
+    }
+
+    private func setCloudToken(_ token: String) {
+        _ = KeychainHelper.save(token, account: Self.cloudTokenAccount)
+    }
+
+    func bootstrapCloudSession() {
+        let cfg = loadCloudConfig()
+        cloudConfig = cfg
+        let token = cloudToken()
+        guard !cfg.trimmedApiUrl.isEmpty, !token.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let meRes = await self.cloudRefreshSession()
+            if meRes.ok {
+                _ = await self.cloudPullData(silent: true)
+            }
+        }
+    }
+
+    private func cloudPost(
+        action: String,
+        body: [String: Any] = [:],
+        apiUrlOverride: String? = nil,
+        requiresAuth: Bool = true
+    ) async -> (ok: Bool, statusCode: Int, json: [String: Any], error: String) {
+        let rawBase = (apiUrlOverride ?? cloudConfig.trimmedApiUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = rawBase
+        while base.hasSuffix("/") { base.removeLast() }
+        guard !base.isEmpty,
+              let url = URL(string: base),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || (scheme == "http" && Self.isPrivateOrLocalHost(url.host ?? "")) else {
+            return (false, 0, [:], "请先填写有效的 https:// 云函数 API 地址")
+        }
+
+        var payload = body
+        payload["action"] = action
+        guard let httpBody = try? JSONSerialization.data(withJSONObject: payload) else {
+            return (false, 0, [:], "请求参数序列化失败")
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        if requiresAuth {
+            let token = cloudToken()
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+        }
+        req.httpBody = httpBody
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let ok = (obj["ok"] as? Bool) ?? (200...299).contains(code)
+            if ok && (200...299).contains(code) {
+                return (true, code, obj, "")
+            }
+            let errMsg = (obj["error"] as? String) ?? (obj["message"] as? String) ?? "请求失败（HTTP \(code)）"
+            return (false, code, obj, errMsg)
+        } catch {
+            return (false, 0, [:], "网络请求失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func parseCloudUser(_ dict: [String: Any]?) -> CloudUser? {
+        guard let dict,
+              let userId = dict["userId"] as? String,
+              let username = dict["username"] as? String,
+              let role = dict["role"] as? String else { return nil }
+        let displayName = (dict["displayName"] as? String) ?? username
+        let active = dict["active"] as? Bool
+        let storeId = dict["storeId"] as? String
+        return CloudUser(userId: userId, username: username, displayName: displayName, role: role, active: active, storeId: storeId)
+    }
+
+    private func parseCloudStore(_ dict: [String: Any]?) -> CloudStoreInfo? {
+        guard let dict,
+              let storeId = dict["storeId"] as? String,
+              let name = dict["name"] as? String else { return nil }
+        let dataVersion = (dict["dataVersion"] as? Int) ?? 0
+        return CloudStoreInfo(
+            storeId: storeId,
+            name: name,
+            dataVersion: dataVersion,
+            updatedAt: dict["updatedAt"] as? String,
+            updatedBy: dict["updatedBy"] as? String
+        )
+    }
+
+    func cloudRegisterOwner(apiUrl: String, storeName: String, username: String, password: String, displayName: String) async -> (ok: Bool, message: String) {
+        let cleanUrl = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = [
+            "storeName": storeName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password,
+            "displayName": displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        ]
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        let res = await cloudPost(action: "registerOwner", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
+        guard res.ok else { return (false, res.error) }
+        if let token = res.json["token"] as? String, !token.isEmpty {
+            setCloudToken(token)
+        }
+        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
+        cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        var cfg = cloudConfig
+        cfg.apiUrl = cleanUrl
+        cfg.dataVersion = cloudStore?.dataVersion ?? 0
+        saveCloudConfig(cfg)
+        if let store = cloudStore {
+            state.account.storeName = store.name
+            state.account.loggedIn = true
+            state.account.userName = cloudUser?.displayName ?? username
+            state.account.role = cloudUser?.roleLabel ?? "店长"
+            saveNow()
+        }
+        showToast("已创建门店并登录店长账号")
+        return (true, "创建成功")
+    }
+
+    func cloudLogin(apiUrl: String, username: String, password: String) async -> (ok: Bool, message: String) {
+        let cleanUrl = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password
+        ]
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        let res = await cloudPost(action: "login", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
+        guard res.ok else { return (false, res.error) }
+        if let token = res.json["token"] as? String, !token.isEmpty {
+            setCloudToken(token)
+        }
+        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
+        cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        var cfg = cloudConfig
+        cfg.apiUrl = cleanUrl
+        cfg.dataVersion = cloudStore?.dataVersion ?? 0
+        saveCloudConfig(cfg)
+        if let user = cloudUser {
+            state.account.loggedIn = true
+            state.account.userName = user.displayName
+            state.account.role = user.roleLabel
+            if let s = cloudStore { state.account.storeName = s.name }
+        }
+        let pullRes = await cloudPullData(silent: true)
+        if !pullRes.ok {
+            showToast("登录成功（云端暂无数据或拉取跳过）")
+        } else {
+            showToast("登录成功并已同步门店数据")
+        }
+        return (true, "登录成功")
+    }
+
+    func cloudRefreshSession() async -> (ok: Bool, message: String) {
+        let res = await cloudPost(action: "me")
+        guard res.ok else {
+            if res.statusCode == 401 {
+                setCloudToken("")
+                cloudUser = nil
+                cloudStore = nil
+            }
+            return (false, res.error)
+        }
+        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
+        cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        if let ver = cloudStore?.dataVersion {
+            var cfg = cloudConfig
+            cfg.dataVersion = ver
+            saveCloudConfig(cfg)
+        }
+        return (true, "ok")
+    }
+
+    func cloudLogout() async {
+        _ = await cloudPost(action: "logout")
+        setCloudToken("")
+        cloudUser = nil
+        cloudStore = nil
+        cloudAutoPushTask?.cancel()
+        cloudAutoPushTask = nil
+        showToast("已退出云同步账号")
+    }
+
+    func cloudChangePassword(oldPassword: String, newPassword: String) async -> (ok: Bool, message: String) {
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        let res = await cloudPost(action: "changePassword", body: [
+            "oldPassword": oldPassword,
+            "newPassword": newPassword
+        ])
+        return (res.ok, res.ok ? "密码已修改" : res.error)
+    }
+
+    func cloudUpdateStoreName(_ name: String) async -> (ok: Bool, message: String) {
+        guard isCloudOwner else { return (false, "仅店长可修改门店名称") }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = await cloudPost(action: "updateStoreName", body: ["name": trimmed])
+        guard res.ok else { return (false, res.error) }
+        if var s = cloudStore {
+            s.name = trimmed
+            cloudStore = s
+        }
+        state.account.storeName = trimmed
+        saveNow()
+        return (true, "门店名称已更新")
+    }
+
+    func cloudListMembers() async -> (ok: Bool, message: String, members: [CloudMember]) {
+        guard isCloudOwner else { return (false, "仅店长可查看成员", []) }
+        let res = await cloudPost(action: "listMembers")
+        guard res.ok else { return (false, res.error, []) }
+        let raw = (res.json["members"] as? [[String: Any]]) ?? []
+        let members: [CloudMember] = raw.compactMap { item in
+            guard let userId = item["userId"] as? String,
+                  let username = item["username"] as? String else { return nil }
+            return CloudMember(
+                userId: userId,
+                username: username,
+                displayName: (item["displayName"] as? String) ?? username,
+                role: (item["role"] as? String) ?? "viewer",
+                active: (item["active"] as? Bool) ?? true,
+                createdAt: item["createdAt"] as? String
+            )
+        }
+        return (true, "ok", members)
+    }
+
+    func cloudCreateMember(username: String, password: String, displayName: String, role: String) async -> (ok: Bool, message: String) {
+        guard isCloudOwner else { return (false, "仅店长可新增成员") }
+        let res = await cloudPost(action: "createMember", body: [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password,
+            "displayName": displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "role": role
+        ])
+        return (res.ok, res.ok ? "已创建成员账号" : res.error)
+    }
+
+    func cloudUpdateMember(userId: String, displayName: String? = nil, role: String? = nil, active: Bool? = nil, password: String? = nil) async -> (ok: Bool, message: String) {
+        guard isCloudOwner else { return (false, "仅店长可修改成员") }
+        var body: [String: Any] = ["userId": userId]
+        if let displayName { body["displayName"] = displayName }
+        if let role { body["role"] = role }
+        if let active { body["active"] = active }
+        if let password, !password.isEmpty { body["password"] = password }
+        let res = await cloudPost(action: "updateMember", body: body)
+        return (res.ok, res.ok ? "已更新成员" : res.error)
+    }
+
+    private func buildCloudPayload() -> [String: Any]? {
+        var sanitized = state
+        sanitized.settings.printer.ukey = ""
+        sanitized.settings.ai.apiKey = ""
+        sanitized.settings.customBg = ""
+        guard let data = try? JSONEncoder().encode(sanitized),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    private func applyCloudPayload(_ payload: [String: Any], storeName: String?, version: Int) {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              var decoded = try? JSONDecoder().decode(ShopState.self, from: data) else {
+            return
+        }
+        // 保留本机私有敏感凭证与自定义背景图
+        decoded.settings.printer.ukey = state.settings.printer.ukey
+        decoded.settings.ai.apiKey = state.settings.ai.apiKey
+        decoded.settings.customBg = state.settings.customBg
+        if let storeName, !storeName.isEmpty {
+            decoded.account.storeName = storeName
+        }
+        isApplyingCloudPull = true
+        state = decoded
+        saveNow()
+        isApplyingCloudPull = false
+        var cfg = cloudConfig
+        cfg.dataVersion = version
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        saveCloudConfig(cfg)
+    }
+
+    @discardableResult
+    func cloudPullData(silent: Bool = false) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn else { return (false, "请先登录门店云账号") }
+        if !silent { cloudSyncBusy = true }
+        defer { if !silent { cloudSyncBusy = false } }
+        let res = await cloudPost(action: "pullData")
+        guard res.ok else {
+            if !silent { showToast("拉取失败：\(res.error)", isError: true) }
+            return (false, res.error)
+        }
+        let ver = (res.json["dataVersion"] as? Int) ?? 0
+        let sName = res.json["storeName"] as? String
+        if let payload = res.json["payload"] as? [String: Any] {
+            applyCloudPayload(payload, storeName: sName, version: ver)
+            if !silent { showToast("已同步云端数据（v\(ver)）") }
+            return (true, "已同步云端数据（v\(ver)）")
+        }
+        var cfg = cloudConfig
+        cfg.dataVersion = ver
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        saveCloudConfig(cfg)
+        if !silent { showToast("云端暂无快照数据，请由店长先推送") }
+        return (false, "云端暂无快照数据")
+    }
+
+    @discardableResult
+    func cloudPushData(force: Bool = false) async -> (ok: Bool, conflict: Bool, currentVersion: Int?, message: String) {
+        guard isCloudSignedIn else { return (false, false, nil, "请先登录门店云账号") }
+        guard isCloudOwner else { return (false, false, nil, "当前为只读账号，仅店长可推送数据") }
+        guard let payload = buildCloudPayload() else {
+            return (false, false, nil, "序列化门店数据失败")
+        }
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        var body: [String: Any] = ["payload": payload]
+        if !force {
+            body["expectedVersion"] = cloudConfig.dataVersion
+        }
+        let res = await cloudPost(action: "pushData", body: body)
+        if !res.ok {
+            let code = (res.json["code"] as? String) ?? ""
+            if res.statusCode == 409 || code == "VERSION_CONFLICT" {
+                let curVer = res.json["currentVersion"] as? Int
+                return (false, true, curVer, res.error)
+            }
+            showToast("推送失败：\(res.error)", isError: true)
+            return (false, false, nil, res.error)
+        }
+        let nextVer = (res.json["dataVersion"] as? Int) ?? (cloudConfig.dataVersion + 1)
+        var cfg = cloudConfig
+        cfg.dataVersion = nextVer
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        saveCloudConfig(cfg)
+        if var s = cloudStore {
+            s.dataVersion = nextVer
+            cloudStore = s
+        }
+        showToast("已推送到云端（v\(nextVer)）")
+        return (true, false, nextVer, "已推送到云端（v\(nextVer)）")
+    }
+
+    func scheduleCloudAutoPush() {
+        guard !isBootstrapping, !isApplyingCloudPull, isCloudSignedIn, isCloudOwner, cloudConfig.autoSync else {
+            return
+        }
+        cloudAutoPushTask?.cancel()
+        cloudAutoPushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            _ = await self.cloudPushData(force: false)
         }
     }
 }

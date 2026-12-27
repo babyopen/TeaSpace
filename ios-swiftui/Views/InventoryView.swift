@@ -102,7 +102,7 @@ struct InventoryView: View {
                         SoftCardDivider()
 
                         HStack(spacing: 12) {
-                            if !filteredItems.isEmpty {
+                            if !filteredItems.isEmpty && !store.isCloudReadOnly {
                                 Button {
                                     showStocktake = true
                                 } label: {
@@ -145,7 +145,7 @@ struct InventoryView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
 
-                        if let draft = savedStocktakeDraft {
+                        if !store.isCloudReadOnly, let draft = savedStocktakeDraft {
                             let dc = draft.validCount(in: store.state.inventory)
                             if dc > 0 {
                                 SoftCardDivider()
@@ -209,17 +209,19 @@ struct InventoryView: View {
                         Section {
                             inventoryRow(item)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        store.deleteInventory(item.id)
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
+                                    if !store.isCloudReadOnly {
+                                        Button(role: .destructive) {
+                                            store.deleteInventory(item.id)
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                        Button {
+                                            editorTarget = .edit(item)
+                                        } label: {
+                                            Label("编辑", systemImage: "pencil")
+                                        }
+                                        .tint(AppTheme.brand(for: scheme))
                                     }
-                                    Button {
-                                        editorTarget = .edit(item)
-                                    } label: {
-                                        Label("编辑", systemImage: "pencil")
-                                    }
-                                    .tint(AppTheme.brand(for: scheme))
                                 }
                                 .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
                         }
@@ -235,8 +237,10 @@ struct InventoryView: View {
                 HStack(spacing: 8) {
                     CompactSearchField(prompt: "搜索原料名或分类...", text: $searchText)
 
-                    GlassAddButton(accessibilityLabel: "新增原料") {
-                        editorTarget = .create
+                    if !store.isCloudReadOnly {
+                        GlassAddButton(accessibilityLabel: "新增原料") {
+                            editorTarget = .create
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -336,11 +340,23 @@ struct InventoryView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
+                guard store.guardCloudWritable("编辑原料") else { return }
                 editorTarget = .edit(item)
             }
 
             Spacer(minLength: 4)
 
+            if store.isCloudReadOnly {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(item.formattedQty)
+                        .font(.headline.bold())
+                        .foregroundStyle(item.isLowStock ? AppTheme.statusDanger(for: scheme) : .primary)
+                    Text(item.unit)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
+            } else {
             HStack(spacing: 6) {
                 Button {
                     hapticTick += 1
@@ -407,6 +423,7 @@ struct InventoryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("增加\(item.name)库存")
+            }
             }
         }
         .padding(.vertical, 2)

@@ -142,10 +142,33 @@ function buildExpiryLabelContent(batch, printerInput) {
 
 function feieRequest(apiname, extraParams, printerInput) {
   const cfg = sanitizePrinterSettings(printerInput || getPrinterSettings());
+  const canUseCloudProxy = typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof cloudCall === 'function';
+
+  // 已登录门店云同步时，优先走云函数代理，彻底规避 Web 端 CORS 跨域限制
+  if (canUseCloudProxy) {
+    return cloudCall('feieProxy', {
+      apiUrl: cfg.apiUrl,
+      user: cfg.user,
+      ukey: cfg.ukey,
+      sn: cfg.sn,
+      apiname,
+      ...(extraParams || {})
+    }).then((res) => {
+      if (res && res.ok) {
+        return { ok: true, data: res.data, msg: res.msg || 'ok' };
+      }
+      return {
+        ok: false,
+        msg: (res && (res.msg || res.error)) || '云端打印代理请求失败',
+        raw: res
+      };
+    });
+  }
+
   if (!cfg.user || !cfg.ukey || !cfg.sn) {
     return Promise.resolve({
       ok: false,
-      msg: '请先填写飞鹅 USER、UKEY 和打印机 SN'
+      msg: '请先填写飞鹅 USER、UKEY 和打印机 SN（或登录门店云同步后使用云端默认配置）'
     });
   }
   const stime = String(Math.floor(Date.now() / 1000));
@@ -173,7 +196,7 @@ function feieRequest(apiname, extraParams, printerInput) {
       console.warn('[teaspace] 飞鹅接口请求失败:', err);
       return {
         ok: false,
-        msg: '请求失败（纯网页可能触发 CORS 跨域限制，可在接口地址填写代理网关或打包到 App 中使用）'
+        msg: '请求失败（纯网页可能触发 CORS 跨域限制，请先登录「门店云同步」走云端代理打印）'
       };
     });
 }

@@ -303,6 +303,9 @@ function saveState() {
     if (localStorage.getItem(STORAGE_KEY) !== serialized) {
       throw new Error('localStorage read-back mismatch');
     }
+    if (typeof scheduleCloudAutoPush === 'function') {
+      scheduleCloudAutoPush();
+    }
     return true;
   } catch (e) {
     console.warn('[teaspace] saveState 失败:', e);

@@ -54,7 +54,7 @@
     }
   </script>
   <link rel="stylesheet" href="./css/tokens.css?v=3.25" />
-  <link rel="stylesheet" href="./css/styles.css?v=3.62" />
+  <link rel="stylesheet" href="./css/styles.css?v=3.63" />
   <link rel="stylesheet" href="./css/responsive.css?v=1.1" />
 
   <!-- UI 工具库（已本地化至 vendor/，支持完全离线运行与打包；lucide 移至 body 底部减少 head 阻塞） -->
@@ -195,6 +195,10 @@
         <h3 id="confirm-title" class="text-[17px] font-bold tracking-tight">确认操作</h3>
         <p id="confirm-message" class="text-[13.5px] leading-relaxed" style="color: var(--muted);">确定要继续吗？</p>
       </div>
+      <div id="confirm-input-wrap" class="hidden text-left space-y-1">
+        <input id="confirm-input" type="text" maxlength="40" autocomplete="off" class="glass-input w-full text-[13px]" />
+        <p id="confirm-input-hint" class="hidden text-[11px] leading-relaxed" style="color: var(--muted);"></p>
+      </div>
       <div class="grid grid-cols-2 gap-2.5 pt-1">
         <button id="confirm-cancel-btn" type="button" class="btn-tap glass-chip py-2.5 rounded-full text-[14px] font-semibold">取消</button>
         <button id="confirm-ok-btn" type="button" class="btn-tap confirm-danger-btn py-2.5 rounded-full text-[14px] font-bold text-white">确认</button>
@@ -212,19 +216,20 @@
   <script src="./js/ai-core.js?v=3.52"></script>
   <script src="./js/bg-storage.js?v=1.0"></script>
   <script src="./js/versioning.js?v=1.0"></script>
-  <script src="./js/store.js?v=3.53"></script>
+  <script src="./js/store.js?v=3.54"></script>
+  <script src="./js/cloud-sync.js?v=1.0"></script>
   <script src="./js/components.js?v=3.40"></script>
-  <script src="./js/ui.js?v=3.41"></script>
+  <script src="./js/ui.js?v=3.43"></script>
   <script src="./js/views/recipes.js?v=3.58"></script>
   <script src="./js/views/inventory.js?v=3.56"></script>
   <script src="./js/views/expiry.js?v=3.42"></script>
   <script src="./js/ota.js?v=1.1"></script>
-  <script src="./js/views/profile.js?v=3.55"></script>
+  <script src="./js/views/profile.js?v=3.60"></script>
   <script src="./js/views/kb.js?v=3.53"></script>
   <script src="./js/views/ai.js?v=3.52"></script>
   <script src="./vendor/lucide-0.460.0.min.js"></script>
-  <script src="./js/app.js?v=3.65"></script>
-  <script src="./js/modal-events.js?v=3.59"></script>
+  <script src="./js/app.js?v=3.70"></script>
+  <script src="./js/modal-events.js?v=3.64"></script>
   <script src="./js/drag-sort.js?v=3.34"></script>
 </body>
 </html>

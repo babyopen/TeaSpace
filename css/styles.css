@@ -1818,3 +1818,30 @@ html, body {
       cursor: not-allowed;
       box-shadow: none;
     }
+
+    /* ========== 只读成员模式（viewer）：隐藏写入入口并禁用库存直改 ========== */
+    body.is-readonly-mode #add-btn,
+    body.is-readonly-mode [data-action="edit-recipe"],
+    body.is-readonly-mode [data-action="delete-recipe"],
+    body.is-readonly-mode [data-action="edit-kb"],
+    body.is-readonly-mode [data-action="delete-kb"],
+    body.is-readonly-mode [data-action="edit-inventory"],
+    body.is-readonly-mode [data-action="edit-expiry"],
+    body.is-readonly-mode [data-action="dec-stock"],
+    body.is-readonly-mode [data-action="inc-stock"],
+    body.is-readonly-mode [data-action="start-stocktake"],
+    body.is-readonly-mode [data-action="resume-stocktake-draft"],
+    body.is-readonly-mode [data-action="discard-stocktake-draft"],
+    body.is-readonly-mode [data-action="remove-batch"],
+    body.is-readonly-mode [data-action="ai-confirm-expiry-draft"],
+    body.is-readonly-mode [data-action="ai-confirm-stock-draft"],
+    body.is-readonly-mode [data-action="ai-confirm-recipe-draft"],
+    body.is-readonly-mode [data-action="import-merge-data"],
+    body.is-readonly-mode [data-action="import-data"],
+    body.is-readonly-mode [data-action="confirm-reset"] {
+      display: none !important;
+    }
+    body.is-readonly-mode [data-action="edit-stock-qty"] {
+      pointer-events: none;
+      opacity: 0.92;
+    }

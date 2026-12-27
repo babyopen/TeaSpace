@@ -87,17 +87,19 @@ struct ExpiryView: View {
                             Section {
                                 batchRow(batch, info: info)
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                        Button(role: .destructive) {
-                                            store.deleteBatch(batch.id)
-                                        } label: {
-                                            Label("已消耗", systemImage: "checkmark")
+                                        if !store.isCloudReadOnly {
+                                            Button(role: .destructive) {
+                                                store.deleteBatch(batch.id)
+                                            } label: {
+                                                Label("已消耗", systemImage: "checkmark")
+                                            }
+                                            Button {
+                                                editorTarget = .edit(batch)
+                                            } label: {
+                                                Label("编辑", systemImage: "pencil")
+                                            }
+                                            .tint(AppTheme.brand(for: scheme))
                                         }
-                                        Button {
-                                            editorTarget = .edit(batch)
-                                        } label: {
-                                            Label("编辑", systemImage: "pencil")
-                                        }
-                                        .tint(AppTheme.brand(for: scheme))
                                     }
                                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                         Button {
@@ -122,8 +124,10 @@ struct ExpiryView: View {
                 HStack(spacing: 8) {
                     CompactSearchField(prompt: "搜索批次名、保存方式或备注...", text: $searchText)
 
-                    GlassAddButton(accessibilityLabel: "记效期") {
-                        editorTarget = .create
+                    if !store.isCloudReadOnly {
+                        GlassAddButton(accessibilityLabel: "记效期") {
+                            editorTarget = .create
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -277,29 +281,31 @@ struct ExpiryView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    editorTarget = .edit(batch)
-                } label: {
-                    Label("编辑", systemImage: "pencil")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.brand(for: scheme))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .glassControl(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
+                if !store.isCloudReadOnly {
+                    Button {
+                        editorTarget = .edit(batch)
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .glassControl(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    store.deleteBatch(batch.id)
-                } label: {
-                    Label("已消耗", systemImage: "checkmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.brand(for: scheme))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .glassControl(in: Capsule(), interactive: true)
+                    Button {
+                        store.deleteBatch(batch.id)
+                    } label: {
+                        Label("已消耗", systemImage: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .glassControl(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.top, 2)
         }
