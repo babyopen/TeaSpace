@@ -20,7 +20,11 @@ const app = tcb.init({
 });
 const db = app.database();
 
-const COLLECTIONS = ['stores', 'users', 'sessions', 'store_snapshots', 'store_items', 'email_codes'];
+const COLLECTIONS = ['stores', 'users', 'sessions', 'store_snapshots', 'store_items', 'email_codes', 'user_ai_messages'];
+const MAX_AVATAR_LEN = 260 * 1024; // ~195KB JPEG base64
+const MAX_BG_BYTES = 2 * 1024 * 1024; // 2MB
+const MAX_AI_MESSAGES = 100;
+const VALID_THEME_MODES = new Set(['auto', 'light', 'dark']);
 const EMAIL_CODE_TTL_MS = 10 * 60 * 1000; // 10 分钟
 const EMAIL_CODE_COOLDOWN_MS = 60 * 1000; // 60 秒发送冷却
 const EMAIL_CODE_MAX_ATTEMPTS = 5;
@@ -46,7 +50,7 @@ function resolveFeieApiUrl(input) {
   if (region && FEIE_REGION_URLS[region]) {
     return FEIE_REGION_URLS[region];
   }
-  return String((input && input.apiUrl) || process.env.FEIE_API_URL || FEIE_REGION_URLS.intl).trim();
+  return String((input && input.apiUrl) || process.env.FEIE_API_URL || FEIE_REGION_URLS.cn).trim();
 }
 
 const CORS_HEADERS = {
@@ -209,18 +213,141 @@ function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+function getDataEncryptKey() {
+  const raw = String(process.env.DATA_ENCRYPT_KEY || process.env.CLOUDBASE_APIKEY || '').trim();
+  if (!raw) return null;
+  return crypto.createHash('sha256').update(`teaspace_enc_v1:${raw}`).digest();
+}
+
+function encryptSecretObj(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const key = getDataEncryptKey();
+  if (!key) {
+    return { alg: 'plain', data: obj };
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const json = JSON.stringify(obj);
+  const enc = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ct: enc.toString('base64')
+  };
+}
+
+function decryptSecretObj(enc) {
+  if (!enc || typeof enc !== 'object') return null;
+  if (enc.alg === 'plain' && enc.data && typeof enc.data === 'object') return enc.data;
+  if (enc.alg !== 'aes-256-gcm' || !enc.iv || !enc.tag || !enc.ct) return null;
+  const key = getDataEncryptKey();
+  if (!key) return null;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(enc.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(enc.tag, 'base64'));
+    const dec = Buffer.concat([decipher.update(Buffer.from(enc.ct, 'base64')), decipher.final()]);
+    const parsed = JSON.parse(dec.toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeAvatarDataUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s)) return '';
+  if (s.length > MAX_AVATAR_LEN) return '';
+  return s;
+}
+
+function sanitizeUserPrefs(raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const themeMode = VALID_THEME_MODES.has(p.themeMode) ? p.themeMode : 'auto';
+  const accentColor = String(p.accentColor || '').trim().slice(0, 32);
+  const customBgFileId = String(p.customBgFileId || '').trim().slice(0, 300);
+  return { themeMode, accentColor, customBgFileId };
+}
+
+function sanitizeAiConfig(raw) {
+  const a = raw && typeof raw === 'object' ? raw : {};
+  const provider = a.provider === 'openai' ? 'openai' : 'gemini';
+  return {
+    enabled: Boolean(a.enabled),
+    provider,
+    apiUrl: String(a.apiUrl || '').trim().slice(0, 300),
+    apiKey: String(a.apiKey || '').trim().slice(0, 300),
+    model: String(a.model || '').trim().slice(0, 120)
+  };
+}
+
+function sanitizeAiMessages(raw) {
+  if (!Array.isArray(raw)) return [];
+  const sliced = raw.slice(-MAX_AI_MESSAGES);
+  return sliced.map((m) => {
+    if (!m || typeof m !== 'object') return null;
+    const item = {
+      id: String(m.id || randomId('msg', 4)).slice(0, 80),
+      role: m.role === 'user' || m.isUser ? 'user' : 'assistant',
+      isUser: Boolean(m.isUser || m.role === 'user'),
+      text: String(m.text || '').slice(0, 16000),
+      source: m.source === 'cloud' ? 'cloud' : 'local',
+      time: String(m.time || nowIso()).slice(0, 48)
+    };
+    if (Array.isArray(m.cards) && m.cards.length > 0) {
+      item.cards = m.cards.slice(0, 20);
+    }
+    return item;
+  }).filter(Boolean);
+}
+
+async function getTempBgUrl(fileId) {
+  const fid = String(fileId || '').trim();
+  if (!fid) return '';
+  try {
+    const res = await app.getTempFileURL({ fileList: [fid] });
+    const item = res && Array.isArray(res.fileList) ? res.fileList[0] : null;
+    if (item && item.tempFileURL) return String(item.tempFileURL);
+    return '';
+  } catch (err) {
+    console.warn('[teaspace-api] getTempBgUrl failed:', err && err.message ? err.message : err);
+    return '';
+  }
+}
+
 function sanitizeUser(doc) {
   return {
     userId: doc.userId,
     storeId: doc.storeId,
     username: doc.username,
     displayName: doc.displayName || doc.username,
+    phone: String(doc.phone || ''),
+    avatar: sanitizeAvatarDataUrl(doc.avatar),
     role: doc.role,
     email: doc.email || '',
     emailVerified: Boolean(doc.emailVerified),
     active: doc.active !== false,
     createdAt: doc.createdAt || '',
     updatedAt: doc.updatedAt || ''
+  };
+}
+
+async function buildSelfUserPayload(doc) {
+  const base = sanitizeUser(doc);
+  const prefs = sanitizeUserPrefs(doc.prefs);
+  const customBgUrl = prefs.customBgFileId ? await getTempBgUrl(prefs.customBgFileId) : '';
+  const decryptedAi = doc.aiConfigEnc ? decryptSecretObj(doc.aiConfigEnc) : null;
+  return {
+    ...base,
+    prefs: {
+      themeMode: prefs.themeMode,
+      accentColor: prefs.accentColor,
+      customBgFileId: prefs.customBgFileId,
+      customBgUrl
+    },
+    aiConfig: decryptedAi ? sanitizeAiConfig(decryptedAi) : null
   };
 }
 
@@ -350,8 +477,8 @@ exports.main = async (event) => {
       return formatResponse({
         ok: true,
         service: 'teaspace-api',
-        version: '2.3.0',
-        capabilities: ['snapshot', 'incrementalSync', 'feieProxy', 'bindPrinter', 'emailAuth'],
+        version: '2.4.0',
+        capabilities: ['snapshot', 'incrementalSync', 'feieProxy', 'bindPrinter', 'emailAuth', 'userSync', 'cloudStorageBg'],
         collections: COLLECTIONS,
         time: nowIso()
       }, 200, httpMode);
@@ -455,7 +582,7 @@ exports.main = async (event) => {
         token: session.token,
         expiresAt: session.expiresAt,
         store: sanitizeStore(store),
-        user: sanitizeUser(user)
+        user: await buildSelfUserPayload(user)
       }, 200, httpMode);
     }
 
@@ -620,7 +747,7 @@ exports.main = async (event) => {
         token: session.token,
         expiresAt: session.expiresAt,
         store: sanitizeStore(store),
-        user: sanitizeUser(user)
+        user: await buildSelfUserPayload(user)
       }, 200, httpMode);
     }
 
@@ -630,12 +757,169 @@ exports.main = async (event) => {
       return formatResponse({ ok: false, error: auth.error }, auth.statusCode, httpMode);
     }
 
-    // 4. 获取当前登录态
+    // 4. 获取当前登录态（包含个人资料、外观偏好、临时背景图链接、解密后的个人 AI 配置）
     if (action === 'me') {
       return formatResponse({
         ok: true,
         store: sanitizeStore(auth.store),
-        user: sanitizeUser(auth.user)
+        user: await buildSelfUserPayload(auth.user)
+      }, 200, httpMode);
+    }
+
+    // 4b. 更新本人资料（昵称、电话、头像）— 所有登录成员可用
+    if (action === 'updateProfile') {
+      const patch = { updatedAt: nowIso() };
+      if (input.displayName !== undefined) {
+        patch.displayName = String(input.displayName || '').trim().slice(0, 40) || auth.user.username;
+      }
+      if (input.phone !== undefined) {
+        patch.phone = String(input.phone || '').trim().slice(0, 32);
+      }
+      if (input.avatar !== undefined) {
+        const rawAvatar = String(input.avatar || '').trim();
+        if (!rawAvatar) {
+          patch.avatar = '';
+        } else {
+          const safeAvatar = sanitizeAvatarDataUrl(rawAvatar);
+          if (!safeAvatar) {
+            return formatResponse({ ok: false, error: '头像格式不支持或体积超过限制（需 ≤195KB）' }, 400, httpMode);
+          }
+          patch.avatar = safeAvatar;
+        }
+      }
+      await db.collection('users').doc(auth.user._id).update(patch);
+      return formatResponse({
+        ok: true,
+        user: await buildSelfUserPayload({ ...auth.user, ...patch })
+      }, 200, httpMode);
+    }
+
+    // 4c. 上传/清除本人自定义背景图（CloudBase 云存储私有读）— 所有登录成员可用
+    if (action === 'uploadUserBg') {
+      const prevPrefs = sanitizeUserPrefs(auth.user.prefs);
+      const oldFileId = prevPrefs.customBgFileId;
+      const updatedAt = nowIso();
+
+      if (input.clear === true || !input.dataUrl) {
+        if (oldFileId) {
+          await app.deleteFile({ fileList: [oldFileId] }).catch(() => {});
+        }
+        const nextPrefs = { ...prevPrefs, customBgFileId: '' };
+        await db.collection('users').doc(auth.user._id).update({ prefs: nextPrefs, updatedAt });
+        return formatResponse({
+          ok: true,
+          customBgFileId: '',
+          customBgUrl: '',
+          prefs: { ...nextPrefs, customBgUrl: '' }
+        }, 200, httpMode);
+      }
+
+      const rawDataUrl = String(input.dataUrl || '').trim();
+      const m = rawDataUrl.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (!m) {
+        return formatResponse({ ok: false, error: '背景图格式仅支持 JPG / PNG / WebP' }, 400, httpMode);
+      }
+      const ext = m[1].toLowerCase() === 'png' ? 'png' : (m[1].toLowerCase() === 'webp' ? 'webp' : 'jpg');
+      const fileContent = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+      if (!fileContent.length || fileContent.length > MAX_BG_BYTES) {
+        return formatResponse({ ok: false, error: '背景图大小不能超过 2MB' }, 400, httpMode);
+      }
+
+      const cloudPath = `user-bg/${auth.user.userId}/${Date.now()}.${ext}`;
+      const uploadRes = await app.uploadFile({ cloudPath, fileContent });
+      const newFileId = uploadRes && uploadRes.fileID ? String(uploadRes.fileID) : '';
+      if (!newFileId) {
+        return formatResponse({ ok: false, error: '背景图上传云存储失败' }, 500, httpMode);
+      }
+      if (oldFileId && oldFileId !== newFileId) {
+        await app.deleteFile({ fileList: [oldFileId] }).catch(() => {});
+      }
+      const nextPrefs = { ...prevPrefs, customBgFileId: newFileId };
+      await db.collection('users').doc(auth.user._id).update({ prefs: nextPrefs, updatedAt });
+      const customBgUrl = await getTempBgUrl(newFileId);
+      return formatResponse({
+        ok: true,
+        customBgFileId: newFileId,
+        customBgUrl,
+        prefs: { ...nextPrefs, customBgUrl }
+      }, 200, httpMode);
+    }
+
+    // 4d. 更新本人外观偏好与 AI 配置（AES-256-GCM 加密存储 apiKey）— 所有登录成员可用
+    if (action === 'updateUserPrefs') {
+      const patch = { updatedAt: nowIso() };
+      const prevPrefs = sanitizeUserPrefs(auth.user.prefs);
+      let nextPrefs = { ...prevPrefs };
+      let prefsChanged = false;
+
+      if (input.themeMode !== undefined) {
+        nextPrefs.themeMode = VALID_THEME_MODES.has(input.themeMode) ? input.themeMode : 'auto';
+        prefsChanged = true;
+      }
+      if (input.accentColor !== undefined) {
+        nextPrefs.accentColor = String(input.accentColor || '').trim().slice(0, 32);
+        prefsChanged = true;
+      }
+      if (input.customBgFileId !== undefined) {
+        const nextFileId = String(input.customBgFileId || '').trim().slice(0, 300);
+        if (!nextFileId && prevPrefs.customBgFileId) {
+          await app.deleteFile({ fileList: [prevPrefs.customBgFileId] }).catch(() => {});
+        }
+        nextPrefs.customBgFileId = nextFileId;
+        prefsChanged = true;
+      }
+      if (prefsChanged) {
+        patch.prefs = nextPrefs;
+      }
+      if (input.aiConfig !== undefined) {
+        const cleanAi = sanitizeAiConfig(input.aiConfig);
+        patch.aiConfigEnc = encryptSecretObj(cleanAi);
+      }
+      await db.collection('users').doc(auth.user._id).update(patch);
+      return formatResponse({
+        ok: true,
+        user: await buildSelfUserPayload({ ...auth.user, ...patch })
+      }, 200, httpMode);
+    }
+
+    // 4e. 同步本人 AI 聊天记录（拉取或推送，最近 100 条纯文本/卡片）— 所有登录成员可用
+    if (action === 'syncUserAiMessages') {
+      const userId = auth.user.userId;
+      const existRes = await db.collection('user_ai_messages').where({ userId }).limit(1).get();
+      const existing = (existRes.data && existRes.data[0]) || null;
+      const mode = input.mode === 'push' || Array.isArray(input.messages) ? 'push' : 'pull';
+
+      if (mode === 'pull') {
+        return formatResponse({
+          ok: true,
+          rev: existing ? Number(existing.rev || 0) : 0,
+          updatedAt: existing ? String(existing.updatedAt || '') : '',
+          messages: existing && Array.isArray(existing.messages) ? existing.messages : []
+        }, 200, httpMode);
+      }
+
+      const cleanMessages = sanitizeAiMessages(input.messages);
+      const now = nowIso();
+      const nextRev = (existing ? Number(existing.rev || 0) : 0) + 1;
+      if (existing) {
+        await db.collection('user_ai_messages').doc(existing._id).update({
+          messages: cleanMessages,
+          rev: nextRev,
+          updatedAt: now
+        });
+      } else {
+        await db.collection('user_ai_messages').add({
+          userId,
+          messages: cleanMessages,
+          rev: nextRev,
+          updatedAt: now
+        });
+      }
+      return formatResponse({
+        ok: true,
+        rev: nextRev,
+        updatedAt: now,
+        count: cleanMessages.length
       }, 200, httpMode);
     }
 
@@ -695,7 +979,7 @@ exports.main = async (event) => {
       });
       return formatResponse({
         ok: true,
-        user: sanitizeUser({ ...auth.user, email, emailVerified: true, updatedAt })
+        user: await buildSelfUserPayload({ ...auth.user, email, emailVerified: true, updatedAt })
       }, 200, httpMode);
     }
 
@@ -902,7 +1186,7 @@ exports.main = async (event) => {
       const sn = String(input.sn || '').trim();
       const key = String(input.key || '').trim();
       const remark = String(input.remark || auth.store.name || 'Tea Space').trim().slice(0, 40);
-      const region = String(input.region || '').trim().toLowerCase() === 'cn' ? 'cn' : 'intl';
+      const region = String(input.region || '').trim().toLowerCase() === 'intl' ? 'intl' : 'cn';
       if (!sn || !key) {
         return formatResponse({ ok: false, error: '请填写打印机编号（SN）和识别码（KEY）' }, 400, httpMode);
       }

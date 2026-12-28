@@ -409,6 +409,9 @@
           saveState();
           applyTheme();
           syncAccentUI(hex);
+          if (typeof cloudUpdateUserPrefs === 'function') {
+            cloudUpdateUserPrefs({ accentColor: hex }).catch(() => {});
+          }
           showToast(hex ? '已更换主题色' : '已恢复默认主题色');
         });
       });
@@ -429,6 +432,9 @@
           saveState();
           applyTheme();
           syncAccentUI(hex);
+          if (typeof cloudUpdateUserPrefs === 'function') {
+            cloudUpdateUserPrefs({ accentColor: hex }).catch(() => {});
+          }
           showToast('已更换主题色');
         });
       }
@@ -440,6 +446,9 @@
           saveState();
           applyTheme();
           syncAccentUI('');
+          if (typeof cloudUpdateUserPrefs === 'function') {
+            cloudUpdateUserPrefs({ accentColor: '' }).catch(() => {});
+          }
           showToast('已恢复默认主题色');
         });
       }
@@ -452,6 +461,9 @@
           saveState();
           applyTheme();
           render();
+          if (typeof cloudUpdateUserPrefs === 'function') {
+            cloudUpdateUserPrefs({ themeMode: state.settings.themeMode }).catch(() => {});
+          }
           const label = state.settings.themeMode === 'auto' ? '跟随系统' : (state.settings.themeMode === 'dark' ? '深色模式' : '浅色模式');
           showToast(`外观已切换为：${label}`);
         });
@@ -809,7 +821,7 @@
       if (!form) return getPrinterSettings();
       const prev = getPrinterSettings();
       const fd = new FormData(form);
-      const region = fd.get('region') === 'cn' ? 'cn' : 'intl';
+      const region = fd.get('region') === 'intl' ? 'intl' : 'cn';
       const user = fd.has('user') ? String(fd.get('user') || '').trim() : prev.user;
       const ukey = fd.has('ukey') ? String(fd.get('ukey') || '').trim() : prev.ukey;
       const rawApiUrl = fd.has('apiUrl') ? String(fd.get('apiUrl') || '').trim() : '';
@@ -836,7 +848,7 @@
       const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       const isOwner = typeof isCloudOwner === 'function' && isCloudOwner();
       const canEditBinding = !cloudSigned || isOwner;
-      const region = cfg.region === 'cn' ? 'cn' : 'intl';
+      const region = cfg.region === 'intl' ? 'intl' : 'cn';
       const hasDirectCreds = Boolean(cfg.user && cfg.ukey);
       const customApiUrl = (typeof FEIE_REGION_URLS !== 'undefined' && cfg.apiUrl !== FEIE_REGION_URLS.cn && cfg.apiUrl !== FEIE_REGION_URLS.intl) ? cfg.apiUrl : '';
 

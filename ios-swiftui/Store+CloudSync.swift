@@ -3,6 +3,13 @@ import CryptoKit
 
 // MARK: - CloudBase V2 门店云同步与多角色权限
 
+struct CloudUserPrefs: Codable, Equatable {
+    var themeMode: String?
+    var accentColor: String?
+    var customBgFileId: String?
+    var customBgUrl: String?
+}
+
 struct CloudUser: Codable, Equatable, Identifiable {
     var id: String { userId }
     var userId: String
@@ -13,6 +20,10 @@ struct CloudUser: Codable, Equatable, Identifiable {
     var storeId: String?
     var email: String?
     var emailVerified: Bool?
+    var phone: String?
+    var avatar: String?
+    var prefs: CloudUserPrefs?
+    var aiConfig: AISettings?
 
     var isOwner: Bool { role == "owner" }
     var roleLabel: String { isOwner ? "店长" : "只读成员" }
@@ -153,6 +164,8 @@ extension ShopStore {
         let nextSid = Self.sanitizeStoreId(storeId)
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
+        userAiPushTask?.cancel()
+        userAiPushTask = nil
         if activeStoreId != nextSid {
             persistCurrentCloudMeta()
             saveNow()
@@ -338,7 +351,41 @@ extension ShopStore {
         let storeId = dict["storeId"] as? String
         let email = dict["email"] as? String
         let emailVerified = dict["emailVerified"] as? Bool
-        return CloudUser(userId: userId, username: username, displayName: displayName, role: role, active: active, storeId: storeId, email: email, emailVerified: emailVerified)
+        let phone = dict["phone"] as? String
+        let avatar = dict["avatar"] as? String
+        var prefs: CloudUserPrefs? = nil
+        if let pDict = dict["prefs"] as? [String: Any] {
+            prefs = CloudUserPrefs(
+                themeMode: pDict["themeMode"] as? String,
+                accentColor: pDict["accentColor"] as? String,
+                customBgFileId: pDict["customBgFileId"] as? String,
+                customBgUrl: pDict["customBgUrl"] as? String
+            )
+        }
+        var aiConfig: AISettings? = nil
+        if let aDict = dict["aiConfig"] as? [String: Any] {
+            var cfg = AISettings()
+            if let enabled = aDict["enabled"] as? Bool { cfg.enabled = enabled }
+            if let provider = aDict["provider"] as? String, !provider.isEmpty { cfg.provider = provider }
+            if let apiUrl = aDict["apiUrl"] as? String { cfg.apiUrl = apiUrl }
+            if let apiKey = aDict["apiKey"] as? String { cfg.apiKey = apiKey }
+            if let model = aDict["model"] as? String { cfg.model = model }
+            aiConfig = cfg
+        }
+        return CloudUser(
+            userId: userId,
+            username: username,
+            displayName: displayName,
+            role: role,
+            active: active,
+            storeId: storeId,
+            email: email,
+            emailVerified: emailVerified,
+            phone: phone,
+            avatar: avatar,
+            prefs: prefs,
+            aiConfig: aiConfig
+        )
     }
 
     private func parseCloudStore(_ dict: [String: Any]?) -> CloudStoreInfo? {
@@ -431,8 +478,12 @@ extension ShopStore {
             if let s = nextStore { state.account.storeName = s.name }
             saveNow()
             suppressCloudAutoPush = false
+            applySelfUserPayload(user)
         }
         let pullRes = await cloudIncrementalPull(silent: true)
+        Task { [weak self] in
+            _ = await self?.cloudPullUserAiMessages(silent: true)
+        }
         if !pullRes.ok {
             showToast("登录成功（云端暂无数据或拉取跳过）")
         } else {
@@ -469,7 +520,8 @@ extension ShopStore {
             return (false, res.error)
         }
         cloudOfflineBanner = nil
-        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
+        let refreshedUser = parseCloudUser(res.json["user"] as? [String: Any])
+        cloudUser = refreshedUser
         cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
         persistCloudSessionCache()
         if let sid = cloudStore?.storeId, !sid.isEmpty {
@@ -479,6 +531,10 @@ extension ShopStore {
             var cfg = cloudConfig
             cfg.dataVersion = ver
             saveCloudConfig(cfg)
+        }
+        applySelfUserPayload(refreshedUser)
+        Task { [weak self] in
+            _ = await self?.cloudPullUserAiMessages(silent: true)
         }
         return (true, "ok")
     }
@@ -493,6 +549,8 @@ extension ShopStore {
         cloudOfflineBanner = nil
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
+        userAiPushTask?.cancel()
+        userAiPushTask = nil
         switchToStoreSandbox(storeId: "guest", initializeEmpty: false)
         state.account.loggedIn = false
         saveNow()
@@ -1065,6 +1123,265 @@ extension ShopStore {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, !Task.isCancelled else { return }
             _ = await self.cloudIncrementalPush(silent: true)
+        }
+    }
+
+    // MARK: - 账号级云同步（个人资料、头像、背景图、外观偏好、AI 配置与聊天记录）
+
+    private func userBgFileIdKey(for userId: String) -> String {
+        "teaspace_user_bg_fid_\(Self.sanitizeStoreId(userId))"
+    }
+
+    private func activeBgOwnerKey(for storeId: String) -> String {
+        "teaspace_active_bg_owner_\(Self.sanitizeStoreId(storeId))"
+    }
+
+    private func getCachedUserBgFileId(userId: String) -> String {
+        defaults.string(forKey: userBgFileIdKey(for: userId)) ?? ""
+    }
+
+    private func setCachedUserBgFileId(_ fileId: String, userId: String) {
+        if fileId.isEmpty {
+            defaults.removeObject(forKey: userBgFileIdKey(for: userId))
+        } else {
+            defaults.set(fileId, forKey: userBgFileIdKey(for: userId))
+        }
+    }
+
+    private func downloadRemoteUserBg(urlString: String, fileId: String, userId: String) async {
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https" else { return }
+        do {
+            let (data, resp) = try await URLSession.shared.data(from: url)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(status), !data.isEmpty else { return }
+            let sid = activeStoreId
+            Self.writeBgData(data, storeId: sid)
+            setCachedUserBgFileId(fileId, userId: userId)
+            defaults.set(userId, forKey: activeBgOwnerKey(for: sid))
+            let prevSuppress = suppressCloudAutoPush
+            let prevApplying = isApplyingCloudPull
+            suppressCloudAutoPush = true
+            isApplyingCloudPull = true
+            state.settings.customBg = Self.bgFileSentinel
+            refreshCustomBgImage(from: Self.bgFileSentinel)
+            saveNow()
+            isApplyingCloudPull = prevApplying
+            suppressCloudAutoPush = prevSuppress
+        } catch {
+            // 下载失败时保留本地已有缓存
+        }
+    }
+
+    func applySelfUserPayload(_ user: CloudUser?) {
+        guard let user else { return }
+        let prevSuppress = suppressCloudAutoPush
+        let prevApplying = isApplyingCloudPull
+        suppressCloudAutoPush = true
+        isApplyingCloudPull = true
+
+        var changed = false
+        if !user.displayName.isEmpty && state.account.userName != user.displayName {
+            state.account.userName = user.displayName
+            changed = true
+        }
+        if let phone = user.phone, state.account.phone != phone {
+            state.account.phone = phone
+            changed = true
+        }
+        if let avatar = user.avatar, state.account.avatar != avatar {
+            state.account.avatar = avatar
+            changed = true
+        }
+        if let prefs = user.prefs {
+            if let mode = prefs.themeMode, !mode.isEmpty, state.settings.themeMode != mode {
+                state.settings.themeMode = mode
+                changed = true
+            }
+            if let accent = prefs.accentColor, state.settings.accentColor != accent {
+                state.settings.accentColor = accent
+                AppTheme.customAccentHex = accent
+                changed = true
+            }
+            let remoteFid = (prefs.customBgFileId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let remoteUrl = (prefs.customBgUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cachedFid = getCachedUserBgFileId(userId: user.userId)
+            if !remoteFid.isEmpty {
+                let hasLocal = (Self.readBgData(storeId: activeStoreId)?.isEmpty == false)
+                let activeOwner = defaults.string(forKey: activeBgOwnerKey(for: activeStoreId)) ?? ""
+                if cachedFid != remoteFid || !hasLocal || activeOwner != user.userId {
+                    if !remoteUrl.isEmpty {
+                        Task { [weak self] in
+                            await self?.downloadRemoteUserBg(urlString: remoteUrl, fileId: remoteFid, userId: user.userId)
+                        }
+                    }
+                } else if state.settings.customBg != Self.bgFileSentinel {
+                    state.settings.customBg = Self.bgFileSentinel
+                    refreshCustomBgImage(from: Self.bgFileSentinel)
+                    changed = true
+                }
+            } else if prefs.customBgFileId != nil && !cachedFid.isEmpty {
+                Self.writeBgData(nil, storeId: activeStoreId)
+                setCachedUserBgFileId("", userId: user.userId)
+                defaults.removeObject(forKey: activeBgOwnerKey(for: activeStoreId))
+                state.settings.customBg = ""
+                refreshCustomBgImage(from: "")
+                changed = true
+            }
+        }
+        if let aiCfg = user.aiConfig, state.settings.ai != aiCfg {
+            state.settings.ai = aiCfg
+            changed = true
+        }
+
+        if changed {
+            saveNow()
+        }
+        isApplyingCloudPull = prevApplying
+        suppressCloudAutoPush = prevSuppress
+    }
+
+    @discardableResult
+    func cloudUpdateProfile(displayName: String? = nil, phone: String? = nil, avatar: String? = nil) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn else { return (false, "请先登录") }
+        var body: [String: Any] = [:]
+        if let displayName { body["displayName"] = displayName }
+        if let phone { body["phone"] = phone }
+        if let avatar { body["avatar"] = avatar }
+        let res = await cloudPost(action: "updateProfile", body: body)
+        guard res.ok else { return (false, res.error) }
+        if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
+            cloudUser = updated
+            persistCloudSessionCache()
+        }
+        return (true, "资料已同步")
+    }
+
+    @discardableResult
+    func cloudUploadUserBg(dataUrl: String, clear: Bool = false) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn, let uid = cloudUser?.userId else { return (false, "请先登录") }
+        let body: [String: Any] = clear ? ["clear": true] : ["dataUrl": dataUrl]
+        let res = await cloudPost(action: "uploadUserBg", body: body)
+        guard res.ok else { return (false, res.error) }
+        let nextFid = (res.json["customBgFileId"] as? String) ?? ""
+        let nextUrl = (res.json["customBgUrl"] as? String) ?? ""
+        setCachedUserBgFileId(nextFid, userId: uid)
+        if clear || nextFid.isEmpty {
+            defaults.removeObject(forKey: activeBgOwnerKey(for: activeStoreId))
+        } else {
+            defaults.set(uid, forKey: activeBgOwnerKey(for: activeStoreId))
+        }
+        if var u = cloudUser {
+            var p = u.prefs ?? CloudUserPrefs()
+            p.customBgFileId = nextFid
+            p.customBgUrl = nextUrl
+            u.prefs = p
+            cloudUser = u
+            persistCloudSessionCache()
+        }
+        return (true, clear ? "背景已恢复默认" : "背景已同步到云端")
+    }
+
+    @discardableResult
+    func cloudUpdateUserPrefs(themeMode: String? = nil, accentColor: String? = nil, customBgFileId: String? = nil, aiConfig: AISettings? = nil) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn else { return (false, "请先登录") }
+        var body: [String: Any] = [:]
+        if let themeMode { body["themeMode"] = themeMode }
+        if let accentColor { body["accentColor"] = accentColor }
+        if let customBgFileId { body["customBgFileId"] = customBgFileId }
+        if let aiConfig {
+            body["aiConfig"] = [
+                "enabled": aiConfig.enabled,
+                "provider": aiConfig.provider,
+                "apiUrl": aiConfig.apiUrl,
+                "apiKey": aiConfig.apiKey,
+                "model": aiConfig.model
+            ]
+        }
+        let res = await cloudPost(action: "updateUserPrefs", body: body)
+        guard res.ok else { return (false, res.error) }
+        if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
+            cloudUser = updated
+            persistCloudSessionCache()
+        }
+        return (true, "偏好已同步")
+    }
+
+    private func encodeAiMessagesForCloud() -> [[String: Any]] {
+        let iso = ISO8601DateFormatter()
+        let encoder = JSONEncoder()
+        return messages.suffix(100).compactMap { msg in
+            var obj: [String: Any] = [
+                "id": msg.id.uuidString,
+                "role": msg.isUser ? "user" : "assistant",
+                "isUser": msg.isUser,
+                "text": msg.text,
+                "source": msg.source,
+                "time": iso.string(from: msg.time)
+            ]
+            if !msg.cards.isEmpty,
+               let cardData = try? encoder.encode(msg.cards),
+               let cardArr = (try? JSONSerialization.jsonObject(with: cardData)) as? [[String: Any]] {
+                obj["cards"] = cardArr
+            }
+            return obj
+        }
+    }
+
+    private func decodeAiMessagesFromCloud(_ raw: [[String: Any]]) -> [ChatMessage] {
+        let iso = ISO8601DateFormatter()
+        let decoder = JSONDecoder()
+        return raw.suffix(100).compactMap { item in
+            guard let text = item["text"] as? String else { return nil }
+            let idStr = (item["id"] as? String) ?? ""
+            let uuid = UUID(uuidString: idStr) ?? UUID()
+            let roleStr = (item["role"] as? String) ?? ""
+            let isUser = (item["isUser"] as? Bool) ?? (roleStr == "user")
+            let source = (item["source"] as? String) ?? (isUser ? "user" : "local")
+            let timeStr = (item["time"] as? String) ?? ""
+            let time = iso.date(from: timeStr) ?? Date()
+            var cards: [AIChatCard] = []
+            if let rawCards = item["cards"] as? [[String: Any]],
+               JSONSerialization.isValidJSONObject(rawCards),
+               let data = try? JSONSerialization.data(withJSONObject: rawCards),
+               let decodedCards = try? decoder.decode([AIChatCard].self, from: data) {
+                cards = decodedCards
+            }
+            return ChatMessage(id: uuid, isUser: isUser, text: text, cards: cards, source: source, pending: false, time: time)
+        }
+    }
+
+    @discardableResult
+    func cloudPullUserAiMessages(silent: Bool = true) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn else { return (false, "请先登录") }
+        let res = await cloudPost(action: "syncUserAiMessages", body: ["mode": "pull"])
+        guard res.ok else { return (false, res.error) }
+        if let raw = res.json["messages"] as? [[String: Any]] {
+            let decoded = decodeAiMessagesFromCloud(raw)
+            let prevSkip = skipAiMessagesCloudPush
+            skipAiMessagesCloudPush = true
+            messages = decoded
+            saveAIMessages()
+            skipAiMessagesCloudPush = prevSkip
+        }
+        return (true, "ok")
+    }
+
+    @discardableResult
+    func cloudPushUserAiMessages(silent: Bool = true) async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn else { return (false, "请先登录") }
+        let payload = encodeAiMessagesForCloud()
+        let res = await cloudPost(action: "syncUserAiMessages", body: ["mode": "push", "messages": payload])
+        return (res.ok, res.ok ? "ok" : res.error)
+    }
+
+    func scheduleUserAiMessagesPush() {
+        guard !isBootstrapping, !skipAiMessagesCloudPush, isCloudSignedIn else { return }
+        userAiPushTask?.cancel()
+        userAiPushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            _ = await self.cloudPushUserAiMessages(silent: true)
         }
     }
 }

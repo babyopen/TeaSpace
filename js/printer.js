@@ -19,12 +19,12 @@ function sanitizePrinterRegion(rawRegion, fallbackUrl) {
   const val = String(rawRegion || '').trim().toLowerCase();
   if (val === 'cn' || val === 'intl') return val;
   const url = String(fallbackUrl || '').trim().toLowerCase();
-  if (url && !url.includes('api.de.feieyun.com')) return 'cn';
-  return 'intl';
+  if (url && url.includes('api.de.feieyun.com')) return 'intl';
+  return 'cn';
 }
 
 function getPrinterRegionLabel(region) {
-  return FEIE_REGION_LABELS[region === 'cn' ? 'cn' : 'intl'];
+  return FEIE_REGION_LABELS[region === 'intl' ? 'intl' : 'cn'];
 }
 
 function sanitizePrinterApiUrl(rawUrl, fallback) {
@@ -38,8 +38,8 @@ function sanitizePrinterApiUrl(rawUrl, fallback) {
 function sanitizePrinterSettings(raw) {
   const base = DEFAULT_STATE.settings.printer || {
     enabled: false,
-    region: 'intl',
-    apiUrl: FEIE_REGION_URLS.intl,
+    region: 'cn',
+    apiUrl: FEIE_REGION_URLS.cn,
     user: '',
     ukey: '',
     sn: '',
@@ -180,7 +180,7 @@ function bindFeiePrinter({ sn, key, region }) {
   }
   const cleanSn = String(sn || '').trim();
   const cleanKey = String(key || '').trim();
-  const safeRegion = region === 'cn' ? 'cn' : 'intl';
+  const safeRegion = region === 'intl' ? 'intl' : 'cn';
   if (!cleanSn || !cleanKey) {
     return Promise.resolve({
       ok: false,
@@ -212,7 +212,7 @@ function hasDirectPrinterCreds(cfg) {
 }
 
 function feieDirectRequest(apiname, extraParams, cfg) {
-  const targetUrl = sanitizePrinterApiUrl(cfg.apiUrl, FEIE_REGION_URLS[cfg.region] || FEIE_REGION_URLS.intl);
+  const targetUrl = sanitizePrinterApiUrl(cfg.apiUrl, FEIE_REGION_URLS[cfg.region] || FEIE_REGION_URLS.cn);
   if (!/^https:\/\//i.test(targetUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(targetUrl)) {
     return Promise.resolve({ ok: false, msg: '打印机 API 地址必须为有效的 https:// 地址' });
   }

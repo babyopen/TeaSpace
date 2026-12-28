@@ -1359,7 +1359,7 @@
         const panel = document.getElementById('printer-direct-panel');
         if (panel) panel.classList.toggle('hidden');
       } else if (action === 'printer-region') {
-        const nextRegion = btn.dataset.region === 'cn' ? 'cn' : 'intl';
+        const nextRegion = btn.dataset.region === 'intl' ? 'intl' : 'cn';
         const inp = document.getElementById('printer-region-input');
         if (inp) inp.value = nextRegion;
         const apiInp = document.getElementById('printer-api-url-input');
@@ -1476,21 +1476,27 @@
 
       if (mode === 'account') {
         const nextStoreName = String(fd.get('storeName') || '').trim() || '我的奶茶铺';
+        const nextUserName = String(fd.get('userName') || '').trim() || '店长';
+        const nextPhone = String(fd.get('phone') || '').trim();
+        const nextAvatar = sanitizeAvatarUrl(draftAvatar);
         const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
         const cloudCfgNow = cloudSigned && typeof loadCloudConfig === 'function' ? loadCloudConfig() : null;
         const prevCloudStoreName = cloudCfgNow && cloudCfgNow.store ? String(cloudCfgNow.store.name || '').trim() : '';
         state.account = {
           loggedIn: cloudSigned,
           storeName: nextStoreName,
-          userName: String(fd.get('userName') || '').trim() || '店长',
+          userName: nextUserName,
           role: String(fd.get('role') || state.account.role || '店长'),
-          phone: String(fd.get('phone') || '').trim(),
-          avatar: sanitizeAvatarUrl(draftAvatar)
+          phone: nextPhone,
+          avatar: nextAvatar
         };
         saveState();
         closeModal();
         render();
         showToast('登录信息已更新');
+        if (cloudSigned && typeof cloudUpdateProfile === 'function') {
+          cloudUpdateProfile({ displayName: nextUserName, phone: nextPhone, avatar: nextAvatar }).catch(() => {});
+        }
         if (cloudSigned && typeof isCloudOwner === 'function' && isCloudOwner() && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
           cloudUpdateStoreName(nextStoreName).then(() => render()).catch(() => {});
         }
@@ -1716,6 +1722,9 @@
         saveState();
         closeModal();
         render();
+        if (typeof cloudUpdateUserPrefs === 'function') {
+          cloudUpdateUserPrefs({ aiConfig: state.settings.ai }).catch(() => {});
+        }
         showToast(state.settings.ai.enabled && state.settings.ai.apiKey ? '已启用混合 AI 模式' : '已保存 AI 设置');
         return;
       }

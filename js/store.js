@@ -69,7 +69,7 @@ function createEmptyStoreState() {
       accentColor: '',
       customBg: '',
       customBgCleared: true,
-      printer: sanitizePrinterSettings({ enabled: false, region: 'intl', sn: '' }),
+      printer: sanitizePrinterSettings({ enabled: false, region: 'cn', sn: '' }),
       ai: sanitizeAiSettings({ enabled: false, apiKey: '' })
     }
   };

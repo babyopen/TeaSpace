@@ -308,6 +308,8 @@ final class ShopStore: ObservableObject {
     @Published var cloudOfflineBanner: String? = nil
     var cloudAutoPushTask: Task<Void, Never>? = nil
     var isApplyingCloudPull: Bool = false
+    var skipAiMessagesCloudPush: Bool = false
+    var userAiPushTask: Task<Void, Never>? = nil
 
     init() {
         let initialSid: String
@@ -517,16 +519,21 @@ final class ShopStore: ObservableObject {
                 Self.writeBgData(jpg, storeId: sid)
                 savedOk = true
             }
-            await self?.applyCustomBackground(savedOk ? Self.bgFileSentinel : nil)
+            await self?.applyCustomBackground(savedOk ? Self.bgFileSentinel : nil, uploadDataUrl: dataUrl)
         }
     }
 
-    private func applyCustomBackground(_ marker: String?) {
+    private func applyCustomBackground(_ marker: String?, uploadDataUrl: String? = nil) {
         if let marker {
             state.settings.customBg = marker
             refreshCustomBgImage(from: marker)
             saveNow()
             showToast("已更换自定义背景")
+            if isCloudSignedIn, let uploadDataUrl, !uploadDataUrl.isEmpty {
+                Task { [weak self] in
+                    _ = await self?.cloudUploadUserBg(dataUrl: uploadDataUrl, clear: false)
+                }
+            }
         } else {
             showToast("背景图片读取失败", isError: true)
         }
@@ -538,6 +545,11 @@ final class ShopStore: ObservableObject {
         refreshCustomBgImage(from: "")
         saveNow()
         showToast("已恢复默认氛围背景")
+        if isCloudSignedIn {
+            Task { [weak self] in
+                _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
+            }
+        }
     }
 
     func setAccountAvatar(_ imageData: Data) {
@@ -552,6 +564,11 @@ final class ShopStore: ObservableObject {
             state.account.avatar = dataUrl
             saveNow()
             showToast("已更新头像")
+            if isCloudSignedIn {
+                Task { [weak self] in
+                    _ = await self?.cloudUpdateProfile(avatar: dataUrl)
+                }
+            }
         } else {
             showToast("头像图片读取失败", isError: true)
         }
@@ -561,6 +578,11 @@ final class ShopStore: ObservableObject {
         state.account.avatar = ""
         saveNow()
         showToast("已恢复默认文字头像")
+        if isCloudSignedIn {
+            Task { [weak self] in
+                _ = await self?.cloudUpdateProfile(avatar: "")
+            }
+        }
     }
 
     func showToast(_ text: String, isError: Bool = false) {
@@ -1215,7 +1237,7 @@ final class ShopStore: ObservableObject {
                 if !trimmedApiUrl.isEmpty,
                    let parsedUrl = URL(string: trimmedApiUrl),
                    parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
-                    inPrinter.apiUrl = "https://api.de.feieyun.com:443/Api/Open/"
+                    inPrinter.apiUrl = "https://api.feieyun.cn/Api/Open/"
                 }
                 if inPrinter.ukey.isEmpty {
                     inPrinter.ukey = state.settings.printer.ukey
@@ -1252,7 +1274,7 @@ final class ShopStore: ObservableObject {
         if !trimmedApiUrl.isEmpty,
            let parsedUrl = URL(string: trimmedApiUrl),
            parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
-            incoming.settings.printer.apiUrl = "https://api.de.feieyun.com:443/Api/Open/"
+            incoming.settings.printer.apiUrl = "https://api.feieyun.cn/Api/Open/"
         }
         let trimmedBg = incoming.settings.customBg.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedBg.isEmpty && !trimmedBg.hasPrefix("data:image/") {
@@ -1328,7 +1350,7 @@ final class ShopStore: ObservableObject {
         }
         let cleanSn = sn.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanRegion = (region == "cn") ? "cn" : "intl"
+        let cleanRegion = (region == "intl") ? "intl" : "cn"
         guard !cleanSn.isEmpty else {
             return (false, "请填写打印机编号（SN）", false)
         }

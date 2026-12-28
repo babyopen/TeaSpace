@@ -183,6 +183,11 @@ struct ProfileView: View {
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 170)
+                            .onChange(of: store.state.settings.themeMode) { _, newMode in
+                                if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
+                                    Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
+                                }
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
@@ -230,6 +235,9 @@ struct ProfileView: View {
                                     Button("恢复默认") {
                                         store.state.settings.accentColor = ""
                                         store.showToast("已恢复默认主题色")
+                                        if store.isCloudSignedIn {
+                                            Task { _ = await store.cloudUpdateUserPrefs(accentColor: "") }
+                                        }
                                     }
                                     .font(.caption.weight(.semibold))
                                 }
@@ -241,6 +249,9 @@ struct ProfileView: View {
                                             let hex = newColor.toHexString
                                             if !hex.isEmpty {
                                                 store.state.settings.accentColor = hex
+                                                if store.isCloudSignedIn {
+                                                    Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
+                                                }
                                             }
                                         }
                                     ),
@@ -255,6 +266,9 @@ struct ProfileView: View {
                                     Button {
                                         store.state.settings.accentColor = preset.hex
                                         store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
+                                        if store.isCloudSignedIn {
+                                            Task { _ = await store.cloudUpdateUserPrefs(accentColor: preset.hex) }
+                                        }
                                     } label: {
                                         Circle()
                                             .fill(preset.color)

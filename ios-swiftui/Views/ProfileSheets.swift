@@ -470,6 +470,13 @@ struct AccountEditorSheet: View {
                         let nextStoreName = account.storeName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let oldCloudStoreName = (store.cloudStore?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         store.saveNow()
+                        if store.isCloudSignedIn {
+                            let nextName = account.userName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let nextPhone = account.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                _ = await store.cloudUpdateProfile(displayName: nextName, phone: nextPhone)
+                            }
+                        }
                         if store.isCloudSignedIn && store.isCloudOwner && !nextStoreName.isEmpty && nextStoreName != oldCloudStoreName {
                             Task {
                                 _ = await store.cloudUpdateStoreName(nextStoreName)
@@ -611,7 +618,7 @@ struct PrinterSettingsSheet: View {
         Binding(
             get: { printer.regionValue },
             set: { next in
-                printer.region = (next == "cn") ? "cn" : "intl"
+                printer.region = (next == "intl") ? "intl" : "cn"
             }
         )
     }

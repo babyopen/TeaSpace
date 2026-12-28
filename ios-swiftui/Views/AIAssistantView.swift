@@ -820,6 +820,12 @@ struct AISettingsSheet: View {
                         ai.model = ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
                         ai.apiKey = ai.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.saveNow()
+                        if store.isCloudSignedIn {
+                            let aiSnap = ai
+                            Task {
+                                _ = await store.cloudUpdateUserPrefs(aiConfig: aiSnap)
+                            }
+                        }
                         dismiss()
                     }
                 }

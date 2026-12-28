@@ -348,8 +348,8 @@ const DEFAULT_STATE = {
     stepSnippets: [...DEFAULT_STEP_SNIPPETS],
     printer: {
       enabled: false,
-      region: 'intl',
-      apiUrl: 'https://api.de.feieyun.com:443/Api/Open/',
+      region: 'cn',
+      apiUrl: 'https://api.feieyun.cn/Api/Open/',
       user: '',
       ukey: '',
       sn: '',

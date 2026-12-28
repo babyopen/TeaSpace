@@ -8,20 +8,23 @@ extension ShopStore {
         let key = aiChatStorageKey()
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) {
-            return Array(decoded.suffix(40))
+            return Array(decoded.suffix(100))
         }
         if activeStoreId == "guest",
            let data = defaults.data(forKey: legacyAIChatStorageKey),
            let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) {
-            return Array(decoded.suffix(40))
+            return Array(decoded.suffix(100))
         }
         return []
     }
 
     func saveAIMessages() {
-        let payload = Array(messages.suffix(40))
+        let payload = Array(messages.suffix(100))
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: aiChatStorageKey())
+        }
+        if !skipAiMessagesCloudPush {
+            scheduleUserAiMessagesPush()
         }
     }
 
@@ -29,6 +32,7 @@ extension ShopStore {
         messages = []
         aiLastRecipeId = nil
         defaults.removeObject(forKey: aiChatStorageKey())
+        scheduleUserAiMessagesPush()
         showToast("已清空对话记录")
     }
 

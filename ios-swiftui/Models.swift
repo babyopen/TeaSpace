@@ -446,8 +446,8 @@ struct PrinterSettings: Codable, Equatable {
 
     init(
         enabled: Bool = false,
-        region: String? = "intl",
-        apiUrl: String = "https://api.de.feieyun.com:443/Api/Open/",
+        region: String? = "cn",
+        apiUrl: String = "https://api.feieyun.cn/Api/Open/",
         user: String = "",
         ukey: String = "",
         sn: String = "",
@@ -457,7 +457,7 @@ struct PrinterSettings: Codable, Equatable {
         copies: Int = 1
     ) {
         self.enabled = enabled
-        self.region = (region == "cn") ? "cn" : "intl"
+        self.region = (region == "intl") ? "intl" : "cn"
         self.apiUrl = apiUrl
         self.user = user
         self.ukey = ukey
@@ -472,7 +472,7 @@ struct PrinterSettings: Codable, Equatable {
         if let r = region?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), r == "cn" || r == "intl" {
             return r
         }
-        return apiUrl.lowercased().contains("feieyun.cn") ? "cn" : "intl"
+        return apiUrl.lowercased().contains("api.de.feieyun.com") ? "intl" : "cn"
     }
 
     var regionLabel: String {
@@ -490,12 +490,12 @@ struct PrinterSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        apiUrl = try c.decodeIfPresent(String.self, forKey: .apiUrl) ?? "https://api.de.feieyun.com:443/Api/Open/"
+        apiUrl = try c.decodeIfPresent(String.self, forKey: .apiUrl) ?? "https://api.feieyun.cn/Api/Open/"
         let rawRegion = try c.decodeIfPresent(String.self, forKey: .region)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if rawRegion == "cn" || rawRegion == "intl" {
             region = rawRegion
         } else {
-            region = apiUrl.lowercased().contains("feieyun.cn") ? "cn" : "intl"
+            region = apiUrl.lowercased().contains("api.de.feieyun.com") ? "intl" : "cn"
         }
         user = try c.decodeIfPresent(String.self, forKey: .user) ?? ""
         ukey = try c.decodeIfPresent(String.self, forKey: .ukey) ?? ""

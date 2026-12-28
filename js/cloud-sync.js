@@ -169,6 +169,10 @@ function clearCloudSession() {
     clearTimeout(__cloudAutoPushTimer);
     __cloudAutoPushTimer = null;
   }
+  if (__userAiPushTimer !== null) {
+    clearTimeout(__userAiPushTimer);
+    __userAiPushTimer = null;
+  }
   return saveCloudConfig({
     apiUrl: CLOUD_DEFAULT_API_URL,
     token: '',
@@ -217,6 +221,10 @@ function resetTransientViewState() {
 }
 
 function switchToStoreSandbox(nextStoreId, initializeEmpty = false) {
+  if (__userAiPushTimer !== null) {
+    clearTimeout(__userAiPushTimer);
+    __userAiPushTimer = null;
+  }
   const prevSid = typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest';
   const nextSid = typeof sanitizeStoreIdForKey === 'function' ? sanitizeStoreIdForKey(nextStoreId) : 'guest';
   if (prevSid && prevSid !== nextSid) {
@@ -389,6 +397,246 @@ function isValidEmailAddress(raw) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120;
 }
 
+function getUserBgFileIdKey(userId) {
+  const uid = String(userId || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  return uid ? `teaspace_user_bg_fid_${uid}` : '';
+}
+
+function getCachedUserBgFileId(userId) {
+  const key = getUserBgFileIdKey(userId);
+  if (!key) return '';
+  try { return String(localStorage.getItem(key) || '').trim(); } catch (e) { return ''; }
+}
+
+function setCachedUserBgFileId(userId, fileId) {
+  const key = getUserBgFileIdKey(userId);
+  if (!key) return;
+  try {
+    const clean = String(fileId || '').trim();
+    if (clean) localStorage.setItem(key, clean);
+    else localStorage.removeItem(key);
+  } catch (e) {}
+}
+
+let __skipAiMessagesCloudPush = false;
+let __userAiPushTimer = null;
+
+function sanitizeBgDataUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 3 * 1024 * 1024) return '';
+  return /^data:image\/(png|jpe?g|webp);base64,/i.test(s) ? s : '';
+}
+
+function downloadRemoteBgAsDataUrl(url) {
+  return fetch(url, { method: 'GET', mode: 'cors' })
+    .then((resp) => {
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.blob();
+    })
+    .then((blob) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('read failed'));
+      reader.readAsDataURL(blob);
+    }));
+}
+
+function applySelfUserPayload(user) {
+  if (!user || typeof user !== 'object') return;
+  const userId = String(user.userId || '').trim();
+  let changed = false;
+
+  if (typeof state !== 'undefined' && state && state.account) {
+    const nextName = String(user.displayName || user.username || '').trim();
+    if (nextName && nextName !== state.account.userName) {
+      state.account.userName = nextName;
+      changed = true;
+    }
+    if (typeof user.phone === 'string' && user.phone !== state.account.phone) {
+      state.account.phone = user.phone;
+      changed = true;
+    }
+    if (typeof user.avatar === 'string') {
+      const cleanAv = typeof sanitizeAvatarDataUrl === 'function' ? sanitizeAvatarDataUrl(user.avatar) : user.avatar;
+      if (cleanAv !== state.account.avatar) {
+        state.account.avatar = cleanAv;
+        changed = true;
+      }
+    }
+    if (user.role) {
+      const nextRole = getCloudRoleLabel(user.role);
+      if (state.account.role !== nextRole) {
+        state.account.role = nextRole;
+        changed = true;
+      }
+    }
+  }
+
+  if (user.prefs && typeof user.prefs === 'object' && typeof state !== 'undefined' && state && state.settings) {
+    const p = user.prefs;
+    if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
+      if (state.settings.themeMode !== p.themeMode) {
+        state.settings.themeMode = p.themeMode;
+        changed = true;
+      }
+    }
+    if (typeof p.accentColor === 'string') {
+      const cleanAccent = typeof sanitizeAccentColor === 'function' ? sanitizeAccentColor(p.accentColor) : p.accentColor;
+      if (state.settings.accentColor !== cleanAccent) {
+        state.settings.accentColor = cleanAccent;
+        changed = true;
+      }
+    }
+    if (typeof p.customBgFileId === 'string') {
+      const remoteFid = p.customBgFileId.trim();
+      const cachedFid = getCachedUserBgFileId(userId);
+      const seqAtStart = window.__customBgMutationSeq || 0;
+      if (!remoteFid) {
+        if (cachedFid) {
+          setCachedUserBgFileId(userId, '');
+          state.settings.customBg = '';
+          state.settings.customBgCleared = true;
+          if (typeof saveCustomBg === 'function') saveCustomBg('');
+          changed = true;
+        }
+      } else if (remoteFid !== cachedFid && p.customBgUrl) {
+        downloadRemoteBgAsDataUrl(p.customBgUrl).then((dataUrl) => {
+          if ((window.__customBgMutationSeq || 0) !== seqAtStart) return;
+          const safe = sanitizeBgDataUrl(dataUrl);
+          if (!safe) return;
+          state.settings.customBg = safe;
+          state.settings.customBgCleared = false;
+          setCachedUserBgFileId(userId, remoteFid);
+          if (typeof saveCustomBg === 'function') saveCustomBg(safe);
+          __skipCloudAutoPush = true;
+          if (typeof saveState === 'function') saveState();
+          __skipCloudAutoPush = false;
+          if (typeof applyTheme === 'function') applyTheme();
+          if (typeof activeTab !== 'undefined' && activeTab === 'profile' && typeof renderProfile === 'function') {
+            renderProfile();
+            if (typeof refreshIcons === 'function') refreshIcons();
+          }
+        }).catch(() => {});
+      }
+    }
+  }
+
+  if (user.aiConfig && typeof user.aiConfig === 'object' && typeof state !== 'undefined' && state && state.settings) {
+    const curAi = state.settings.ai && typeof state.settings.ai === 'object' ? state.settings.ai : {};
+    const mergedAi = typeof sanitizeAiSettings === 'function'
+      ? sanitizeAiSettings({ ...curAi, ...user.aiConfig })
+      : { ...curAi, ...user.aiConfig };
+    if (JSON.stringify(mergedAi) !== JSON.stringify(curAi)) {
+      state.settings.ai = mergedAi;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState();
+    __skipCloudAutoPush = false;
+    if (typeof applyTheme === 'function') applyTheme();
+  }
+}
+
+async function cloudUpdateProfile({ displayName, phone, avatar } = {}) {
+  if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const body = {};
+  if (displayName !== undefined) body.displayName = String(displayName || '').trim();
+  if (phone !== undefined) body.phone = String(phone || '').trim();
+  if (avatar !== undefined) body.avatar = String(avatar || '');
+  const res = await cloudCall('updateProfile', body);
+  if (res.ok && res.user) {
+    saveCloudConfig({ user: res.user });
+  }
+  return res;
+}
+
+async function cloudUploadUserBg(dataUrl, clear = false) {
+  if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const cfg = loadCloudConfig();
+  const userId = String((cfg.user && cfg.user.userId) || '').trim();
+  const res = await cloudCall('uploadUserBg', clear ? { clear: true } : { dataUrl: String(dataUrl || '') });
+  if (res.ok) {
+    const nextFid = String(res.customBgFileId || '').trim();
+    setCachedUserBgFileId(userId, nextFid);
+    const nextUser = {
+      ...(cfg.user || {}),
+      prefs: {
+        ...((cfg.user && cfg.user.prefs) || {}),
+        ...(res.prefs || {}),
+        customBgFileId: nextFid,
+        customBgUrl: String(res.customBgUrl || '')
+      }
+    };
+    saveCloudConfig({ user: nextUser });
+  }
+  return res;
+}
+
+async function cloudUpdateUserPrefs(patch = {}) {
+  if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const res = await cloudCall('updateUserPrefs', patch);
+  if (res.ok && res.user) {
+    saveCloudConfig({ user: res.user });
+  }
+  return res;
+}
+
+async function cloudPullUserAiMessages() {
+  if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const res = await cloudCall('syncUserAiMessages', { mode: 'pull' });
+  if (!res.ok) return res;
+  if (Array.isArray(res.messages)) {
+    const normalized = res.messages
+      .filter(m => m && (m.role === 'user' || m.role === 'ai' || typeof m.isUser === 'boolean') && typeof m.text === 'string')
+      .map(m => ({
+        role: m.role === 'user' || m.isUser ? 'user' : 'ai',
+        text: m.text,
+        source: m.source || undefined,
+        cards: Array.isArray(m.cards) ? m.cards : undefined
+      }))
+      .slice(-100);
+    if (typeof aiMessages !== 'undefined') {
+      aiMessages = normalized;
+      __skipAiMessagesCloudPush = true;
+      if (typeof saveAiMessages === 'function') saveAiMessages();
+      __skipAiMessagesCloudPush = false;
+      if (typeof activeTab !== 'undefined' && activeTab === 'ai' && typeof renderAi === 'function') {
+        renderAi();
+        if (typeof refreshIcons === 'function') refreshIcons();
+      }
+    }
+  }
+  return res;
+}
+
+async function cloudPushUserAiMessages(messages) {
+  if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const list = Array.isArray(messages) ? messages : (typeof aiMessages !== 'undefined' ? aiMessages : []);
+  const clean = list
+    .filter(m => m && !m.pending && (m.role === 'user' || m.role === 'ai') && typeof m.text === 'string')
+    .slice(-100)
+    .map(m => ({
+      role: m.role,
+      isUser: m.role === 'user',
+      text: String(m.text || '').slice(0, 8000),
+      source: m.source ? String(m.source) : undefined,
+      cards: Array.isArray(m.cards) ? m.cards : undefined
+    }));
+  return cloudCall('syncUserAiMessages', { mode: 'push', messages: clean });
+}
+
+function scheduleUserAiMessagesPush() {
+  if (__skipAiMessagesCloudPush || !isCloudSignedIn()) return;
+  if (__userAiPushTimer !== null) clearTimeout(__userAiPushTimer);
+  __userAiPushTimer = setTimeout(() => {
+    __userAiPushTimer = null;
+    cloudPushUserAiMessages().catch(() => {});
+  }, 1500);
+}
+
 function applyCloudAuthSession(res, deferHideAuthGate = false) {
   const newStoreId = String((res.store && res.store.storeId) || '').trim();
   switchToStoreSandbox(newStoreId, false);
@@ -408,9 +656,11 @@ function applyCloudAuthSession(res, deferHideAuthGate = false) {
   state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
   state.account.role = getCloudRoleLabel(res.user && res.user.role);
   state.account.loggedIn = true;
+  applySelfUserPayload(res.user);
   __skipCloudAutoPush = true;
   saveState(newStoreId);
   __skipCloudAutoPush = false;
+  cloudPullUserAiMessages().catch(() => {});
   if (!deferHideAuthGate) hideAuthGate();
 }
 
@@ -434,6 +684,8 @@ async function cloudRefreshSession() {
       lastStoreId: newStoreId || cfg.lastStoreId || '',
       dataVersion: Number((res.store && res.store.dataVersion) || cfg.dataVersion || 0)
     });
+    applySelfUserPayload(res.user);
+    cloudPullUserAiMessages().catch(() => {});
     hideCloudOfflineBanner();
     applyReadOnlyChrome();
   } else if (res.status === 401 || res.status === 403) {
@@ -538,7 +790,7 @@ function buildCloudSyncPayload() {
   // 仅同步门店业务数据与非敏感打印机参数，绝不上传 user / ukey / bind key / apiKey / customBg
   const safePrinter = {
     enabled: Boolean(p.enabled),
-    region: p.region === 'cn' ? 'cn' : 'intl',
+    region: p.region === 'intl' ? 'intl' : 'cn',
     sn: String(p.sn || '').trim(),
     paperWidth: Number.isFinite(Number(p.paperWidth)) ? Number(p.paperWidth) : 40,
     paperHeight: Number.isFinite(Number(p.paperHeight)) ? Number(p.paperHeight) : 30,
@@ -567,7 +819,7 @@ function buildCloudSyncPayload() {
 function mergeSyncedPrinterSettings(localPrinter, remotePrinter) {
   const lp = localPrinter && typeof localPrinter === 'object' ? localPrinter : {};
   if (!remotePrinter || typeof remotePrinter !== 'object') return sanitizePrinterSettings(lp);
-  const nextRegion = remotePrinter.region || lp.region || 'intl';
+  const nextRegion = remotePrinter.region || lp.region || 'cn';
   const defaultNodeUrl = (typeof FEIE_REGION_URLS !== 'undefined' && FEIE_REGION_URLS[nextRegion]) || undefined;
   const localApiUrl = typeof lp.apiUrl === 'string' ? lp.apiUrl.trim() : '';
   const isCustomApiUrl = Boolean(

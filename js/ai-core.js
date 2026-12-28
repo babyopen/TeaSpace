@@ -52,7 +52,10 @@ function loadAiMessages(storeId) {
 function saveAiMessages(storeId) {
   try {
     const key = getStoreAiChatStorageKey(storeId);
-    localStorage.setItem(key, JSON.stringify(aiMessages.slice(-40)));
+    localStorage.setItem(key, JSON.stringify(aiMessages.slice(-100)));
+    if (typeof scheduleUserAiMessagesPush === 'function') {
+      scheduleUserAiMessagesPush();
+    }
   } catch (e) {
     console.warn('[teaspace] 保存 AI 对话失败:', e);
   }

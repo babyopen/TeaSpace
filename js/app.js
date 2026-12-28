@@ -857,6 +857,9 @@
             state.settings.customBgCleared = true;
             saveState();
             saveCustomBg('');
+            if (typeof cloudUploadUserBg === 'function') {
+              cloudUploadUserBg('', true).catch(() => {});
+            }
             render();
             showToast('已恢复默认柔光背景');
           }
@@ -1174,6 +1177,9 @@
                 showToast('背景图仅当前页生效，浏览器存储受限刷新后可能丢失');
               }
             });
+            if (typeof cloudUploadUserBg === 'function') {
+              cloudUploadUserBg(dataUrl, false).catch(() => {});
+            }
           };
           img.onerror = () => {
             showToast('图片读取失败，请换一张');
