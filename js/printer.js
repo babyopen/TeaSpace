@@ -1,10 +1,32 @@
 /**
- * printer.js — 飞鹅云标签打印机配置、签名与打印接口
+ * printer.js — 飞鹅云标签打印机配置、签名、绑定与打印接口
  * --------------------------------------------------
  * 从 js/store.js 拆分出来，需在 js/store.js 之前加载（sanitizeState 依赖 sanitizePrinterSettings）。
+ * 开发者 USER / UKEY / 节点地址已托管至云函数环境变量，客户端仅保留国内/国际节点切换与 SN / KEY。
  */
 
-/* ========== 飞鹅云标签打印机接口（Open_printLabelMsg） ========== */
+const FEIE_REGION_URLS = {
+  cn: 'https://api.feieyun.cn/Api/Open/',
+  intl: 'https://api.de.feieyun.com:443/Api/Open/'
+};
+
+const FEIE_REGION_LABELS = {
+  cn: '国内节点',
+  intl: '国际节点'
+};
+
+function sanitizePrinterRegion(rawRegion, fallbackUrl) {
+  const val = String(rawRegion || '').trim().toLowerCase();
+  if (val === 'cn' || val === 'intl') return val;
+  const url = String(fallbackUrl || '').trim().toLowerCase();
+  if (url && !url.includes('api.de.feieyun.com')) return 'cn';
+  return 'intl';
+}
+
+function getPrinterRegionLabel(region) {
+  return FEIE_REGION_LABELS[region === 'cn' ? 'cn' : 'intl'];
+}
+
 function sanitizePrinterApiUrl(rawUrl, fallback) {
   const candidate = String(rawUrl || '').trim();
   if (!candidate) return fallback;
@@ -16,7 +38,8 @@ function sanitizePrinterApiUrl(rawUrl, fallback) {
 function sanitizePrinterSettings(raw) {
   const base = DEFAULT_STATE.settings.printer || {
     enabled: false,
-    apiUrl: 'https://api.de.feieyun.com:443/Api/Open/',
+    region: 'intl',
+    apiUrl: FEIE_REGION_URLS.intl,
     user: '',
     ukey: '',
     sn: '',
@@ -26,12 +49,19 @@ function sanitizePrinterSettings(raw) {
     copies: 1
   };
   const src = raw && typeof raw === 'object' ? raw : {};
+  const rawApiUrl = String(src.apiUrl || '').trim();
+  const safeApiUrl = sanitizePrinterApiUrl(rawApiUrl, base.apiUrl);
+  const region = sanitizePrinterRegion(src.region, safeApiUrl);
+  const hasCustomApiUrl = Boolean(rawApiUrl) && /^https:\/\//i.test(rawApiUrl)
+    && rawApiUrl !== FEIE_REGION_URLS.cn
+    && rawApiUrl !== FEIE_REGION_URLS.intl;
   const w = Number(src.paperWidth);
   const h = Number(src.paperHeight);
   const copies = Number(src.copies);
   return {
     enabled: Boolean(src.enabled),
-    apiUrl: sanitizePrinterApiUrl(src.apiUrl, base.apiUrl),
+    region,
+    apiUrl: hasCustomApiUrl ? safeApiUrl : (src.region ? FEIE_REGION_URLS[region] : safeApiUrl),
     user: String(src.user || '').trim(),
     ukey: String(src.ukey || '').trim(),
     sn: String(src.sn || '').trim(),
@@ -53,7 +83,7 @@ function escapeFeieXml(text) {
     .replace(/>/g, '&gt;');
 }
 
-// 纯 JS SHA-1（40 位小写十六进制），确保 file:// 与所有 WebView 下均可生成飞鹅 sig 签名
+// 纯 JS SHA-1（40 位小写十六进制），确保离线兼容旧版直连签名
 function sha1Hex(input) {
   const utf8 = unescape(encodeURIComponent(String(input ?? '')));
   const words = [];
@@ -140,74 +170,141 @@ function buildExpiryLabelContent(batch, printerInput) {
   return lines.join('\n');
 }
 
+function bindFeiePrinter({ sn, key, region }) {
+  const canUseCloudProxy = typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof cloudCall === 'function';
+  if (!canUseCloudProxy) {
+    return Promise.resolve({
+      ok: false,
+      msg: '请先登录门店账号后再绑定云打印机'
+    });
+  }
+  const cleanSn = String(sn || '').trim();
+  const cleanKey = String(key || '').trim();
+  const safeRegion = region === 'cn' ? 'cn' : 'intl';
+  if (!cleanSn || !cleanKey) {
+    return Promise.resolve({
+      ok: false,
+      msg: '请填写打印机编号（SN）和识别码（KEY）'
+    });
+  }
+  return cloudCall('bindPrinter', {
+    sn: cleanSn,
+    key: cleanKey,
+    region: safeRegion
+  }).then((res) => {
+    if (res && res.ok) {
+      return {
+        ok: true,
+        alreadyBound: Boolean(res.alreadyBound),
+        msg: res.msg || (res.alreadyBound ? '该打印机已绑定' : '绑定成功')
+      };
+    }
+    return {
+      ok: false,
+      msg: (res && (res.msg || res.error)) || '绑定打印机失败',
+      raw: res
+    };
+  });
+}
+
+function hasDirectPrinterCreds(cfg) {
+  return Boolean(cfg && cfg.user && cfg.ukey && cfg.sn);
+}
+
+function feieDirectRequest(apiname, extraParams, cfg) {
+  const targetUrl = sanitizePrinterApiUrl(cfg.apiUrl, FEIE_REGION_URLS[cfg.region] || FEIE_REGION_URLS.intl);
+  if (!/^https:\/\//i.test(targetUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(targetUrl)) {
+    return Promise.resolve({ ok: false, msg: '打印机 API 地址必须为有效的 https:// 地址' });
+  }
+  const stime = String(Math.floor(Date.now() / 1000));
+  const sig = sha1Hex(String(cfg.user) + String(cfg.ukey) + stime);
+  const params = new URLSearchParams();
+  params.set('user', String(cfg.user));
+  params.set('stime', stime);
+  params.set('sig', sig);
+  params.set('apiname', apiname);
+  Object.entries(extraParams || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) params.set(k, String(v));
+  });
+  return fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    body: params.toString()
+  })
+    .then(async (resp) => {
+      const text = await resp.text();
+      let obj = null;
+      try { obj = JSON.parse(text); } catch (err) {}
+      if (obj && typeof obj.ret === 'number') {
+        if (obj.ret === 0) {
+          return { ok: true, data: obj.data, msg: obj.msg || 'ok' };
+        }
+        return { ok: false, msg: `飞鹅云返回错误（ret=${obj.ret}）：${obj.msg || '请检查 USER/UKEY/SN 与节点'}` };
+      }
+      return { ok: false, msg: `接口响应异常（HTTP ${resp.status}）` };
+    })
+    .catch((err) => ({
+      ok: false,
+      msg: `直连请求失败：${(err && err.message) || '网络异常'}`
+    }));
+}
+
 function feieRequest(apiname, extraParams, printerInput) {
   const cfg = sanitizePrinterSettings(printerInput || getPrinterSettings());
   const canUseCloudProxy = typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof cloudCall === 'function';
+  const canDirect = hasDirectPrinterCreds(cfg);
 
-  // 已登录门店云同步时，优先走云函数代理，彻底规避 Web 端 CORS 跨域限制
+  // 已登录门店云同步时，优先走云函数代理（不传开发者 USER/UKEY）；若云端不可用且配置了应急直连凭证则自动回退直连
   if (canUseCloudProxy) {
+    const cleanSn = String((extraParams && extraParams.sn) || cfg.sn || '').trim();
     return cloudCall('feieProxy', {
-      apiUrl: cfg.apiUrl,
-      user: cfg.user,
-      ukey: cfg.ukey,
-      sn: cfg.sn,
+      region: cfg.region,
+      sn: cleanSn,
       apiname,
       ...(extraParams || {})
     }).then((res) => {
       if (res && res.ok) {
         return { ok: true, data: res.data, msg: res.msg || 'ok' };
       }
+      if (canDirect) {
+        return feieDirectRequest(apiname, extraParams, cfg);
+      }
       return {
         ok: false,
         msg: (res && (res.msg || res.error)) || '云端打印代理请求失败',
         raw: res
       };
+    }).catch((err) => {
+      if (canDirect) {
+        return feieDirectRequest(apiname, extraParams, cfg);
+      }
+      return { ok: false, msg: (err && err.message) || '云端打印代理请求失败' };
     });
   }
 
-  if (!cfg.user || !cfg.ukey || !cfg.sn) {
-    return Promise.resolve({
-      ok: false,
-      msg: '请先填写飞鹅 USER、UKEY 和打印机 SN（或登录门店云同步后使用云端默认配置）'
-    });
+  if (canDirect) {
+    return feieDirectRequest(apiname, extraParams, cfg);
   }
-  const stime = String(Math.floor(Date.now() / 1000));
-  const sig = sha1Hex(cfg.user + cfg.ukey + stime);
-  const body = new URLSearchParams({
-    user: cfg.user,
-    stime,
-    sig,
-    apiname,
-    ...(extraParams || {})
+
+  return Promise.resolve({
+    ok: false,
+    msg: '请先登录门店账号后使用云端打印'
   });
-  return fetch(cfg.apiUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString()
-  })
-    .then(async (res) => {
-      const json = await res.json();
-      if (json && json.ret === 0) {
-        return { ok: true, data: json.data, msg: json.msg || 'ok' };
-      }
-      return { ok: false, msg: (json && json.msg) || `返回码 ${json ? json.ret : res.status}`, raw: json };
-    })
-    .catch((err) => {
-      console.warn('[teaspace] 飞鹅接口请求失败:', err);
-      return {
-        ok: false,
-        msg: '请求失败（纯网页可能触发 CORS 跨域限制，请先登录「门店云同步」走云端代理打印）'
-      };
-    });
 }
 
 function queryFeiePrinterStatus(printerInput) {
   const cfg = sanitizePrinterSettings(printerInput || getPrinterSettings());
+  if (!cfg.sn) {
+    return Promise.resolve({ ok: false, msg: '请先填写打印机编号（SN）' });
+  }
   return feieRequest('Open_queryPrinterStatus', { sn: cfg.sn }, cfg);
 }
 
 function printExpiryLabel(batch, printerInput, copiesOverride) {
   const cfg = sanitizePrinterSettings(printerInput || getPrinterSettings());
+  if (!cfg.sn) {
+    return Promise.resolve({ ok: false, msg: '请先填写打印机编号（SN）' });
+  }
   const content = buildExpiryLabelContent(batch, cfg);
   const times = Math.max(1, Math.min(20, Number(copiesOverride || cfg.copies) || 1));
   return feieRequest('Open_printLabelMsg', {
@@ -216,5 +313,3 @@ function printExpiryLabel(batch, printerInput, copiesOverride) {
     times: String(times)
   }, cfg);
 }
-
-

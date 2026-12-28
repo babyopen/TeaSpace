@@ -19,7 +19,7 @@ const BG_STORAGE_KEY = 'teaspace_manager_bg_v1';
 
 const LEGACY_BG_STORAGE_KEYS = ['milktea_manager_bg_v1'];
 
-const APP_VERSION = '3.23';
+const APP_VERSION = '3.24';
 
 const APP_BUILD_DATE = '2026-12-27';
 
@@ -348,6 +348,7 @@ const DEFAULT_STATE = {
     stepSnippets: [...DEFAULT_STEP_SNIPPETS],
     printer: {
       enabled: false,
+      region: 'intl',
       apiUrl: 'https://api.de.feieyun.com:443/Api/Open/',
       user: '',
       ukey: '',

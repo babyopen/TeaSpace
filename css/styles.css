@@ -1845,3 +1845,115 @@ html, body {
       pointer-events: none;
       opacity: 0.92;
     }
+
+    /* ========== Safari 自动填充背景修正（消除深色模式亮黄底色） ========== */
+    .glass-input:-webkit-autofill,
+    .glass-input:-webkit-autofill:hover,
+    .glass-input:-webkit-autofill:focus,
+    .glass-input:-webkit-autofill:active {
+      -webkit-text-fill-color: var(--ink) !important;
+      caret-color: var(--ink);
+      -webkit-box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.72) inset !important;
+      box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.72) inset !important;
+      transition: background-color 99999s ease-in-out 0s;
+    }
+    html[data-theme="dark"] .glass-input:-webkit-autofill,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:hover,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:focus,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:active {
+      -webkit-text-fill-color: #F5F5F7 !important;
+      caret-color: #F5F5F7;
+      -webkit-box-shadow: 0 0 0 1000px #2C2C2E inset !important;
+      box-shadow: 0 0 0 1000px #2C2C2E inset !important;
+      transition: background-color 99999s ease-in-out 0s;
+    }
+
+    /* ========== 离线提示图标（收敛至「我的」账号卡片内，不遮挡各页面顶栏） ========== */
+    .cloud-offline-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #D97706;
+      background: rgba(245, 158, 11, 0.14);
+    }
+    html[data-theme="dark"] .cloud-offline-icon-btn {
+      color: #FCD34D;
+      background: rgba(245, 158, 11, 0.22);
+    }
+    .cloud-offline-banner {
+      display: none !important;
+    }
+
+    /* ========== 启动全屏登录墙（Liquid Glass Launch Login Gate） ========== */
+    body.is-auth-gate-open {
+      overflow: hidden;
+    }
+    .auth-gate-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: max(20px, env(safe-area-inset-top, 0px)) 20px max(24px, env(safe-area-inset-bottom, 0px));
+      background: radial-gradient(circle at 20% 10%, rgba(244, 162, 97, 0.22), transparent 55%),
+                  radial-gradient(circle at 85% 90%, rgba(130, 192, 174, 0.18), transparent 55%),
+                  var(--bg-base);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      overflow-y: auto;
+    }
+    .auth-gate-card {
+      width: 100%;
+      max-width: 390px;
+      border-radius: 28px;
+      padding: 26px 22px 22px;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.46) 100%);
+      backdrop-filter: blur(28px) saturate(185%);
+      -webkit-backdrop-filter: blur(28px) saturate(185%);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      box-shadow: 0 24px 60px -18px rgba(74, 44, 22, 0.22);
+    }
+    html[data-theme="dark"] .auth-gate-card {
+      background: rgba(28, 28, 30, 0.88);
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.72);
+    }
+    .auth-gate-brand-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 12px;
+      background: linear-gradient(145deg, var(--accent) 0%, var(--accent-deep) 100%);
+      color: var(--accent-ink);
+      box-shadow: 0 12px 24px -8px color-mix(in srgb, var(--accent) 48%, transparent);
+    }
+    .auth-gate-card input.glass-input {
+      box-sizing: border-box;
+      width: 100%;
+      height: 44px;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 16px;
+      font-size: 14px;
+    }
+    .auth-gate-skip-btn {
+      margin-top: 16px;
+      background: transparent;
+      border: none;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
+

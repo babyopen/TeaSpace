@@ -144,6 +144,8 @@
             });
           }
         });
+      } else if (action === 'edit-account') {
+        if (typeof openAccountModal === 'function') openAccountModal('edit');
       } else if (action === 'open-cloud-settings') {
         if (typeof openCloudSyncModal === 'function') openCloudSyncModal();
       } else if (action === 'cloud-switch-auth-tab') {
@@ -155,10 +157,11 @@
           box.style.color = 'var(--muted)';
           box.textContent = '正在从云端拉取最新数据…';
         }
-        cloudPullData().then((res) => {
+        cloudIncrementalPull().then((res) => {
           if (res.ok) {
             render();
-            const msg = res.hasPayload ? `已同步云端最新数据（v${res.dataVersion || 0}）` : '云端暂无快照，当前保留本机数据';
+            const modeLabel = res.mode === 'incremental' ? '增量同步' : '云端同步';
+            const msg = res.hasPayload ? `已${modeLabel}最新数据（v${res.dataVersion || 0}）` : '云端暂无数据，当前保留本机数据';
             showToast(msg);
             openCloudSyncModal();
           } else {
@@ -177,10 +180,16 @@
           box.style.color = 'var(--muted)';
           box.textContent = '正在推送当前数据到云端…';
         }
-        cloudPushData().then((res) => {
+        cloudIncrementalPush().then((res) => {
           if (res.ok) {
             render();
-            showToast(`已推送到云端（v${res.dataVersion || 0}）`);
+            if (Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+              showToast(`已推送 ${res.appliedCount || 0} 条，${res.conflicts.length} 条存在并发冲突，请先拉取最新数据`, true);
+            } else if (res.mode === 'incremental') {
+              showToast(res.appliedCount > 0 ? `已增量推送 ${res.appliedCount} 条变更（v${res.dataVersion || 0}）` : `已是最新状态（v${res.dataVersion || 0}）`);
+            } else {
+              showToast(`已推送到云端（v${res.dataVersion || 0}）`);
+            }
             openCloudSyncModal();
           } else if (res.code === 'VERSION_CONFLICT') {
             openConfirmDialog({
@@ -235,7 +244,7 @@
         cloudUpdateMember({ userId, role: nextRole }).then((res) => {
           if (res.ok) {
             showToast(nextRole === 'owner' ? '已设为店长' : '已设为只读');
-            openCloudSyncModal();
+            openAccountModal('edit');
           } else {
             showToast(res.error || '修改权限失败', true);
           }
@@ -246,7 +255,7 @@
         cloudUpdateMember({ userId, active: nextActive }).then((res) => {
           if (res.ok) {
             showToast(nextActive ? '已启用账号' : '已停用账号');
-            openCloudSyncModal();
+            openAccountModal('edit');
           } else {
             showToast(res.error || '更新状态失败', true);
           }
@@ -276,10 +285,62 @@
         });
       } else if (action === 'cloud-open-change-pwd') {
         if (typeof openCloudChangePasswordModal === 'function') openCloudChangePasswordModal();
+      } else if (action === 'cloud-open-bind-email') {
+        if (typeof openCloudBindEmailModal === 'function') openCloudBindEmailModal();
+      } else if (action === 'cloud-send-bind-email-code') {
+        const emailInp = document.getElementById('bind-email-input');
+        const box = document.getElementById('cloud-status-box');
+        const email = emailInp ? String(emailInp.value || '').trim() : '';
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = '#C81E1E';
+            box.textContent = '请输入有效的邮箱地址';
+          }
+          showToast('请输入有效的邮箱地址', true);
+          return;
+        }
+        if (btn.dataset.cooling === '1') return;
+        btn.disabled = true;
+        btn.dataset.cooling = '1';
+        btn.textContent = '发送中…';
+        cloudSendEmailCode(email, 'bind').then((res) => {
+          if (!res.ok) {
+            btn.disabled = false;
+            delete btn.dataset.cooling;
+            btn.textContent = '发送验证码';
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '发送失败';
+            }
+            showToast(res.error || '发送失败', true);
+            return;
+          }
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = '#1E7A50';
+            box.textContent = res.message || '验证码已发送至邮箱，10 分钟内有效';
+          }
+          showToast('验证码已发送');
+          let sec = 60;
+          btn.textContent = `${sec}s`;
+          const timer = setInterval(() => {
+            sec -= 1;
+            if (!document.body.contains(btn) || sec <= 0) {
+              clearInterval(timer);
+              btn.disabled = false;
+              delete btn.dataset.cooling;
+              btn.textContent = '重新发送';
+            } else {
+              btn.textContent = `${sec}s`;
+            }
+          }, 1000);
+        });
       } else if (action === 'cloud-logout') {
         openConfirmDialog({
           title: '退出云端账号',
-          message: '确定退出当前云端账号吗？本机已有数据不会被删除，退出后恢复为本地模式。',
+          message: '确定退出当前云端账号吗？退出后将返回登录界面。',
           confirmText: '确认退出',
           icon: 'log-out',
           onConfirm: () => {
@@ -1211,11 +1272,18 @@
           confirmText: '确认退出',
           icon: 'log-out',
           onConfirm: () => {
-            state.account.loggedIn = false;
-            saveState();
             closeModal();
-            render();
-            showToast('已退出登录');
+            if (typeof cloudLogout === 'function') {
+              cloudLogout().then(() => {
+                render();
+                showToast('已退出登录');
+              });
+            } else {
+              state.account.loggedIn = false;
+              saveState();
+              render();
+              showToast('已退出登录');
+            }
           }
         });
       } else if (action === 'delete-inventory-modal') {
@@ -1281,6 +1349,59 @@
             doRemove();
           }
         }
+      } else if (action === 'toggle-printer-direct') {
+        const panel = document.getElementById('printer-direct-panel');
+        if (panel) panel.classList.toggle('hidden');
+      } else if (action === 'printer-region') {
+        const nextRegion = btn.dataset.region === 'cn' ? 'cn' : 'intl';
+        const inp = document.getElementById('printer-region-input');
+        if (inp) inp.value = nextRegion;
+        const apiInp = document.getElementById('printer-api-url-input');
+        if (apiInp && typeof FEIE_REGION_URLS !== 'undefined') {
+          apiInp.placeholder = FEIE_REGION_URLS[nextRegion];
+        }
+        document.querySelectorAll('[data-action="printer-region"]').forEach(el => {
+          const active = el.dataset.region === nextRegion;
+          el.classList.toggle('glass-pill-btn', active);
+          el.classList.toggle('text-white', active);
+          el.style.color = active ? '' : 'var(--muted)';
+        });
+      } else if (action === 'bind-feie-printer') {
+        const draft = readDraftPrinterFromForm();
+        const keyInput = document.getElementById('printer-key-input');
+        const bindKey = keyInput ? String(keyInput.value || '').trim() : '';
+        const box = document.getElementById('printer-test-result');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在绑定并测试打印机连接…';
+        }
+        bindFeiePrinter({ sn: draft.sn, key: bindKey, region: draft.region }).then((res) => {
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = `绑定失败：${res.msg}`;
+            }
+            showToast(res.msg, true);
+            return;
+          }
+          // 绑定成功后立即保存不含 KEY 的配置，并查一次状态
+          state.settings.printer = draft;
+          saveState();
+          if (keyInput) keyInput.value = '';
+          queryFeiePrinterStatus(draft).then((st) => {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = st.ok ? '#1E7A50' : '#B45309';
+              box.textContent = st.ok
+                ? `${res.msg} · 当前状态：${String(st.data || '在线')}`
+                : `${res.msg}（状态查询：${st.msg}）`;
+            }
+            showToast(st.ok ? '绑定成功且打印机在线' : res.msg);
+            renderProfile();
+          });
+        });
       } else if (action === 'test-printer-status') {
         const draft = readDraftPrinterFromForm();
         const box = document.getElementById('printer-test-result');
@@ -1348,11 +1469,15 @@
       }
 
       if (mode === 'account') {
+        const nextStoreName = String(fd.get('storeName') || '').trim() || '我的奶茶铺';
+        const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+        const cloudCfgNow = cloudSigned && typeof loadCloudConfig === 'function' ? loadCloudConfig() : null;
+        const prevCloudStoreName = cloudCfgNow && cloudCfgNow.store ? String(cloudCfgNow.store.name || '').trim() : '';
         state.account = {
-          loggedIn: true,
-          storeName: String(fd.get('storeName') || '').trim() || '我的奶茶铺',
+          loggedIn: cloudSigned,
+          storeName: nextStoreName,
           userName: String(fd.get('userName') || '').trim() || '店长',
-          role: String(fd.get('role') || '店长'),
+          role: String(fd.get('role') || state.account.role || '店长'),
           phone: String(fd.get('phone') || '').trim(),
           avatar: sanitizeAvatarUrl(draftAvatar)
         };
@@ -1360,6 +1485,9 @@
         closeModal();
         render();
         showToast('登录信息已更新');
+        if (cloudSigned && typeof isCloudOwner === 'function' && isCloudOwner() && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
+          cloudUpdateStoreName(nextStoreName).then(() => render()).catch(() => {});
+        }
         return;
       }
 
@@ -1393,9 +1521,7 @@
           return;
         }
         const cfg = getPrinterSettings();
-        const localReady = Boolean(cfg.user && cfg.ukey && cfg.sn);
-        const cloudReady = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-        if (!localReady && !cloudReady) {
+        if (!cfg.sn) {
           openPrinterSettingsModal();
           return;
         }
@@ -1462,7 +1588,7 @@
             return;
           }
           if (mode === 'cloud-login') {
-            cloudPullData().then((pullRes) => {
+            cloudIncrementalPull().then((pullRes) => {
               applyReadOnlyChrome();
               render();
               if (pullRes.ok && pullRes.hasPayload) {
@@ -1501,7 +1627,7 @@
             return;
           }
           showToast(`已创建账号「${payload.displayName || payload.username}」`);
-          openCloudSyncModal();
+          openAccountModal('edit');
         });
         return;
       }
@@ -1521,7 +1647,30 @@
             return;
           }
           showToast('密码已修改');
-          openCloudSyncModal();
+          openAccountModal('edit');
+        });
+        return;
+      }
+
+      if (mode === 'cloud-bind-email') {
+        const box = document.getElementById('cloud-status-box');
+        const email = String(fd.get('email') || '').trim();
+        const code = String(fd.get('code') || '').trim();
+        cloudBindEmail(email, code).then((res) => {
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '绑定失败';
+            }
+            showToast(res.error || '绑定失败', true);
+            return;
+          }
+          if (res.user) {
+            saveCloudConfig({ user: res.user });
+          }
+          showToast('邮箱绑定成功');
+          openAccountModal('edit');
         });
         return;
       }

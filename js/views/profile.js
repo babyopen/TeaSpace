@@ -7,18 +7,30 @@
       const acc = state.account || DEFAULT_STATE.account;
       const warnMins = getWarnMinutes();
 
-      const accountCard = acc.loggedIn
+      const offlineMsg = typeof getCloudOfflineMessage === 'function' ? getCloudOfflineMessage() : '';
+      const cloudSignedTop = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const cloudCfgTop = cloudSignedTop && typeof loadCloudConfig === 'function' ? loadCloudConfig() : null;
+      const cloudUserTop = cloudCfgTop && cloudCfgTop.user ? cloudCfgTop.user : null;
+      const cloudStoreTop = cloudCfgTop && cloudCfgTop.store ? cloudCfgTop.store : null;
+      const displayUserName = (acc.userName || '').trim() || (cloudUserTop && cloudUserTop.displayName) || '店长';
+      const displayRole = cloudUserTop && typeof getCloudRoleLabel === 'function'
+        ? getCloudRoleLabel(cloudUserTop.role)
+        : (acc.role || '店长');
+      const displayStoreName = (cloudStoreTop && cloudStoreTop.name) || acc.storeName || '我的奶茶铺';
+      const displayAccount = (cloudUserTop && cloudUserTop.username) || acc.phone || '未绑定';
+      const accountCard = cloudSignedTop
         ? `
           <button type="button" data-action="edit-account" class="card glass-strong p-4 w-full text-left btn-tap flex items-center gap-3.5 relative">
-            <div class="glass-icon-badge w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shrink-0 overflow-hidden relative z-10">${renderAvatarContent(acc)}</div>
+            <div class="glass-icon-badge w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shrink-0 overflow-hidden relative z-10">${renderAvatarContent({ ...acc, userName: displayUserName })}</div>
             <div class="min-w-0 flex-1 relative z-10">
               <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-[17px] font-bold truncate">${escapeHtml(acc.userName)}</h2>
-                <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(acc.role)}</span>
+                <h2 class="text-[17px] font-bold truncate">${escapeHtml(displayUserName)}</h2>
+                <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(displayRole)}</span>
               </div>
-              <p class="text-[12.5px] truncate mt-0.5" style="color: var(--muted);">${escapeHtml(acc.storeName)}</p>
-              <p class="text-[11.5px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(acc.phone || '未绑定')}</p>
+              <p class="text-[12.5px] truncate mt-0.5" style="color: var(--muted);">${escapeHtml(displayStoreName)}</p>
+              <p class="text-[11.5px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(displayAccount)}</p>
             </div>
+            ${offlineMsg ? `<span role="button" tabindex="0" data-action="show-cloud-offline-info" title="${escapeHtml(offlineMsg)}" aria-label="${escapeHtml(offlineMsg)}" class="cloud-offline-icon-btn shrink-0 relative z-10"><i data-lucide="wifi-off" class="w-3.5 h-3.5"></i></span>` : ''}
             <i data-lucide="chevron-right" class="w-5 h-5 shrink-0 relative z-10" style="color: var(--muted);"></i>
           </button>
         `
@@ -195,10 +207,10 @@
       `;
 
       const printerCfg = getPrinterSettings();
-      const printerLocalReady = Boolean(printerCfg.user && printerCfg.ukey && printerCfg.sn);
-      const cloudSignedForPrinter = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-      const printerReady = printerLocalReady || cloudSignedForPrinter;
-      const printerBadgeText = printerLocalReady ? '已配置' : (cloudSignedForPrinter ? '云端代理' : '未配置');
+      const printerReady = Boolean(printerCfg.sn);
+      const printerBadgeText = printerReady
+        ? (typeof getPrinterRegionLabel === 'function' ? `${getPrinterRegionLabel(printerCfg.region)}` : '已配置')
+        : '未配置';
 
       const aiCfg = getAiSettings();
       const aiReady = aiCfg.enabled && Boolean(aiCfg.apiKey);
@@ -245,30 +257,36 @@
       const cloudCfg = typeof loadCloudConfig === 'function' ? loadCloudConfig() : { token: '', user: null, store: null, lastSyncAt: '' };
       const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       const cloudIsOwner = typeof isCloudOwner === 'function' && isCloudOwner();
-      const cloudBadgeText = cloudSignedIn ? (cloudIsOwner ? '店长' : '只读') : '未登录';
+      const cloudBadgeText = cloudSignedIn ? (cloudIsOwner ? '店长' : '只读') : '';
       const cloudSubText = cloudSignedIn
         ? `${(cloudCfg.store && cloudCfg.store.name) || '云端门店'}${cloudCfg.lastSyncAt ? ` · ${cloudCfg.lastSyncAt}` : ''}`
-        : '多端账号同步与只读权限控制';
+        : '';
+
+      const cloudSyncRow = cloudSignedIn
+        ? `
+            <button type="button" data-action="open-cloud-settings" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[14px] font-semibold">门店云同步</p>
+                  <p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(cloudSubText)}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${cloudIsOwner ? 'num-ok' : 'num-warning'}">${cloudBadgeText}</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>
+          `
+        : '';
 
       const dataSettingsGroup = `
         <div class="profile-group-data space-y-1.5">
           <p class="profile-section-title">数据管理</p>
           <div class="card glass overflow-hidden">
-            <button type="button" data-action="open-cloud-settings" class="settings-row w-full text-left btn-tap relative z-10">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
-                  <i data-lucide="users" class="w-4 h-4"></i>
-                </div>
-                <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">门店云同步 · 账号与角色</p>
-                  <p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(cloudSubText)}</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${cloudSignedIn ? (cloudIsOwner ? 'num-ok' : 'num-warning') : ''}" ${cloudSignedIn ? '' : 'style="color: var(--muted);"'}>${cloudBadgeText}</span>
-                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
-              </div>
-            </button>
+            ${cloudSyncRow}
 
             <button type="button" data-action="open-webdav-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -517,14 +535,16 @@
               </span>
               <span class="text-[14px] font-semibold">岗位角色</span>
             </div>
-            <div class="account-row-select-wrap">
+            ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof loadCloudConfig === 'function' && loadCloudConfig().user)
+              ? `<span class="text-[14px]" style="color: var(--muted);">${escapeHtml(typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(loadCloudConfig().user.role) : (acc.role || '店长'))}</span><input type="hidden" name="role" value="${escapeHtml(acc.role || '店长')}" />`
+              : `<div class="account-row-select-wrap">
               ${renderSelectShell({
                 name: 'role',
                 compact: true,
                 selected: acc.role,
                 options: ['店长', '调茶师', '仓管员', '兼职']
               })}
-            </div>
+            </div>`}
           </div>
 
           <div class="account-group-row">
@@ -539,7 +559,40 @@
         </div>
 
         <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存资料' : '确认登录'}</button>
-        ${isEdit ? `<button type="button" data-action="logout-modal" class="btn-tap account-logout-link">退出登录</button>` : ''}
+        ${(isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn()) ? (() => {
+          const cloudCfgAcc = loadCloudConfig();
+          const accOwner = typeof isCloudOwner === 'function' && isCloudOwner();
+          const accUser = cloudCfgAcc.user || {};
+          return `
+            <div class="variant-editor-card space-y-2 mt-3">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-[13px] font-bold">账号与安全</p>
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold" style="color: var(--muted);">${escapeHtml(accUser.username || '')}</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 px-1 py-0.5">
+                <span class="text-[12px]" style="color: var(--muted);">绑定邮箱</span>
+                <span class="text-[12px] font-medium truncate" style="color: ${(accUser.emailVerified && accUser.email) ? 'var(--ink)' : 'var(--muted)'};">${escapeHtml((accUser.emailVerified && accUser.email) ? accUser.email : '未绑定邮箱')}</span>
+              </div>
+              <button type="button" data-action="cloud-open-bind-email" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">${(accUser.emailVerified && accUser.email) ? '更换绑定邮箱' : '绑定邮箱'}</button>
+              <button type="button" data-action="cloud-open-change-pwd" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--ink);">修改登录密码</button>
+            </div>
+            ${accOwner ? `
+              <div class="variant-editor-card space-y-2 mt-2.5">
+                <div class="flex items-center justify-between">
+                  <p class="text-[13px] font-bold">门店成员与角色</p>
+                  <button type="button" data-action="cloud-refresh-members" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1" style="color: var(--accent-deep);">
+                    <i data-lucide="refresh-cw" class="w-3 h-3"></i> 刷新
+                  </button>
+                </div>
+                <div id="cloud-members-list">${typeof renderCloudMembersHtml === 'function' ? renderCloudMembersHtml(__cloudCachedMembers || [], accUser.userId) : ''}</div>
+                <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
+                  <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增店员 / 角色账号
+                </button>
+              </div>
+            ` : ''}
+          `;
+        })() : ''}
+        ${isEdit ? `<button type="button" data-action="logout-modal" class="btn-tap account-logout-link">退出登录 / 切换门店</button>` : ''}
       `;
 
       const fileInput = document.getElementById('avatar-file-input');
@@ -604,6 +657,15 @@
       showModal();
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
+      }
+      if (isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof isCloudOwner === 'function' && isCloudOwner() && typeof cloudListMembers === 'function') {
+        const curUser = loadCloudConfig().user || {};
+        cloudListMembers().then((res) => {
+          const box = document.getElementById('cloud-members-list');
+          if (box && res.ok && typeof renderCloudMembersHtml === 'function') {
+            box.innerHTML = renderCloudMembersHtml(res.members, curUser.userId);
+          }
+        }).catch(() => {});
       }
     }
 
@@ -744,12 +806,19 @@
     function readDraftPrinterFromForm() {
       const form = document.getElementById('modal-form');
       if (!form) return getPrinterSettings();
+      const prev = getPrinterSettings();
       const fd = new FormData(form);
+      const region = fd.get('region') === 'cn' ? 'cn' : 'intl';
+      const user = fd.has('user') ? String(fd.get('user') || '').trim() : prev.user;
+      const ukey = fd.has('ukey') ? String(fd.get('ukey') || '').trim() : prev.ukey;
+      const rawApiUrl = fd.has('apiUrl') ? String(fd.get('apiUrl') || '').trim() : '';
+      const defaultNodeUrl = typeof FEIE_REGION_URLS !== 'undefined' ? FEIE_REGION_URLS[region] : undefined;
       return sanitizePrinterSettings({
         enabled: true,
-        apiUrl: fd.get('apiUrl'),
-        user: fd.get('user'),
-        ukey: fd.get('ukey'),
+        region,
+        apiUrl: rawApiUrl || defaultNodeUrl,
+        user,
+        ukey,
         sn: fd.get('sn'),
         paperWidth: fd.get('paperWidth'),
         paperHeight: fd.get('paperHeight'),
@@ -763,32 +832,61 @@
       const form = document.getElementById('modal-form');
       if (!title || !form) return;
       const cfg = getPrinterSettings();
+      const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const isOwner = typeof isCloudOwner === 'function' && isCloudOwner();
+      const canEditBinding = !cloudSigned || isOwner;
+      const region = cfg.region === 'cn' ? 'cn' : 'intl';
+      const hasDirectCreds = Boolean(cfg.user && cfg.ukey);
+      const customApiUrl = (typeof FEIE_REGION_URLS !== 'undefined' && cfg.apiUrl !== FEIE_REGION_URLS.cn && cfg.apiUrl !== FEIE_REGION_URLS.intl) ? cfg.apiUrl : '';
 
       form.dataset.mode = 'printer-settings';
       delete form.dataset.editId;
-      title.textContent = '飞鹅标签打印机';
-      const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      title.textContent = '飞鹅云打印机';
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
-          <p class="font-semibold" style="color: var(--ink);">效期贴打印说明（Open_printLabelMsg）</p>
-          <p>${cloudSigned ? '当前已登录「门店云同步」，Web 端打印会自动走云端代理（不再受 CORS 限制）。下方 USER / UKEY / SN 可留空使用云函数环境变量默认配置，也可在此单独填写覆盖。' : '参数仅保存在当前浏览器本地。纯网页直接请求飞鹅接口可能触发 CORS 跨域限制，建议先登录「门店云同步」走云端代理打印，或打包为 App 后使用。'}</p>
+          <p class="font-semibold" style="color: var(--ink);">云端托管打印</p>
+          <p>${cloudSigned ? '开发者账号已托管在云端，只需选择节点并填写本门店打印机编号 SN（首次绑定填 KEY 识别码）即可使用。配置会随当前门店自动同步。' : '请先登录门店账号后绑定与使用飞鹅云打印机。'}</p>
         </div>
         <div>
-          <label class="field-label">接口地址（国内/国际节点）</label>
-          <input name="apiUrl" type="url" required value="${escapeHtml(cfg.apiUrl)}" placeholder="https://api.de.feieyun.com:443/Api/Open/" class="glass-input w-full" />
+          <div class="flex items-center justify-between mb-1">
+            <label class="field-label" style="margin-bottom:0;">接口节点</label>
+            ${canEditBinding ? `<button type="button" data-action="toggle-printer-direct" aria-label="应急直连" title="应急直连" class="btn-tap glass-chip w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0" style="color: ${hasDirectCreds ? 'var(--accent-deep)' : 'var(--muted)'};">
+              <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
+            </button>` : ''}
+          </div>
+          <input id="printer-region-input" type="hidden" name="region" value="${region}" />
+          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-full" style="background: rgba(120,120,128,0.14);">
+            <button type="button" data-action="printer-region" data-region="cn" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${region === 'cn' ? 'glass-pill-btn text-white' : ''}" ${region === 'cn' ? '' : 'style="color: var(--muted);"'}>国内节点</button>
+            <button type="button" data-action="printer-region" data-region="intl" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${region === 'intl' ? 'glass-pill-btn text-white' : ''}" ${region === 'intl' ? '' : 'style="color: var(--muted);"'}>国际节点</button>
+          </div>
         </div>
+        ${canEditBinding ? `<div id="printer-direct-panel" class="hidden variant-editor-card space-y-2.5">
+          <div>
+            <label class="field-label">USER</label>
+            <input name="user" value="${escapeHtml(cfg.user)}" placeholder="飞鹅云账号" autocomplete="off" class="glass-input w-full text-[13px]" />
+          </div>
+          <div>
+            <label class="field-label">UKEY</label>
+            <input name="ukey" type="password" value="${escapeHtml(cfg.ukey)}" placeholder="飞鹅云密钥（仅本机）" autocomplete="off" class="glass-input w-full text-[13px]" />
+          </div>
+          <div>
+            <label class="field-label">API URL</label>
+            <input id="printer-api-url-input" name="apiUrl" type="url" value="${escapeHtml(customApiUrl)}" placeholder="${escapeHtml(typeof FEIE_REGION_URLS !== 'undefined' ? FEIE_REGION_URLS[region] : '')}" autocomplete="off" class="glass-input w-full text-[12px]" />
+          </div>
+        </div>` : ''}
         <div>
-          <label class="field-label">飞鹅开发者 USER${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
-          <input name="user" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.user)}" placeholder="飞鹅云后台注册邮箱/用户名" autocomplete="off" class="glass-input w-full" />
+          <label class="field-label">打印机编号 SN *</label>
+          <input id="printer-sn-input" name="sn" required value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
         </div>
+        ${isOwner ? `
         <div>
-          <label class="field-label">飞鹅开发者 UKEY${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
-          <input name="ukey" type="password" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.ukey)}" placeholder="飞鹅云后台获取的 UKEY" autocomplete="off" class="glass-input w-full" />
+          <label class="field-label">识别码 KEY（仅绑定用，不保存在本地）</label>
+          <input id="printer-key-input" name="bindKey" type="password" value="" placeholder="机身底部标签上的 KEY 识别码" autocomplete="off" class="glass-input w-full" />
         </div>
-        <div>
-          <label class="field-label">打印机编号 SN${cloudSigned ? '（选填，留空走云端默认）' : ' *'}</label>
-          <input name="sn" ${cloudSigned ? '' : 'required'} value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
-        </div>
+        <button type="button" data-action="bind-feie-printer" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);">
+          <i data-lucide="link" class="w-3.5 h-3.5"></i> 绑定并测试连接
+        </button>
+        ` : ''}
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="field-label">标签宽度 (mm)</label>
@@ -819,7 +917,7 @@
         <div id="printer-test-result" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
         <div class="grid grid-cols-2 gap-2.5">
           <button type="button" data-action="test-printer-status" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
-            <i data-lucide="wifi" class="w-3.5 h-3.5"></i> 测试连接
+            <i data-lucide="wifi" class="w-3.5 h-3.5"></i> 查询状态
           </button>
           <button type="button" data-action="test-printer-label" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--ink);">
             <i data-lucide="printer" class="w-3.5 h-3.5"></i> 打印测试贴

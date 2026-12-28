@@ -27,9 +27,17 @@ function getAiSettings() {
   return sanitizeAiSettings(state.settings && state.settings.ai);
 }
 
-function loadAiMessages() {
+function getStoreAiChatStorageKey(storeId) {
+  if (typeof getStoreAiChatKey === 'function') {
+    return getStoreAiChatKey(storeId);
+  }
+  return AI_CHAT_STORAGE_KEY;
+}
+
+function loadAiMessages(storeId) {
   try {
-    const raw = localStorage.getItem(AI_CHAT_STORAGE_KEY);
+    const key = getStoreAiChatStorageKey(storeId);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -41,9 +49,10 @@ function loadAiMessages() {
   }
 }
 
-function saveAiMessages() {
+function saveAiMessages(storeId) {
   try {
-    localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(aiMessages.slice(-40)));
+    const key = getStoreAiChatStorageKey(storeId);
+    localStorage.setItem(key, JSON.stringify(aiMessages.slice(-40)));
   } catch (e) {
     console.warn('[teaspace] 保存 AI 对话失败:', e);
   }

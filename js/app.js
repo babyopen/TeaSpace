@@ -809,10 +809,19 @@
           saveState();
           render();
         }
+      } else if (action === 'show-cloud-offline-info') {
+        e.stopPropagation();
+        const msg = typeof getCloudOfflineMessage === 'function' ? getCloudOfflineMessage() : '';
+        if (msg) showToast(msg);
       } else if (action === 'edit-account') {
         openAccountModal('edit');
       } else if (action === 'open-login') {
-        openAccountModal('login');
+        if (typeof setOfflineGuestMode === 'function') setOfflineGuestMode(false);
+        if (typeof showAuthGate === 'function') {
+          showAuthGate('login');
+        } else {
+          openAccountModal('login');
+        }
       } else if (action === 'logout') {
         openConfirmDialog({
           title: '退出登录',
@@ -820,10 +829,17 @@
           confirmText: '确认退出',
           icon: 'log-out',
           onConfirm: () => {
-            state.account.loggedIn = false;
-            saveState();
-            render();
-            showToast('已退出登录');
+            if (typeof cloudLogout === 'function') {
+              cloudLogout().then(() => {
+                render();
+                showToast('已退出登录');
+              });
+            } else {
+              state.account.loggedIn = false;
+              saveState();
+              render();
+              showToast('已退出登录');
+            }
           }
         });
       } else if (action === 'pick-bg-image') {
@@ -1133,16 +1149,46 @@
     if (typeof initOtaUpdater === 'function') {
       initOtaUpdater();
     }
+    if (typeof initCloudSyncListeners === 'function') {
+      initCloudSyncListeners();
+    }
     if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+      if (typeof hideAuthGate === 'function') hideAuthGate();
       cloudRefreshSession().then((res) => {
-        if (res && res.ok && typeof cloudPullData === 'function') {
-          cloudPullData().then((pullRes) => {
-            if (pullRes && pullRes.ok) render();
-          });
+        if (res && res.ok) {
+          if (typeof hideCloudOfflineBanner === 'function') hideCloudOfflineBanner();
+          if (typeof hasPendingCloudPush === 'function' && typeof isCloudOwner === 'function' && isCloudOwner() && hasPendingCloudPush()) {
+            flushPendingCloudPush({ silent: false }).then(() => render());
+          } else if (typeof cloudIncrementalPull === 'function') {
+            cloudIncrementalPull().then((pullRes) => {
+              if (pullRes && pullRes.ok) render();
+            });
+          } else if (typeof cloudPullData === 'function') {
+            cloudPullData().then((pullRes) => {
+              if (pullRes && pullRes.ok) render();
+            });
+          }
+        } else if (res && (res.status === 401 || res.status === 403)) {
+          if (typeof showAuthGate === 'function') showAuthGate('login');
+          render();
         } else {
+          if (typeof showCloudOfflineBanner === 'function') {
+            showCloudOfflineBanner('云端暂不可用，当前为离线缓存模式');
+          }
           render();
         }
-      }).catch(() => {});
+      }).catch(() => {
+        if (typeof showCloudOfflineBanner === 'function') {
+          showCloudOfflineBanner('云端暂不可用，当前为离线缓存模式');
+        }
+      });
+    } else if (typeof isOfflineGuestMode === 'function' && isOfflineGuestMode()) {
+      if (typeof hideAuthGate === 'function') hideAuthGate();
+      if (typeof showCloudOfflineBanner === 'function') {
+        showCloudOfflineBanner('当前为离线查看模式（未登录云端）');
+      }
+    } else if (typeof showAuthGate === 'function') {
+      showAuthGate('login');
     }
     const __bgInitSeq = window.__customBgMutationSeq || 0;
     if (!state.settings || !state.settings.customBgCleared) {

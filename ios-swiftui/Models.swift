@@ -434,6 +434,7 @@ struct AccountInfo: Codable, Equatable {
 
 struct PrinterSettings: Codable, Equatable {
     var enabled: Bool
+    var region: String? // "cn" | "intl"
     var apiUrl: String
     var user: String
     var ukey: String
@@ -445,6 +446,7 @@ struct PrinterSettings: Codable, Equatable {
 
     init(
         enabled: Bool = false,
+        region: String? = "intl",
         apiUrl: String = "https://api.de.feieyun.com:443/Api/Open/",
         user: String = "",
         ukey: String = "",
@@ -455,6 +457,7 @@ struct PrinterSettings: Codable, Equatable {
         copies: Int = 1
     ) {
         self.enabled = enabled
+        self.region = (region == "cn") ? "cn" : "intl"
         self.apiUrl = apiUrl
         self.user = user
         self.ukey = ukey
@@ -465,10 +468,42 @@ struct PrinterSettings: Codable, Equatable {
         self.copies = copies
     }
 
+    var regionValue: String {
+        if let r = region?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), r == "cn" || r == "intl" {
+            return r
+        }
+        return apiUrl.lowercased().contains("feieyun.cn") ? "cn" : "intl"
+    }
+
+    var regionLabel: String {
+        regionValue == "cn" ? "国内节点" : "国际节点"
+    }
+
     var isConfigured: Bool {
-        !user.trimmingCharacters(in: .whitespaces).isEmpty &&
-        !ukey.trimmingCharacters(in: .whitespaces).isEmpty &&
-        !sn.trimmingCharacters(in: .whitespaces).isEmpty
+        !sn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, region, apiUrl, user, ukey, sn, paperWidth, paperHeight, direction, copies
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        apiUrl = try c.decodeIfPresent(String.self, forKey: .apiUrl) ?? "https://api.de.feieyun.com:443/Api/Open/"
+        let rawRegion = try c.decodeIfPresent(String.self, forKey: .region)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if rawRegion == "cn" || rawRegion == "intl" {
+            region = rawRegion
+        } else {
+            region = apiUrl.lowercased().contains("feieyun.cn") ? "cn" : "intl"
+        }
+        user = try c.decodeIfPresent(String.self, forKey: .user) ?? ""
+        ukey = try c.decodeIfPresent(String.self, forKey: .ukey) ?? ""
+        sn = try c.decodeIfPresent(String.self, forKey: .sn) ?? ""
+        paperWidth = try c.decodeIfPresent(Int.self, forKey: .paperWidth) ?? 40
+        paperHeight = try c.decodeIfPresent(Int.self, forKey: .paperHeight) ?? 30
+        direction = try c.decodeIfPresent(Int.self, forKey: .direction) ?? 1
+        copies = try c.decodeIfPresent(Int.self, forKey: .copies) ?? 1
     }
 }
 
@@ -673,7 +708,7 @@ struct ShopState: Codable, Equatable {
     static let legacyStorageKeys = ["milktea_manager_v1"]
     /// 旧版背景图存储键（茶铺管家时期），仅用于一次性数据迁移
     static let legacyBgStorageKeys = ["milktea_manager_bg_v1"]
-    static let appVersion = "3.23"
+    static let appVersion = "3.24"
     static let appBuildDate = "2026-12-27"
     static let cupSizePresets = ["中杯", "大杯", "霸王杯"]
     static let storageOptions = ["冷藏", "常温", "常温保温", "冷冻", "阴凉干燥"]

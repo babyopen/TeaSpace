@@ -7,6 +7,13 @@
 
 const CLOUD_DEFAULT_API_URL = 'https://teaspace-prod-d0gb6l2x57ad15e75-1583681022.ap-shanghai.app.tcloudbase.com/api';
 const CLOUD_CONFIG_KEY = 'teaspace_cloud_v1';
+const CLOUD_ENTITY_MAP = [
+  { key: 'recipes', entityType: 'recipe' },
+  { key: 'inventory', entityType: 'inventory' },
+  { key: 'batches', entityType: 'batch' },
+  { key: 'sopDocs', entityType: 'sopDoc' },
+  { key: 'stocktakeLogs', entityType: 'stocktakeLog' }
+];
 
 let __cloudAutoPushTimer = null;
 let __cloudPushInFlight = false;
@@ -14,18 +21,30 @@ let __skipCloudAutoPush = false;
 let __cloudCachedMembers = [];
 let __cloudAuthTab = 'login';
 
+const CLOUD_OFFLINE_GUEST_KEY = 'teaspace_offline_guest';
+let __authGateTab = 'login';
+let __authGateRequestSeq = 0;
+
 function loadCloudConfig() {
   try {
     const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
     const p = raw ? JSON.parse(raw) : {};
     return {
-      apiUrl: String(p.apiUrl || CLOUD_DEFAULT_API_URL).trim() || CLOUD_DEFAULT_API_URL,
+      apiUrl: CLOUD_DEFAULT_API_URL,
       token: String(p.token || '').trim(),
       user: p.user && typeof p.user === 'object' ? p.user : null,
       store: p.store && typeof p.store === 'object' ? p.store : null,
+      lastStoreId: String(p.lastStoreId || '').trim(),
       dataVersion: Number.isFinite(Number(p.dataVersion)) ? Number(p.dataVersion) : 0,
       lastSyncAt: String(p.lastSyncAt || ''),
-      autoSync: p.autoSync !== false
+      autoSync: p.autoSync !== false,
+      pendingPush: Boolean(p.pendingPush),
+      pendingAt: String(p.pendingAt || ''),
+      lastPushError: String(p.lastPushError || ''),
+      conflictVersion: Number.isFinite(Number(p.conflictVersion)) ? Number(p.conflictVersion) : 0,
+      clientId: String(p.clientId || '').trim(),
+      syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
+      syncMode: String(p.syncMode || '')
     };
   } catch (e) {
     return {
@@ -33,9 +52,17 @@ function loadCloudConfig() {
       token: '',
       user: null,
       store: null,
+      lastStoreId: '',
       dataVersion: 0,
       lastSyncAt: '',
-      autoSync: true
+      autoSync: true,
+      pendingPush: false,
+      pendingAt: '',
+      lastPushError: '',
+      conflictVersion: 0,
+      clientId: '',
+      syncRev: 0,
+      syncMode: ''
     };
   }
 }
@@ -44,13 +71,95 @@ function saveCloudConfig(patch) {
   const prev = loadCloudConfig();
   const next = {
     ...prev,
-    ...(patch || {})
+    ...(patch || {}),
+    apiUrl: CLOUD_DEFAULT_API_URL
   };
-  next.apiUrl = String(next.apiUrl || CLOUD_DEFAULT_API_URL).trim() || CLOUD_DEFAULT_API_URL;
   try {
     localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(next));
   } catch (e) {}
   return next;
+}
+
+function getCloudBaselineKey(storeId) {
+  const sid = typeof sanitizeStoreIdForKey === 'function'
+    ? sanitizeStoreIdForKey(storeId || (typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest'))
+    : String(storeId || 'guest').replace(/[^A-Za-z0-9_-]/g, '_');
+  return `teaspace_cloud_baseline_${sid}_v1`;
+}
+
+function getCloudSyncMetaKey(storeId) {
+  const sid = typeof sanitizeStoreIdForKey === 'function'
+    ? sanitizeStoreIdForKey(storeId || (typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest'))
+    : String(storeId || 'guest').replace(/[^A-Za-z0-9_-]/g, '_');
+  return `teaspace_cloud_meta_${sid}_v1`;
+}
+
+function clearCloudBaseline(storeId) {
+  try { localStorage.removeItem(getCloudBaselineKey(storeId)); } catch (e) {}
+}
+
+function persistCurrentCloudMeta(storeId) {
+  const sid = typeof sanitizeStoreIdForKey === 'function'
+    ? sanitizeStoreIdForKey(storeId || (typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest'))
+    : 'guest';
+  if (!sid || sid === 'guest') return;
+  const cfg = loadCloudConfig();
+  try {
+    localStorage.setItem(getCloudSyncMetaKey(sid), JSON.stringify({
+      dataVersion: Number(cfg.dataVersion || 0),
+      lastSyncAt: String(cfg.lastSyncAt || ''),
+      autoSync: cfg.autoSync !== false,
+      pendingPush: Boolean(cfg.pendingPush),
+      pendingAt: String(cfg.pendingAt || ''),
+      lastPushError: String(cfg.lastPushError || ''),
+      conflictVersion: Number(cfg.conflictVersion || 0),
+      syncRev: Number(cfg.syncRev || 0),
+      syncMode: String(cfg.syncMode || '')
+    }));
+  } catch (e) {}
+}
+
+function restoreCloudMeta(storeId) {
+  const sid = typeof sanitizeStoreIdForKey === 'function'
+    ? sanitizeStoreIdForKey(storeId)
+    : 'guest';
+  const empty = {
+    dataVersion: 0,
+    lastSyncAt: '',
+    autoSync: true,
+    pendingPush: false,
+    pendingAt: '',
+    lastPushError: '',
+    conflictVersion: 0,
+    syncRev: 0,
+    syncMode: ''
+  };
+  try {
+    const raw = localStorage.getItem(getCloudSyncMetaKey(sid));
+    if (!raw) return empty;
+    const p = JSON.parse(raw) || {};
+    return {
+      dataVersion: Number.isFinite(Number(p.dataVersion)) ? Number(p.dataVersion) : 0,
+      lastSyncAt: String(p.lastSyncAt || ''),
+      autoSync: p.autoSync !== false,
+      pendingPush: Boolean(p.pendingPush),
+      pendingAt: String(p.pendingAt || ''),
+      lastPushError: String(p.lastPushError || ''),
+      conflictVersion: Number.isFinite(Number(p.conflictVersion)) ? Number(p.conflictVersion) : 0,
+      syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
+      syncMode: String(p.syncMode || '')
+    };
+  } catch (e) {
+    return empty;
+  }
+}
+
+function getCloudClientId() {
+  const cfg = loadCloudConfig();
+  if (cfg.clientId) return cfg.clientId;
+  const id = `web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  saveCloudConfig({ clientId: id });
+  return id;
 }
 
 function clearCloudSession() {
@@ -61,13 +170,102 @@ function clearCloudSession() {
     __cloudAutoPushTimer = null;
   }
   return saveCloudConfig({
-    apiUrl: prev.apiUrl || CLOUD_DEFAULT_API_URL,
+    apiUrl: CLOUD_DEFAULT_API_URL,
     token: '',
     user: null,
     store: null,
+    lastStoreId: prev.lastStoreId || '',
     dataVersion: 0,
-    lastSyncAt: ''
+    lastSyncAt: '',
+    pendingPush: false,
+    pendingAt: '',
+    lastPushError: '',
+    conflictVersion: 0,
+    syncRev: 0,
+    syncMode: ''
   });
+}
+
+function isOfflineGuestMode() {
+  try {
+    return sessionStorage.getItem(CLOUD_OFFLINE_GUEST_KEY) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+
+function setOfflineGuestMode(enabled) {
+  try {
+    if (enabled) sessionStorage.setItem(CLOUD_OFFLINE_GUEST_KEY, '1');
+    else sessionStorage.removeItem(CLOUD_OFFLINE_GUEST_KEY);
+  } catch (e) {}
+}
+
+function resetTransientViewState() {
+  if (typeof selectedSizes !== 'undefined') selectedSizes = {};
+  if (typeof selectedPrepSizes !== 'undefined') selectedPrepSizes = {};
+  if (typeof expandedRecipeId !== 'undefined') expandedRecipeId = null;
+  if (typeof expandedKbId !== 'undefined') expandedKbId = null;
+  if (typeof filters !== 'undefined') {
+    filters = { recipes: '全部', inventory: '全部', expiry: '全部', kb: '全部' };
+  }
+  if (typeof searchQuery !== 'undefined') {
+    searchQuery = '';
+    const searchEl = document.getElementById('search-input');
+    if (searchEl) searchEl.value = '';
+  }
+}
+
+function switchToStoreSandbox(nextStoreId, initializeEmpty = false) {
+  const prevSid = typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest';
+  const nextSid = typeof sanitizeStoreIdForKey === 'function' ? sanitizeStoreIdForKey(nextStoreId) : 'guest';
+  if (prevSid && prevSid !== nextSid) {
+    persistCurrentCloudMeta(prevSid);
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState(prevSid);
+    if (typeof saveAiMessages === 'function') saveAiMessages(prevSid);
+    __skipCloudAutoPush = false;
+  }
+  if (typeof setActiveStoreId === 'function') setActiveStoreId(nextSid);
+  if (initializeEmpty && typeof createEmptyStoreState === 'function') {
+    state = createEmptyStoreState();
+    aiMessages = [];
+    clearCloudBaseline(nextSid);
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState(nextSid);
+    if (typeof saveAiMessages === 'function') saveAiMessages(nextSid);
+    if (typeof saveCustomBg === 'function') saveCustomBg('', nextSid);
+    __skipCloudAutoPush = false;
+    saveCloudConfig({
+      dataVersion: 0,
+      lastSyncAt: '',
+      pendingPush: false,
+      pendingAt: '',
+      lastPushError: '',
+      conflictVersion: 0,
+      syncRev: 0,
+      syncMode: ''
+    });
+  } else {
+    state = typeof loadState === 'function' ? loadState(nextSid, nextSid === 'guest') : state;
+    aiMessages = typeof loadAiMessages === 'function' ? loadAiMessages(nextSid) : [];
+    const meta = restoreCloudMeta(nextSid);
+    saveCloudConfig(meta);
+    if (typeof readCustomBgFromIDB === 'function' && !(state.settings && state.settings.customBgCleared)) {
+      readCustomBgFromIDB(nextSid).then((bg) => {
+        if ((typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest') === nextSid && bg) {
+          state.settings.customBg = bg;
+          if (typeof applyTheme === 'function') applyTheme();
+        }
+      }).catch(() => {});
+    }
+  }
+  resetTransientViewState();
+  if (typeof applyTheme === 'function') applyTheme();
+}
+
+function hasPendingCloudPush() {
+  return Boolean(loadCloudConfig().pendingPush);
 }
 
 function isCloudSignedIn() {
@@ -125,11 +323,16 @@ async function cloudCall(action, body = {}, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const token = opts.token !== undefined ? opts.token : cfg.token;
   if (token) headers.Authorization = `Bearer ${token}`;
+  const reqPayload = { action, ...(body || {}) };
+  if (token && !reqPayload.token) {
+    // 同时写入 JSON body，避免云网关剥离 Authorization 请求头导致返回「请先登录」
+    reqPayload.token = token;
+  }
   try {
     const resp = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ action, ...(body || {}) })
+      body: JSON.stringify(reqPayload)
     });
     const text = await resp.text();
     let json = null;
@@ -146,48 +349,66 @@ async function cloudCall(action, body = {}, opts = {}) {
   }
 }
 
-async function cloudRegisterOwner({ apiUrl, storeName, username, password, displayName }) {
+async function cloudRegisterOwner({ apiUrl, storeName, username, password, displayName, deferHideAuthGate = false }) {
   const res = await cloudCall('registerOwner', { storeName, username, password, displayName }, { apiUrl, token: '' });
   if (res.ok) {
+    const newStoreId = String((res.store && res.store.storeId) || '').trim();
+    switchToStoreSandbox(newStoreId, true);
+    setOfflineGuestMode(false);
+    hideCloudOfflineBanner();
     saveCloudConfig({
-      apiUrl: apiUrl || loadCloudConfig().apiUrl,
+      apiUrl: CLOUD_DEFAULT_API_URL,
       token: res.token,
       user: res.user,
       store: res.store,
-      dataVersion: Number((res.store && res.store.dataVersion) || 0),
-      lastSyncAt: formatCloudTime(new Date().toISOString())
+      lastStoreId: newStoreId,
+      dataVersion: 0,
+      syncRev: 0,
+      lastSyncAt: '',
+      pendingPush: false,
+      pendingAt: '',
+      lastPushError: '',
+      conflictVersion: 0
     });
-    if (res.store && res.store.name) {
-      state.account.storeName = res.store.name;
-      state.account.userName = (res.user && res.user.displayName) || state.account.userName;
-      state.account.role = '店长';
-      state.account.loggedIn = true;
-      __skipCloudAutoPush = true;
-      saveState();
-      __skipCloudAutoPush = false;
-    }
+    state.account.storeName = (res.store && res.store.name) || storeName || '';
+    state.account.userName = (res.user && res.user.displayName) || displayName || '店长';
+    state.account.role = '店长';
+    state.account.phone = '';
+    state.account.avatar = '';
+    state.account.loggedIn = true;
+    __skipCloudAutoPush = true;
+    saveState(newStoreId);
+    __skipCloudAutoPush = false;
+    if (!deferHideAuthGate) hideAuthGate();
   }
   return res;
 }
 
-async function cloudLogin({ apiUrl, username, password }) {
+async function cloudLogin({ apiUrl, username, password, deferHideAuthGate = false }) {
   const res = await cloudCall('login', { username, password }, { apiUrl, token: '' });
   if (res.ok) {
+    const newStoreId = String((res.store && res.store.storeId) || '').trim();
+    switchToStoreSandbox(newStoreId, false);
+    setOfflineGuestMode(false);
+    hideCloudOfflineBanner();
+    const meta = restoreCloudMeta(newStoreId);
     saveCloudConfig({
-      apiUrl: apiUrl || loadCloudConfig().apiUrl,
+      ...meta,
+      apiUrl: CLOUD_DEFAULT_API_URL,
       token: res.token,
       user: res.user,
       store: res.store,
-      dataVersion: Number((res.store && res.store.dataVersion) || 0),
-      lastSyncAt: ''
+      lastStoreId: newStoreId,
+      dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
     });
     state.account.storeName = (res.store && res.store.name) || state.account.storeName;
     state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
     state.account.role = getCloudRoleLabel(res.user && res.user.role);
     state.account.loggedIn = true;
     __skipCloudAutoPush = true;
-    saveState();
+    saveState(newStoreId);
     __skipCloudAutoPush = false;
+    if (!deferHideAuthGate) hideAuthGate();
   }
   return res;
 }
@@ -197,31 +418,101 @@ async function cloudRefreshSession() {
   if (!cfg.token) return { ok: false, error: '未登录' };
   const res = await cloudCall('me');
   if (res.ok) {
+    const newStoreId = String((res.store && res.store.storeId) || '').trim();
     saveCloudConfig({
       user: res.user,
       store: res.store,
+      lastStoreId: newStoreId || cfg.lastStoreId || '',
       dataVersion: Number((res.store && res.store.dataVersion) || cfg.dataVersion || 0)
     });
+    hideCloudOfflineBanner();
     applyReadOnlyChrome();
   } else if (res.status === 401 || res.status === 403) {
     clearCloudSession();
     applyReadOnlyChrome();
+  } else {
+    return { ...res, offline: true };
   }
   return res;
 }
 
 async function cloudLogout() {
   const cfg = loadCloudConfig();
+  const currentStoreId = (cfg.store && cfg.store.storeId) || (typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest');
+  if (currentStoreId && currentStoreId !== 'guest') {
+    persistCurrentCloudMeta(currentStoreId);
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState(currentStoreId);
+    if (typeof saveAiMessages === 'function') saveAiMessages(currentStoreId);
+    __skipCloudAutoPush = false;
+  }
   if (cfg.token) {
     await cloudCall('logout').catch(() => {});
   }
   clearCloudSession();
+  // 退出后切回离线 guest 沙盒，原门店本地缓存完整保留
+  switchToStoreSandbox('guest', false);
+  if (typeof state !== 'undefined' && state && state.account) {
+    state.account.loggedIn = false;
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState('guest');
+    __skipCloudAutoPush = false;
+  }
+  setOfflineGuestMode(false);
+  hideCloudOfflineBanner();
   applyReadOnlyChrome();
+  showAuthGate('login');
   return { ok: true };
 }
 
 async function cloudChangePassword(oldPassword, newPassword) {
   return cloudCall('changePassword', { oldPassword, newPassword });
+}
+
+async function cloudSendEmailCode(email, purpose, apiUrl) {
+  const opts = apiUrl ? { apiUrl, token: purpose === 'bind' ? undefined : '' } : (purpose === 'bind' ? {} : { token: '' });
+  return cloudCall('sendEmailCode', { email, purpose }, opts);
+}
+
+async function cloudBindEmail(email, code) {
+  const res = await cloudCall('bindEmail', { email, code });
+  if (res.ok && res.user) {
+    saveCloudConfig({ user: res.user });
+  }
+  return res;
+}
+
+async function cloudResetPasswordByEmail({ apiUrl, email, code, newPassword }) {
+  return cloudCall('resetPasswordByEmail', { email, code, newPassword }, { apiUrl, token: '' });
+}
+
+async function cloudLoginByEmailCode({ apiUrl, email, code, deferHideAuthGate = false }) {
+  const res = await cloudCall('loginByEmailCode', { email, code }, { apiUrl, token: '' });
+  if (res.ok) {
+    const newStoreId = String((res.store && res.store.storeId) || '').trim();
+    switchToStoreSandbox(newStoreId, false);
+    setOfflineGuestMode(false);
+    hideCloudOfflineBanner();
+    const meta = restoreCloudMeta(newStoreId);
+    saveCloudConfig({
+      ...meta,
+      apiUrl: CLOUD_DEFAULT_API_URL,
+      token: res.token,
+      user: res.user,
+      store: res.store,
+      lastStoreId: newStoreId,
+      dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
+    });
+    state.account.storeName = (res.store && res.store.name) || state.account.storeName;
+    state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
+    state.account.role = getCloudRoleLabel(res.user && res.user.role);
+    state.account.loggedIn = true;
+    __skipCloudAutoPush = true;
+    saveState(newStoreId);
+    __skipCloudAutoPush = false;
+    if (!deferHideAuthGate) hideAuthGate();
+  }
+  return res;
 }
 
 async function cloudListMembers() {
@@ -253,10 +544,17 @@ async function cloudUpdateStoreName(name) {
 function buildCloudSyncPayload() {
   const clone = JSON.parse(JSON.stringify(state));
   const settings = clone.settings && typeof clone.settings === 'object' ? clone.settings : {};
-  // 剥离敏感密钥与大图，仅同步门店业务数据与通用偏好
-  if (settings.printer) settings.printer = { ...settings.printer, ukey: '' };
-  if (settings.ai) settings.ai = { ...settings.ai, apiKey: '' };
-  settings.customBg = '';
+  const p = settings.printer && typeof settings.printer === 'object' ? settings.printer : {};
+  // 仅同步门店业务数据与非敏感打印机参数，绝不上传 user / ukey / bind key / apiKey / customBg
+  const safePrinter = {
+    enabled: Boolean(p.enabled),
+    region: p.region === 'cn' ? 'cn' : 'intl',
+    sn: String(p.sn || '').trim(),
+    paperWidth: Number.isFinite(Number(p.paperWidth)) ? Number(p.paperWidth) : 40,
+    paperHeight: Number.isFinite(Number(p.paperHeight)) ? Number(p.paperHeight) : 30,
+    direction: Number(p.direction) === 0 ? 0 : 1,
+    copies: Number.isFinite(Number(p.copies)) ? Number(p.copies) : 1
+  };
   return {
     recipes: Array.isArray(clone.recipes) ? clone.recipes : [],
     inventory: Array.isArray(clone.inventory) ? clone.inventory : [],
@@ -270,9 +568,35 @@ function buildCloudSyncPayload() {
       inventoryCategories: settings.inventoryCategories,
       prepCategories: settings.prepCategories,
       ingredientSnippets: settings.ingredientSnippets,
-      stepSnippets: settings.stepSnippets
+      stepSnippets: settings.stepSnippets,
+      printer: safePrinter
     }
   };
+}
+
+function mergeSyncedPrinterSettings(localPrinter, remotePrinter) {
+  const lp = localPrinter && typeof localPrinter === 'object' ? localPrinter : {};
+  if (!remotePrinter || typeof remotePrinter !== 'object') return sanitizePrinterSettings(lp);
+  const nextRegion = remotePrinter.region || lp.region || 'intl';
+  const defaultNodeUrl = (typeof FEIE_REGION_URLS !== 'undefined' && FEIE_REGION_URLS[nextRegion]) || undefined;
+  const localApiUrl = typeof lp.apiUrl === 'string' ? lp.apiUrl.trim() : '';
+  const isCustomApiUrl = Boolean(
+    localApiUrl
+    && (typeof FEIE_REGION_URLS === 'undefined' || (localApiUrl !== FEIE_REGION_URLS.cn && localApiUrl !== FEIE_REGION_URLS.intl))
+  );
+  return sanitizePrinterSettings({
+    ...lp,
+    enabled: typeof remotePrinter.enabled === 'boolean' ? remotePrinter.enabled : lp.enabled,
+    region: nextRegion,
+    apiUrl: isCustomApiUrl ? localApiUrl : defaultNodeUrl,
+    sn: typeof remotePrinter.sn === 'string' ? remotePrinter.sn : lp.sn,
+    paperWidth: remotePrinter.paperWidth ?? lp.paperWidth,
+    paperHeight: remotePrinter.paperHeight ?? lp.paperHeight,
+    direction: remotePrinter.direction ?? lp.direction,
+    copies: remotePrinter.copies ?? lp.copies,
+    user: lp.user || '',
+    ukey: lp.ukey || ''
+  });
 }
 
 function applyCloudSyncPayload(payload) {
@@ -283,6 +607,7 @@ function applyCloudSyncPayload(payload) {
   const localAi = state.settings && state.settings.ai ? state.settings.ai : DEFAULT_STATE.settings.ai;
   const localThemeMode = state.settings && state.settings.themeMode ? state.settings.themeMode : 'auto';
   const localAccent = state.settings && state.settings.accentColor ? state.settings.accentColor : '';
+  const remoteSettings = payload.settings && typeof payload.settings === 'object' ? payload.settings : {};
   const mergedRaw = {
     ...state,
     recipes: Array.isArray(payload.recipes) ? payload.recipes : state.recipes,
@@ -292,8 +617,8 @@ function applyCloudSyncPayload(payload) {
     stocktakeLogs: Array.isArray(payload.stocktakeLogs) ? payload.stocktakeLogs : state.stocktakeLogs,
     settings: {
       ...(state.settings || {}),
-      ...(payload.settings && typeof payload.settings === 'object' ? payload.settings : {}),
-      printer: localPrinter,
+      ...remoteSettings,
+      printer: mergeSyncedPrinterSettings(localPrinter, remoteSettings.printer),
       ai: localAi,
       themeMode: localThemeMode,
       accentColor: localAccent,
@@ -328,6 +653,12 @@ async function cloudPullData(opts = {}) {
   });
   if (res.payload && !opts.skipApply) {
     applyCloudSyncPayload(res.payload);
+    saveCloudConfig({
+      pendingPush: false,
+      pendingAt: '',
+      lastPushError: '',
+      conflictVersion: 0
+    });
   }
   return { ...res, hasPayload: Boolean(res.payload) };
 }
@@ -352,10 +683,311 @@ async function cloudPushData(opts = {}) {
       saveCloudConfig({
         dataVersion: nextVer,
         lastSyncAt: formatCloudTime(res.updatedAt || new Date().toISOString()),
-        store: { ...(cfg.store || {}), dataVersion: nextVer }
+        store: { ...(cfg.store || {}), dataVersion: nextVer },
+        pendingPush: false,
+        pendingAt: '',
+        lastPushError: '',
+        conflictVersion: 0
       });
+      hideCloudOfflineBanner();
+    } else if (res.code === 'VERSION_CONFLICT') {
+      saveCloudConfig({
+        pendingPush: true,
+        pendingAt: cfg.pendingAt || new Date().toISOString(),
+        lastPushError: res.error || '云端已有更新版本',
+        conflictVersion: Number(res.currentVersion || 0)
+      });
+    } else if (res.status !== 401 && res.status !== 403) {
+      saveCloudConfig({
+        pendingPush: true,
+        pendingAt: cfg.pendingAt || new Date().toISOString(),
+        lastPushError: res.error || '网络异常，待稍后自动同步'
+      });
+      showCloudOfflineBanner('云端暂不可用，本地改动已暂存待同步');
     }
     return res;
+  } finally {
+    __cloudPushInFlight = false;
+  }
+}
+
+function loadCloudBaseline(storeId) {
+  try {
+    const raw = localStorage.getItem(getCloudBaselineKey(storeId));
+    if (!raw) return { payload: null, itemRevs: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      payload: parsed && parsed.payload && typeof parsed.payload === 'object' ? parsed.payload : null,
+      itemRevs: parsed && parsed.itemRevs && typeof parsed.itemRevs === 'object' ? parsed.itemRevs : {}
+    };
+  } catch (e) {
+    return { payload: null, itemRevs: {} };
+  }
+}
+
+function saveCloudBaseline(payload, itemRevs, storeId) {
+  try {
+    localStorage.setItem(getCloudBaselineKey(storeId), JSON.stringify({
+      payload: payload || null,
+      itemRevs: itemRevs && typeof itemRevs === 'object' ? itemRevs : {}
+    }));
+  } catch (e) {}
+}
+
+function isUnknownCloudActionError(res) {
+  return Boolean(res && !res.ok && /未知的 action/i.test(String(res.error || '')));
+}
+
+function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
+  const changes = [];
+  const base = baselinePayload && typeof baselinePayload === 'object' ? baselinePayload : {};
+  const revs = itemRevs && typeof itemRevs === 'object' ? itemRevs : {};
+
+  for (const cfg of CLOUD_ENTITY_MAP) {
+    const prevArr = Array.isArray(base[cfg.key]) ? base[cfg.key] : [];
+    const curArr = Array.isArray(currentPayload[cfg.key]) ? currentPayload[cfg.key] : [];
+    const prevMap = new Map();
+    const curMap = new Map();
+    prevArr.forEach((it) => { if (it && it.id) prevMap.set(String(it.id), it); });
+    curArr.forEach((it) => { if (it && it.id) curMap.set(String(it.id), it); });
+
+    curMap.forEach((item, itemId) => {
+      const prevItem = prevMap.get(itemId);
+      if (!prevItem || JSON.stringify(prevItem) !== JSON.stringify(item)) {
+        const revKey = `${cfg.entityType}:${itemId}`;
+        changes.push({
+          entityType: cfg.entityType,
+          itemId,
+          data: item,
+          deleted: false,
+          baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
+        });
+      }
+    });
+
+    prevMap.forEach((_, itemId) => {
+      if (!curMap.has(itemId)) {
+        const revKey = `${cfg.entityType}:${itemId}`;
+        changes.push({
+          entityType: cfg.entityType,
+          itemId,
+          data: null,
+          deleted: true,
+          baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
+        });
+      }
+    });
+  }
+
+  const prevSettings = base.settings && typeof base.settings === 'object' ? base.settings : null;
+  const curSettings = currentPayload.settings && typeof currentPayload.settings === 'object' ? currentPayload.settings : null;
+  if (curSettings && (!prevSettings || JSON.stringify(prevSettings) !== JSON.stringify(curSettings))) {
+    const revKey = 'settings:store_settings';
+    changes.push({
+      entityType: 'settings',
+      itemId: 'store_settings',
+      data: curSettings,
+      deleted: false,
+      baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
+    });
+  }
+
+  return changes;
+}
+
+function applyCloudIncrementalItems(items, itemRevs) {
+  if (!Array.isArray(items) || items.length === 0) return { changed: false, itemRevs };
+  const nextRevs = { ...(itemRevs || {}) };
+  let changed = false;
+
+  const typeToKey = {};
+  CLOUD_ENTITY_MAP.forEach((m) => { typeToKey[m.entityType] = m.key; });
+
+  const localBg = state.settings && state.settings.customBg ? state.settings.customBg : '';
+  const localBgCleared = Boolean(state.settings && state.settings.customBgCleared);
+  const localPrinter = state.settings && state.settings.printer ? state.settings.printer : DEFAULT_STATE.settings.printer;
+  const localAi = state.settings && state.settings.ai ? state.settings.ai : DEFAULT_STATE.settings.ai;
+  const localThemeMode = state.settings && state.settings.themeMode ? state.settings.themeMode : 'auto';
+  const localAccent = state.settings && state.settings.accentColor ? state.settings.accentColor : '';
+
+  const draft = JSON.parse(JSON.stringify(state));
+
+  for (const row of items) {
+    if (!row || typeof row !== 'object') continue;
+    const entityType = String(row.entityType || '');
+    const itemId = String(row.itemId || '');
+    if (!entityType || !itemId) continue;
+
+    nextRevs[`${entityType}:${itemId}`] = Number(row.rev || 0);
+
+    if (entityType === 'settings' && !row.deleted && row.data && typeof row.data === 'object') {
+      draft.settings = {
+        ...(draft.settings || {}),
+        ...row.data,
+        printer: mergeSyncedPrinterSettings(localPrinter, row.data.printer),
+        ai: localAi,
+        themeMode: localThemeMode,
+        accentColor: localAccent,
+        customBg: localBg,
+        customBgCleared: localBgCleared
+      };
+      changed = true;
+      continue;
+    }
+
+    const key = typeToKey[entityType];
+    if (!key) continue;
+    if (!Array.isArray(draft[key])) draft[key] = [];
+    const idx = draft[key].findIndex((x) => x && String(x.id) === itemId);
+    if (row.deleted) {
+      if (idx !== -1) {
+        draft[key].splice(idx, 1);
+        changed = true;
+      }
+    } else if (row.data && typeof row.data === 'object') {
+      if (idx !== -1) {
+        draft[key][idx] = row.data;
+      } else {
+        draft[key].unshift(row.data);
+      }
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    const clean = sanitizeState(draft);
+    if (clean) {
+      state = clean;
+      __skipCloudAutoPush = true;
+      saveState();
+      __skipCloudAutoPush = false;
+    }
+  }
+  return { changed, itemRevs: nextRevs };
+}
+
+async function cloudIncrementalPull() {
+  const cfg = loadCloudConfig();
+  let sinceRev = Number(cfg.syncRev || 0);
+  let hasMore = true;
+  let totalItems = 0;
+  let currentRev = sinceRev;
+  let storeName = cfg.store && cfg.store.name ? cfg.store.name : '';
+  const baseline = loadCloudBaseline();
+  let itemRevs = { ...(baseline.itemRevs || {}) };
+  let guardPages = 0;
+
+  while (hasMore && guardPages < 20) {
+    guardPages += 1;
+    const res = await cloudCall('syncPull', { sinceRev, limit: 500 });
+    if (!res.ok) {
+      if (isUnknownCloudActionError(res)) {
+        // 云端尚未升级 v2.1.0，自动回退为快照拉取
+        saveCloudConfig({ syncMode: 'snapshot' });
+        return cloudPullData();
+      }
+      return res;
+    }
+    const items = Array.isArray(res.items) ? res.items : [];
+    totalItems += items.length;
+    if (res.storeName) storeName = res.storeName;
+    if (items.length > 0) {
+      const applied = applyCloudIncrementalItems(items, itemRevs);
+      itemRevs = applied.itemRevs;
+    }
+    currentRev = Math.max(currentRev, Number(res.currentRev || 0));
+    const nextSince = Number(res.nextSinceRev || sinceRev);
+    hasMore = Boolean(res.hasMore) && nextSince > sinceRev;
+    sinceRev = nextSince;
+  }
+
+  saveCloudBaseline(buildCloudSyncPayload(), itemRevs);
+  saveCloudConfig({
+    syncMode: 'incremental',
+    syncRev: currentRev,
+    dataVersion: currentRev,
+    store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentRev },
+    lastSyncAt: formatCloudTime(new Date().toISOString()),
+    pendingPush: false,
+    pendingAt: '',
+    lastPushError: '',
+    conflictVersion: 0
+  });
+  hideCloudOfflineBanner();
+  return { ok: true, mode: 'incremental', dataVersion: currentRev, hasPayload: totalItems > 0 || currentRev > 0, count: totalItems };
+}
+
+async function cloudIncrementalPush() {
+  if (!isCloudOwner()) {
+    return { ok: false, error: '当前为只读账号，仅店长可推送云端数据' };
+  }
+  if (__cloudPushInFlight) {
+    return { ok: false, error: '正在同步中，请稍候' };
+  }
+  __cloudPushInFlight = true;
+  try {
+    const cfg = loadCloudConfig();
+    const baseline = loadCloudBaseline();
+    const currentPayload = buildCloudSyncPayload();
+    const changes = computeCloudSyncChanges(baseline.payload, currentPayload, baseline.itemRevs);
+
+    if (changes.length === 0) {
+      saveCloudConfig({ pendingPush: false, pendingAt: '', lastPushError: '', conflictVersion: 0 });
+      hideCloudOfflineBanner();
+      return { ok: true, mode: 'incremental', dataVersion: Number(cfg.syncRev || cfg.dataVersion || 0), appliedCount: 0, conflicts: [] };
+    }
+
+    const res = await cloudCall('syncPush', {
+      clientId: getCloudClientId(),
+      changes
+    });
+    if (!res.ok) {
+      if (isUnknownCloudActionError(res)) {
+        saveCloudConfig({ syncMode: 'snapshot' });
+        __cloudPushInFlight = false;
+        return cloudPushData();
+      }
+      if (res.status !== 401 && res.status !== 403) {
+        saveCloudConfig({
+          pendingPush: true,
+          pendingAt: cfg.pendingAt || new Date().toISOString(),
+          lastPushError: res.error || '网络异常，待稍后自动同步'
+        });
+        showCloudOfflineBanner('云端暂不可用，本地改动已暂存待同步');
+      }
+      return res;
+    }
+
+    const nextRevs = { ...(baseline.itemRevs || {}) };
+    (res.applied || []).forEach((a) => {
+      if (a && a.entityType && a.itemId) {
+        nextRevs[`${a.entityType}:${a.itemId}`] = Number(a.rev || 0);
+      }
+    });
+
+    const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+    const currentRev = Math.max(Number(cfg.syncRev || 0), Number(res.currentRev || 0));
+
+    saveCloudBaseline(currentPayload, nextRevs);
+    saveCloudConfig({
+      syncMode: 'incremental',
+      syncRev: currentRev,
+      dataVersion: currentRev,
+      store: { ...(cfg.store || {}), dataVersion: currentRev },
+      lastSyncAt: formatCloudTime(res.updatedAt || new Date().toISOString()),
+      pendingPush: conflicts.length > 0,
+      pendingAt: conflicts.length > 0 ? (cfg.pendingAt || new Date().toISOString()) : '',
+      lastPushError: conflicts.length > 0 ? `${conflicts.length} 条记录存在并发冲突` : '',
+      conflictVersion: conflicts.length > 0 ? currentRev : 0
+    });
+    if (conflicts.length === 0) hideCloudOfflineBanner();
+    return {
+      ok: true,
+      mode: 'incremental',
+      dataVersion: currentRev,
+      appliedCount: (res.applied || []).length,
+      conflicts
+    };
   } finally {
     __cloudPushInFlight = false;
   }
@@ -364,18 +996,61 @@ async function cloudPushData(opts = {}) {
 function scheduleCloudAutoPush() {
   if (__skipCloudAutoPush) return;
   const cfg = loadCloudConfig();
-  if (!cfg.autoSync || !isCloudOwner()) return;
+  if (!isCloudOwner()) return;
+  // 店长本地改动立即标记为待同步（Outbox），避免离线修改后被启动拉取覆盖
+  saveCloudConfig({
+    pendingPush: true,
+    pendingAt: new Date().toISOString()
+  });
+  if (!cfg.autoSync) return;
   if (__cloudAutoPushTimer !== null) clearTimeout(__cloudAutoPushTimer);
   __cloudAutoPushTimer = setTimeout(() => {
     __cloudAutoPushTimer = null;
-    cloudPushData().then((res) => {
-      if (!res.ok && res.code === 'VERSION_CONFLICT') {
+    cloudIncrementalPush().then((res) => {
+      if (res && res.ok && Array.isArray(res.conflicts) && res.conflicts.length > 0) {
         if (typeof showToast === 'function') {
-          showToast('云端有更新版本，请在「门店云同步」中先拉取最新数据', true);
+          showToast(`${res.conflicts.length} 条记录存在云端并发冲突，请在「门店云同步」处理`, true);
+        }
+      } else if (res && !res.ok && res.code === 'VERSION_CONFLICT') {
+        if (typeof showToast === 'function') {
+          showToast('云端有更新版本，请在「门店云同步」中处理冲突', true);
         }
       }
     }).catch(() => {});
   }, 1800);
+}
+
+let __cloudListenersBound = false;
+async function flushPendingCloudPush(opts = {}) {
+  if (!isCloudSignedIn() || !isCloudOwner() || !hasPendingCloudPush()) {
+    return { ok: true, skipped: true };
+  }
+  const res = await cloudIncrementalPush();
+  if (res.ok) {
+    if (!opts.silent && typeof showToast === 'function') {
+      showToast(`已自动补传本地改动（v${res.dataVersion || 0}）`);
+    }
+  } else if (res.code === 'VERSION_CONFLICT') {
+    if (!opts.silent && typeof showToast === 'function') {
+      showToast('检测到云端版本冲突，请在「门店云同步」中处理', true);
+    }
+  }
+  return res;
+}
+
+function initCloudSyncListeners() {
+  if (__cloudListenersBound || typeof window === 'undefined') return;
+  __cloudListenersBound = true;
+  const onRecover = () => {
+    if (!isCloudSignedIn()) return;
+    if (isCloudOwner() && hasPendingCloudPush()) {
+      flushPendingCloudPush({ silent: false }).catch(() => {});
+    }
+  };
+  window.addEventListener('online', onRecover);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') onRecover();
+  });
 }
 
 function renderCloudMembersHtml(members, currentUserId) {
@@ -420,39 +1095,8 @@ function openCloudSyncModal(initialTab) {
   }
 
   if (!signedIn) {
-    const isReg = __cloudAuthTab === 'register';
-    form.dataset.mode = isReg ? 'cloud-register' : 'cloud-login';
-    delete form.dataset.editId;
-    title.textContent = '门店云同步 · 登录';
-    form.innerHTML = `
-      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-full" style="background: rgba(120,120,128,0.14);">
-        <button type="button" data-action="cloud-switch-auth-tab" data-tab="login" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${!isReg ? 'glass-pill-btn text-white' : ''}" ${isReg ? 'style="color: var(--muted);"' : ''}>账号登录</button>
-        <button type="button" data-action="cloud-switch-auth-tab" data-tab="register" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${isReg ? 'glass-pill-btn text-white' : ''}" ${!isReg ? 'style="color: var(--muted);"' : ''}>创建门店（店长）</button>
-      </div>
-      <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
-      ${isReg ? `
-        <div>
-          <label class="field-label">门店名称 *</label>
-          <input name="storeName" required placeholder="例如：南岸奶茶铺" class="glass-input w-full text-[13.5px]" />
-        </div>
-        <div>
-          <label class="field-label">店长昵称 *</label>
-          <input name="displayName" required value="${escapeHtml((state.account && state.account.userName) || '店长')}" placeholder="例如：店长" class="glass-input w-full text-[13.5px]" />
-        </div>
-      ` : ''}
-      <div>
-        <label class="field-label">账号（3-40 位字母、数字或 . _ @ -）*</label>
-        <input name="username" required autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input w-full text-[13.5px]" />
-      </div>
-      <div>
-        <label class="field-label">密码（至少 6 位）*</label>
-        <input name="password" type="password" required minlength="6" autocomplete="${isReg ? 'new-password' : 'current-password'}" placeholder="请输入密码" class="glass-input w-full text-[13.5px]" />
-      </div>
-      <button type="submit" id="cloud-auth-submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isReg ? '创建门店并登录' : '登录并同步门店数据'}</button>
-      <p class="text-[11.5px] text-center leading-relaxed" style="color: var(--muted);">登录后任意设备使用账号密码即可拉取同一门店数据；店长可创建只读员工账号。</p>
-    `;
-    showModal();
-    refreshIcons();
+    if (typeof closeModal === 'function') closeModal();
+    showAuthGate(__cloudAuthTab);
     return;
   }
 
@@ -473,9 +1117,11 @@ function openCloudSyncModal(initialTab) {
           </div>
           <p class="text-[12px] mt-0.5" style="color: var(--muted);">账号：${escapeHtml(user.displayName || user.username)}（${escapeHtml(user.username || '')}）</p>
         </div>
-        <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">v${Number(cfg.dataVersion || 0)}</span>
+        <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">${cfg.syncMode === 'incremental' ? '增量 ' : ''}v${Number(cfg.dataVersion || 0)}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
+      ${owner && cfg.pendingPush && cfg.conflictVersion > 0 ? `<p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请先拉取最新数据或点击推送覆盖。</p>` : ''}
+      ${owner && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
       ${!owner ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>
 
@@ -487,7 +1133,7 @@ function openCloudSyncModal(initialTab) {
       </button>
       ${owner ? `
         <button type="button" data-action="cloud-push" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13px] font-semibold text-white inline-flex items-center justify-center gap-1.5">
-          <i data-lucide="cloud-upload" class="w-4 h-4"></i> 推送当前数据
+          <i data-lucide="cloud-upload" class="w-4 h-4"></i> ${cfg.pendingPush ? '立即补传' : '推送当前数据'}
         </button>
       ` : ''}
     </div>
@@ -503,37 +1149,12 @@ function openCloudSyncModal(initialTab) {
         </button>
       </div>
 
-      <div class="variant-editor-card space-y-2">
-        <div class="flex items-center justify-between">
-          <p class="text-[13px] font-bold">门店成员与角色</p>
-          <button type="button" data-action="cloud-refresh-members" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1" style="color: var(--accent-deep);">
-            <i data-lucide="refresh-cw" class="w-3 h-3"></i> 刷新
-          </button>
-        </div>
-        <div id="cloud-members-list">${renderCloudMembersHtml(__cloudCachedMembers, user.userId)}</div>
-        <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
-          <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增店员 / 角色账号
-        </button>
-      </div>
     ` : ''}
-
-    <div class="grid grid-cols-2 gap-2.5 pt-1">
-      <button type="button" data-action="cloud-open-change-pwd" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--ink);">修改密码</button>
-      <button type="button" data-action="cloud-logout" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold num-danger">退出云端账号</button>
-    </div>
+    <p class="text-[11.5px] text-center leading-relaxed" style="color: var(--muted);">账号、密码与成员角色管理已统一收口到「我的」页面顶部账号卡片。</p>
   `;
 
   showModal();
   refreshIcons();
-
-  if (owner) {
-    cloudListMembers().then((res) => {
-      const box = document.getElementById('cloud-members-list');
-      if (box && res.ok) {
-        box.innerHTML = renderCloudMembersHtml(res.members, user.userId);
-      }
-    });
-  }
 }
 
 function openCloudCreateMemberModal() {
@@ -569,7 +1190,7 @@ function openCloudCreateMemberModal() {
       })}
     </div>
     <div class="grid grid-cols-2 gap-2.5">
-      <button type="button" data-action="open-cloud-settings" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
       <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">创建账号</button>
     </div>
   `;
@@ -595,10 +1216,428 @@ function openCloudChangePasswordModal() {
       <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" class="glass-input w-full text-[13.5px]" />
     </div>
     <div class="grid grid-cols-2 gap-2.5">
-      <button type="button" data-action="open-cloud-settings" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
       <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">保存新密码</button>
     </div>
   `;
   showModal();
   refreshIcons();
+}
+
+function openCloudBindEmailModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  const user = cfg.user || {};
+  const currentEmail = (user.emailVerified && user.email) ? user.email : '';
+  form.dataset.mode = 'cloud-bind-email';
+  delete form.dataset.editId;
+  title.textContent = currentEmail ? '更换绑定邮箱' : '绑定邮箱';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    ${currentEmail ? `<p class="text-[12px]" style="color: var(--muted);">当前已绑定：${escapeHtml(currentEmail)}</p>` : `<p class="text-[12px]" style="color: var(--muted);">绑定后可用于邮箱验证码登录及找回密码。</p>`}
+    <div>
+      <label class="field-label">邮箱地址 *</label>
+      <input id="bind-email-input" name="email" type="email" required autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div>
+      <label class="field-label">邮箱验证码（6 位）*</label>
+      <div class="flex items-center gap-2">
+        <input name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code" placeholder="输入 6 位验证码" class="glass-input flex-1 text-[13.5px]" />
+        <button type="button" data-action="cloud-send-bind-email-code" class="btn-tap glass-chip px-3.5 py-2.5 rounded-full text-[12.5px] font-semibold shrink-0" style="color: var(--accent-deep);">发送验证码</button>
+      </div>
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">确认绑定</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+/* ========== 离线提示轻量条 & 启动全屏登录墙（Launch Login Gate） ========== */
+
+let __cloudOfflineMessage = '';
+let __authGateLoginMode = 'password'; // 'password' | 'email' | 'reset'
+
+function getCloudOfflineMessage() {
+  return __cloudOfflineMessage;
+}
+
+function showCloudOfflineBanner(message) {
+  __cloudOfflineMessage = String(message || '云端暂不可用，当前为离线缓存模式');
+  if (typeof activeTab !== 'undefined' && activeTab === 'profile' && typeof renderProfile === 'function') {
+    renderProfile();
+    if (typeof refreshIcons === 'function') refreshIcons();
+  }
+}
+
+function hideCloudOfflineBanner() {
+  __cloudOfflineMessage = '';
+  if (typeof activeTab !== 'undefined' && activeTab === 'profile' && typeof renderProfile === 'function') {
+    renderProfile();
+    if (typeof refreshIcons === 'function') refreshIcons();
+  }
+}
+
+function ensureAuthGateEl() {
+  let el = document.getElementById('auth-gate');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'auth-gate';
+    el.className = 'auth-gate-backdrop hidden';
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+let __authGateCountdownTimer = null;
+
+function clearAuthGateCountdown() {
+  if (__authGateCountdownTimer) {
+    clearInterval(__authGateCountdownTimer);
+    __authGateCountdownTimer = null;
+  }
+}
+
+function startAuthGateSendCountdown(btn, seconds = 60) {
+  clearAuthGateCountdown();
+  if (!btn) return;
+  let remain = seconds;
+  btn.disabled = true;
+  btn.textContent = `${remain}s 后重发`;
+  __authGateCountdownTimer = setInterval(() => {
+    remain -= 1;
+    if (!btn.isConnected || remain <= 0) {
+      clearAuthGateCountdown();
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = '发送验证码';
+      }
+      return;
+    }
+    btn.textContent = `${remain}s 后重发`;
+  }, 1000);
+}
+
+function renderAuthGate() {
+  clearAuthGateCountdown();
+  const el = ensureAuthGateEl();
+  const isReg = __authGateTab === 'register';
+  const loginMode = isReg ? 'password' : (__authGateLoginMode || 'password');
+  const submitLabel = isReg
+    ? '创建门店并登录'
+    : (loginMode === 'reset' ? '重置密码' : '登录并同步门店数据');
+
+  el.innerHTML = `
+    <div class="auth-gate-card">
+      <div class="text-center mb-5">
+        <div class="auth-gate-brand-icon">
+          <i data-lucide="coffee" class="w-7 h-7"></i>
+        </div>
+        <h1 class="text-[20px] font-bold tracking-tight">Tea Space</h1>
+        <p class="text-[12.5px] mt-1" style="color: var(--muted);">门店云同步 · 请登录以管理门店数据</p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-full mb-4" style="background: rgba(120,120,128,0.14);">
+        <button type="button" data-gate-action="tab" data-tab="login" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${!isReg ? 'glass-pill-btn text-white' : ''}" ${isReg ? 'style="color: var(--muted);"' : ''}>账号登录</button>
+        <button type="button" data-gate-action="tab" data-tab="register" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${isReg ? 'glass-pill-btn text-white' : ''}" ${!isReg ? 'style="color: var(--muted);"' : ''}>创建门店（店长）</button>
+      </div>
+
+      <div id="auth-gate-error" class="hidden mb-3 px-3 py-2 rounded-2xl text-[12.5px] font-medium" style="color: #C81E1E; background: rgba(239, 68, 68, 0.12);"></div>
+
+      <form id="auth-gate-form" class="space-y-3">
+        ${isReg ? `
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">门店名称 *</label>
+            <input name="storeName" required placeholder="例如：南岸奶茶铺" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">店长昵称 *</label>
+            <input name="displayName" required placeholder="例如：店长" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">账号（3-40 位字母、数字或 . _ @ -）*</label>
+            <input name="username" required autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 6 位）*</label>
+            <input name="password" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入密码" class="glass-input" />
+          </div>
+        ` : loginMode === 'password' ? `
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">账号（3-40 位字母、数字或 . _ @ -）*</label>
+            <input name="username" required autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 6 位）*</label>
+            <input name="password" type="password" required minlength="6" autocomplete="current-password" placeholder="请输入密码" class="glass-input" />
+          </div>
+          <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
+            <button type="button" data-gate-action="mode" data-mode="email" class="btn-tap underline">邮箱验证码登录</button>
+            <button type="button" data-gate-action="mode" data-mode="reset" class="btn-tap underline">忘记密码？</button>
+          </div>
+        ` : loginMode === 'email' ? `
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">已绑定邮箱 *</label>
+            <input name="email" type="email" required autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">6 位验证码 *</label>
+            <div class="flex gap-2">
+              <input name="code" required inputmode="numeric" maxlength="6" placeholder="请输入验证码" class="glass-input flex-1" />
+              <button type="button" id="auth-gate-send-code" data-gate-action="send-code" data-purpose="login" class="btn-tap shrink-0 px-3.5 rounded-full text-[12px] font-semibold" style="background: rgba(120,120,128,0.16); color: var(--text);">发送验证码</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
+            <button type="button" data-gate-action="mode" data-mode="password" class="btn-tap underline">返回密码登录</button>
+            <button type="button" data-gate-action="mode" data-mode="reset" class="btn-tap underline">忘记密码？</button>
+          </div>
+        ` : `
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">已绑定邮箱 *</label>
+            <input name="email" type="email" required autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">6 位验证码 *</label>
+            <div class="flex gap-2">
+              <input name="code" required inputmode="numeric" maxlength="6" placeholder="请输入验证码" class="glass-input flex-1" />
+              <button type="button" id="auth-gate-send-code" data-gate-action="send-code" data-purpose="reset" class="btn-tap shrink-0 px-3.5 rounded-full text-[12px] font-semibold" style="background: rgba(120,120,128,0.16); color: var(--text);">发送验证码</button>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">新密码（至少 6 位）*</label>
+            <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入新密码" class="glass-input" />
+          </div>
+          <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
+            <button type="button" data-gate-action="mode" data-mode="password" class="btn-tap underline">返回密码登录</button>
+            <button type="button" data-gate-action="mode" data-mode="email" class="btn-tap underline">邮箱验证码登录</button>
+          </div>
+        `}
+        <button type="submit" id="auth-gate-submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white mt-1">${submitLabel}</button>
+      </form>
+
+      <p class="text-[11.5px] text-center leading-relaxed mt-3" style="color: var(--muted);">${loginMode === 'email' ? '需先在「个人 → 账号安全」绑定邮箱后方可使用验证码登录。' : loginMode === 'reset' ? '重置成功后将失效旧会话，请使用新密码重新登录。' : '登录后任意设备使用账号密码即可拉取同一门店数据；店长可创建只读员工账号。'}</p>
+    </div>
+    <button type="button" data-gate-action="skip" class="auth-gate-skip-btn">暂不登录，离线查看本地数据</button>
+  `;
+
+  el.querySelectorAll('[data-gate-action="tab"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      __authGateRequestSeq += 1;
+      __authGateTab = btn.dataset.tab === 'register' ? 'register' : 'login';
+      if (__authGateTab === 'login' && !__authGateLoginMode) __authGateLoginMode = 'password';
+      renderAuthGate();
+    });
+  });
+
+  el.querySelectorAll('[data-gate-action="mode"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      __authGateRequestSeq += 1;
+      const m = btn.dataset.mode;
+      __authGateLoginMode = (m === 'email' || m === 'reset') ? m : 'password';
+      renderAuthGate();
+    });
+  });
+
+  const sendCodeBtn = el.querySelector('[data-gate-action="send-code"]');
+  if (sendCodeBtn) {
+    sendCodeBtn.addEventListener('click', () => {
+      const errBox = el.querySelector('#auth-gate-error');
+      const emailInput = el.querySelector('input[name="email"]');
+      const email = String(emailInput ? emailInput.value : '').trim();
+      const purpose = sendCodeBtn.dataset.purpose || 'login';
+      const showErr = (msg) => {
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.classList.remove('hidden');
+        }
+      };
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        showErr('请先输入有效的邮箱地址');
+        return;
+      }
+      if (errBox) errBox.classList.add('hidden');
+      sendCodeBtn.disabled = true;
+      sendCodeBtn.textContent = '发送中…';
+      cloudSendEmailCode(email, purpose, CLOUD_DEFAULT_API_URL).then((res) => {
+        if (!res.ok) {
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = '发送验证码';
+          showErr(res.error || '验证码发送失败');
+          return;
+        }
+        startAuthGateSendCountdown(sendCodeBtn, 60);
+        if (typeof showToast === 'function') showToast(res.message || '验证码已发送，请查收邮件');
+      }).catch(() => {
+        sendCodeBtn.disabled = false;
+        sendCodeBtn.textContent = '发送验证码';
+        showErr('网络请求失败，请稍后重试');
+      });
+    });
+  }
+
+  const skipBtn = el.querySelector('[data-gate-action="skip"]');
+  if (skipBtn) {
+    skipBtn.addEventListener('click', () => {
+      __authGateRequestSeq += 1;
+      clearAuthGateCountdown();
+      setOfflineGuestMode(true);
+      hideAuthGate();
+      showCloudOfflineBanner('当前为离线查看模式（未登录云端）');
+      if (typeof render === 'function') render();
+    });
+  }
+
+  const form = el.querySelector('#auth-gate-form');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const seq = ++__authGateRequestSeq;
+      const errBox = el.querySelector('#auth-gate-error');
+      const submitBtn = el.querySelector('#auth-gate-submit');
+      const defaultSubmitLabel = submitBtn ? submitBtn.textContent : '';
+      const fd = new FormData(form);
+      const showErr = (msg) => {
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.classList.remove('hidden');
+        }
+      };
+      if (errBox) errBox.classList.add('hidden');
+      if (submitBtn) submitBtn.disabled = true;
+
+      if (!isReg && loginMode === 'reset') {
+        const email = String(fd.get('email') || '').trim();
+        const code = String(fd.get('code') || '').trim();
+        const newPassword = String(fd.get('newPassword') || '');
+        cloudResetPasswordByEmail({
+          apiUrl: CLOUD_DEFAULT_API_URL,
+          email,
+          code,
+          newPassword
+        }).then((res) => {
+          if (seq !== __authGateRequestSeq) return;
+          if (!res.ok) {
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = defaultSubmitLabel;
+            }
+            showErr(res.error || '密码重置失败');
+            return;
+          }
+          clearAuthGateCountdown();
+          __authGateLoginMode = 'password';
+          renderAuthGate();
+          if (typeof showToast === 'function') showToast(res.message || '密码已重置，请使用新密码登录');
+        }).catch(() => {
+          if (seq !== __authGateRequestSeq) return;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = defaultSubmitLabel;
+          }
+          showErr('网络请求失败，请稍后重试');
+        });
+        return;
+      }
+
+      const req = isReg
+        ? cloudRegisterOwner({
+            apiUrl: CLOUD_DEFAULT_API_URL,
+            storeName: String(fd.get('storeName') || '').trim(),
+            displayName: String(fd.get('displayName') || '').trim(),
+            username: String(fd.get('username') || '').trim(),
+            password: String(fd.get('password') || ''),
+            deferHideAuthGate: true
+          })
+        : (loginMode === 'email'
+            ? cloudLoginByEmailCode({
+                apiUrl: CLOUD_DEFAULT_API_URL,
+                email: String(fd.get('email') || '').trim(),
+                code: String(fd.get('code') || '').trim(),
+                deferHideAuthGate: true
+              })
+            : cloudLogin({
+                apiUrl: CLOUD_DEFAULT_API_URL,
+                username: String(fd.get('username') || '').trim(),
+                password: String(fd.get('password') || ''),
+                deferHideAuthGate: true
+              }));
+
+      req.then((res) => {
+        if (seq !== __authGateRequestSeq) return;
+        if (!res.ok) {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = defaultSubmitLabel;
+          }
+          showErr(res.error || '登录失败，请检查输入或网络');
+          return;
+        }
+        clearAuthGateCountdown();
+        if (!isReg) {
+          if (submitBtn) submitBtn.textContent = '正在同步门店数据…';
+          cloudIncrementalPull().then((pullRes) => {
+            if (seq !== __authGateRequestSeq) return;
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = defaultSubmitLabel;
+            }
+            applyReadOnlyChrome();
+            hideAuthGate();
+            if (typeof render === 'function') render();
+            if (typeof showToast === 'function') {
+              showToast(pullRes.ok && pullRes.hasPayload ? `已登录并同步门店数据（v${pullRes.dataVersion || 0}）` : '登录成功（云端暂无历史数据）');
+            }
+          }).catch(() => {
+            if (seq !== __authGateRequestSeq) return;
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = defaultSubmitLabel;
+            }
+            applyReadOnlyChrome();
+            hideAuthGate();
+            if (typeof render === 'function') render();
+            if (typeof showToast === 'function') showToast('登录成功（云端数据拉取稍后可重试）');
+          });
+        } else {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = defaultSubmitLabel;
+          }
+          applyReadOnlyChrome();
+          hideAuthGate();
+          if (typeof render === 'function') render();
+          if (typeof showToast === 'function') showToast('门店已创建并登录');
+        }
+      }).catch(() => {
+        if (seq !== __authGateRequestSeq) return;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = defaultSubmitLabel;
+        }
+        showErr('网络请求失败，请稍后重试');
+      });
+    });
+  }
+
+  if (typeof refreshIcons === 'function') refreshIcons();
+}
+
+function showAuthGate(tab) {
+  if (tab === 'login' || tab === 'register') {
+    __authGateTab = tab;
+  }
+  const el = ensureAuthGateEl();
+  renderAuthGate();
+  el.classList.remove('hidden');
+  if (document.body) document.body.classList.add('is-auth-gate-open');
+}
+
+function hideAuthGate() {
+  const el = document.getElementById('auth-gate');
+  if (el) el.classList.add('hidden');
+  if (document.body) document.body.classList.remove('is-auth-gate-open');
 }

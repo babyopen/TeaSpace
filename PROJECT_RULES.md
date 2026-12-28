@@ -23,9 +23,10 @@
 - `js/ui.js`：通用 UI 工具（转义、Toast、弹窗、主题切换与 select 壳）
 - `js/views/recipes.js`、`inventory.js`、`expiry.js`、`profile.js`、`kb.js`、`ai.js`：各页面视图渲染与表单逻辑
 - `js/app.js`：主调度（导航、事件委托与跨页编排），不承载具体视图渲染
-- `ios-swiftui/Models.swift` & `android/ShopModels.kt`：与 `js/data.js` 字段严格 1:1 对应
+- `ios-swiftui/Models.swift`：与 `js/data.js` 字段严格 1:1 对应（iOS 纯原生 SwiftUI 为当前主力原生端）
+- `android/ShopModels.kt`：旧版原生 Kotlin 参考代码（实际 Android 出包走 `capacitor-android/` + Web）
 
-底栏锁定 4 个标签：**配方 / 仓库 / 效期 / 我的**。在「我的」页面隐藏搜索栏与右上角新增按钮。
+底栏核心 4 个主标签：**配方 / 仓库 / 效期 / 我的**；iOS 26+ 原生 `TabView` 额外将 **AI 助手** 作为独立 `role: .search` 分离入口。在「我的」页面隐藏搜索栏与右上角新增按钮。
 
 ## 3. 修改与验收流程
 

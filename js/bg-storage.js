@@ -1,5 +1,5 @@
 /**
- * bg-storage.js — 自定义背景图存储适配层（IndexedDB + localStorage 轻量首屏缓存）
+ * bg-storage.js — 自定义背景图存储适配层（按门店 storeId 隔离 IndexedDB + localStorage 轻量首屏缓存）
  * --------------------------------------------------
  * 需在 js/store.js 之前加载。
  */
@@ -7,9 +7,34 @@
 const BG_DB_NAME = 'teaspace_assets_db';
 const BG_DB_STORE = 'assets';
 const BG_DB_KEY = 'customBg';
+const BG_ACTIVE_STORE_KEY = 'teaspace_active_store_id_v1';
 
-// 旧版 IndexedDB 库名（茶铺管家时期），仅用于读取兜底与彻底清理
+// 旧版 IndexedDB 库名（茶铺管家时期），仅用于读取兜底，不做破坏性清空
 const LEGACY_BG_DB_NAMES = ['chapu_assets_db'];
+
+function sanitizeBgStoreId(storeId) {
+  const clean = String(storeId || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  return clean || 'guest';
+}
+
+function getCurrentBgStoreId() {
+  if (typeof getActiveStoreId === 'function') {
+    return sanitizeBgStoreId(getActiveStoreId());
+  }
+  try {
+    return sanitizeBgStoreId(localStorage.getItem(BG_ACTIVE_STORE_KEY) || 'guest');
+  } catch (e) {
+    return 'guest';
+  }
+}
+
+function getBgDbKey(storeId) {
+  return `${BG_DB_KEY}:${sanitizeBgStoreId(storeId || getCurrentBgStoreId())}`;
+}
+
+function getBgLocalKey(storeId) {
+  return `teaspace_bg_${sanitizeBgStoreId(storeId || getCurrentBgStoreId())}_v1`;
+}
 
 function openBgDb(dbName) {
   return new Promise((resolve, reject) => {
@@ -33,15 +58,16 @@ function openBgDb(dbName) {
   });
 }
 
-function writeCustomBgToIDB(dataUrl, dbName) {
+function writeCustomBgToIDB(dataUrl, dbName, storeId) {
+  const key = dbName && dbName !== BG_DB_NAME ? BG_DB_KEY : getBgDbKey(storeId);
   return openBgDb(dbName || BG_DB_NAME).then(db => new Promise((resolve, reject) => {
     try {
       const tx = db.transaction(BG_DB_STORE, 'readwrite');
       const store = tx.objectStore(BG_DB_STORE);
       if (dataUrl) {
-        store.put(dataUrl, BG_DB_KEY);
+        store.put(dataUrl, key);
       } else {
-        store.delete(BG_DB_KEY);
+        store.delete(key);
       }
       tx.oncomplete = () => {
         db.close();
@@ -59,27 +85,25 @@ function writeCustomBgToIDB(dataUrl, dbName) {
 }
 
 function clearLegacyCustomBgStorage() {
+  // 仅清理旧版全局背景键；保留其他门店沙盒不受影响
   for (const legacyKey of LEGACY_BG_STORAGE_KEYS || []) {
     if (!legacyKey || legacyKey === BG_STORAGE_KEY) continue;
     try {
       localStorage.removeItem(legacyKey);
     } catch (e) {}
   }
-  for (const legacyName of LEGACY_BG_DB_NAMES || []) {
-    if (!legacyName || legacyName === BG_DB_NAME) continue;
-    writeCustomBgToIDB('', legacyName).catch(() => {});
-  }
 }
 
-function readCustomBgFromIDB() {
+function readCustomBgFromIDB(storeId) {
+  const sid = sanitizeBgStoreId(storeId || getCurrentBgStoreId());
   if (typeof state !== 'undefined' && state && state.settings && state.settings.customBgCleared) {
     return Promise.resolve('');
   }
-  const readFrom = (dbName) => new Promise((resolve, reject) => {
+  const readKeyFrom = (dbName, key) => new Promise((resolve, reject) => {
     openBgDb(dbName).then(db => new Promise((res, rej) => {
       try {
         const tx = db.transaction(BG_DB_STORE, 'readonly');
-        const req = tx.objectStore(BG_DB_STORE).get(BG_DB_KEY);
+        const req = tx.objectStore(BG_DB_STORE).get(key);
         req.onsuccess = () => {
           db.close();
           res(sanitizeAvatarDataUrl(req.result));
@@ -95,24 +119,32 @@ function readCustomBgFromIDB() {
     })).then(resolve, reject);
   });
 
-  return readFrom(BG_DB_NAME).then(result => {
+  return readKeyFrom(BG_DB_NAME, getBgDbKey(sid)).then(result => {
     if (result) return result;
-    // 旧库兜底：茶铺管家时期的 chapu_assets_db（仅当用户未主动清除背景时）
-    const legacyNames = LEGACY_BG_DB_NAMES || [];
-    let chain = Promise.resolve('');
-    for (const legacyName of legacyNames) {
-      if (!legacyName || legacyName === BG_DB_NAME) continue;
-      chain = chain.then(prev => (prev ? prev : readFrom(legacyName).catch(() => '')));
-    }
-    return chain;
+    // 仅 guest 沙盒允许只读兜底旧版全局背景图，避免新门店串用旧门店背景
+    if (sid !== 'guest') return '';
+    return readKeyFrom(BG_DB_NAME, BG_DB_KEY).catch(() => '').then(legacyCurrent => {
+      if (legacyCurrent) return legacyCurrent;
+      const legacyNames = LEGACY_BG_DB_NAMES || [];
+      let chain = Promise.resolve('');
+      for (const legacyName of legacyNames) {
+        if (!legacyName || legacyName === BG_DB_NAME) continue;
+        chain = chain.then(prev => (prev ? prev : readKeyFrom(legacyName, BG_DB_KEY).catch(() => '')));
+      }
+      return chain;
+    });
   });
 }
 
-function readCustomBgFromLocalStorage() {
+function readCustomBgFromLocalStorage(storeId) {
+  const sid = sanitizeBgStoreId(storeId || getCurrentBgStoreId());
+  const scopedKey = getBgLocalKey(sid);
   try {
+    const scoped = sanitizeAvatarDataUrl(localStorage.getItem(scopedKey));
+    if (scoped) return scoped;
+    if (sid !== 'guest') return '';
     const current = sanitizeAvatarDataUrl(localStorage.getItem(BG_STORAGE_KEY));
     if (current) return current;
-    // 旧版背景图键仅作只读兜底，不再回写 localStorage
     for (const legacyKey of LEGACY_BG_STORAGE_KEYS || []) {
       if (!legacyKey || legacyKey === BG_STORAGE_KEY) continue;
       const legacy = sanitizeAvatarDataUrl(localStorage.getItem(legacyKey));
@@ -125,24 +157,26 @@ function readCustomBgFromLocalStorage() {
   }
 }
 
-function saveCustomBg(dataUrl) {
+function saveCustomBg(dataUrl, storeId) {
+  const sid = sanitizeBgStoreId(storeId || getCurrentBgStoreId());
+  const scopedKey = getBgLocalKey(sid);
   const safe = sanitizeAvatarDataUrl(dataUrl);
-  // 任何主动写入/清除背景图操作都同步清理旧版键和旧库，彻底杜绝旧背景复活
-  clearLegacyCustomBgStorage();
-  // 同步写入一份轻量首屏缓存到 localStorage（<= 1.2MB），用于 <head> 零闪烁渲染
+  if (sid === 'guest') {
+    clearLegacyCustomBgStorage();
+  }
   let lsOk = false;
   try {
     if (safe && safe.length <= 1.2 * 1024 * 1024) {
-      localStorage.setItem(BG_STORAGE_KEY, safe);
-      lsOk = localStorage.getItem(BG_STORAGE_KEY) === safe;
+      localStorage.setItem(scopedKey, safe);
+      lsOk = localStorage.getItem(scopedKey) === safe;
     } else {
-      localStorage.removeItem(BG_STORAGE_KEY);
+      localStorage.removeItem(scopedKey);
       lsOk = !safe;
     }
   } catch (e) {
     console.warn('[teaspace] 背景图同步缓存写入 localStorage 跳过:', e);
   }
-  return writeCustomBgToIDB(safe)
+  return writeCustomBgToIDB(safe, BG_DB_NAME, sid)
     .then(() => ({ ok: true, localStorageOk: lsOk, idbOk: true }))
     .catch((err) => {
       console.warn('[teaspace] 背景图写入 IndexedDB 失败:', err);

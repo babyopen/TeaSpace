@@ -4,7 +4,7 @@
  * 依赖要求：
  * 1. @cloudbase/node-sdk 4.x
  * 2. 云函数配置 -> 环境变量 -> 开启「API Key 设置」（自动注入 CLOUDBASE_APIKEY）
- * 3. 文档型数据库需提前创建 4 个集合：stores, users, sessions, store_snapshots
+ * 3. 文档型数据库需提前创建 5 个集合：stores, users, sessions, store_snapshots, store_items（用于第三阶段按条目增量同步）
  *
  * 角色权限：
  * - owner（店长）：全部读写权限，可创建/管理店员账号、修改门店名称、推送数据快照
@@ -13,15 +13,41 @@
 
 const crypto = require('crypto');
 const tcb = require('@cloudbase/node-sdk');
+const nodemailer = require('nodemailer');
 
 const app = tcb.init({
   env: tcb.SYMBOL_CURRENT_ENV
 });
 const db = app.database();
 
-const COLLECTIONS = ['stores', 'users', 'sessions', 'store_snapshots'];
+const COLLECTIONS = ['stores', 'users', 'sessions', 'store_snapshots', 'store_items', 'email_codes'];
+const EMAIL_CODE_TTL_MS = 10 * 60 * 1000; // 10 分钟
+const EMAIL_CODE_COOLDOWN_MS = 60 * 1000; // 60 秒发送冷却
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const VALID_EMAIL_PURPOSES = new Set(['bind', 'reset', 'login']);
+const SYNC_ENTITY_CONFIG = [
+  { key: 'recipes', entityType: 'recipe' },
+  { key: 'inventory', entityType: 'inventory' },
+  { key: 'batches', entityType: 'batch' },
+  { key: 'sopDocs', entityType: 'sopDoc' },
+  { key: 'stocktakeLogs', entityType: 'stocktakeLog' }
+];
+const VALID_ENTITY_TYPES = new Set(['recipe', 'inventory', 'batch', 'sopDoc', 'stocktakeLog', 'settings']);
+const SYNC_PAGE_SIZE = 500;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 天
 const VALID_ROLES = new Set(['owner', 'viewer']);
+const FEIE_REGION_URLS = {
+  cn: 'https://api.feieyun.cn/Api/Open/',
+  intl: 'https://api.de.feieyun.com:443/Api/Open/'
+};
+
+function resolveFeieApiUrl(input) {
+  const region = String((input && input.region) || '').trim().toLowerCase();
+  if (region && FEIE_REGION_URLS[region]) {
+    return FEIE_REGION_URLS[region];
+  }
+  return String((input && input.apiUrl) || process.env.FEIE_API_URL || FEIE_REGION_URLS.intl).trim();
+}
 
 const CORS_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -44,6 +70,95 @@ function normalizeUsername(raw) {
 
 function isValidUsername(u) {
   return /^[a-z0-9._@-]{3,40}$/.test(u);
+}
+
+function normalizeEmail(raw) {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120;
+}
+
+function generateEmailCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function getSmtpTransporter() {
+  const host = String(process.env.SMTP_HOST || '').trim();
+  const portRaw = Number(process.env.SMTP_PORT || 465);
+  const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 465;
+  const secureEnv = String(process.env.SMTP_SECURE || '').trim().toLowerCase();
+  const secure = secureEnv === 'true' || secureEnv === '1'
+    ? true
+    : (secureEnv === 'false' || secureEnv === '0' ? false : port === 465);
+  const user = String(process.env.SMTP_USER || '').trim();
+  const pass = String(process.env.SMTP_PASS || '').trim();
+  if (!host || !user || !pass) {
+    return { error: '云端未配置 SMTP_HOST / SMTP_USER / SMTP_PASS 环境变量' };
+  }
+  const fromName = String(process.env.SMTP_FROM_NAME || 'Tea Space').trim() || 'Tea Space';
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000
+  });
+  return { transporter, from: `"${fromName.replace(/["\r\n]/g, '')}" <${user}>` };
+}
+
+async function sendVerificationEmail(toEmail, code, purpose) {
+  const smtp = getSmtpTransporter();
+  if (smtp.error) {
+    throw new Error(smtp.error);
+  }
+  const purposeLabel = purpose === 'bind'
+    ? '绑定邮箱'
+    : (purpose === 'reset' ? '重置登录密码' : '邮箱验证码登录');
+  await smtp.transporter.sendMail({
+    from: smtp.from,
+    to: toEmail,
+    subject: `【Tea Space】${purposeLabel}验证码：${code}`,
+    text: `您正在进行「${purposeLabel}」操作，验证码为：${code}（10 分钟内有效）。如非本人操作，请忽略此邮件。`,
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6;color:#222;"><p>您正在进行 <strong>${purposeLabel}</strong> 操作，验证码为：</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#C86D2D;margin:16px 0;">${code}</p><p style="font-size:13px;color:#666;">验证码 10 分钟内有效。如非本人操作，请忽略此邮件。</p></div>`
+  });
+}
+
+async function verifyAndConsumeEmailCode(email, purpose, code) {
+  const cleanCode = String(code || '').trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return { ok: false, error: '请输入 6 位数字验证码', statusCode: 400 };
+  }
+  const res = await db.collection('email_codes')
+    .where({ email, purpose, used: false })
+    .orderBy('createdAt', 'desc')
+    .limit(1)
+    .get();
+  const record = (res.data && res.data[0]) || null;
+  if (!record) {
+    return { ok: false, error: '验证码不存在或已使用，请重新获取', statusCode: 400 };
+  }
+  if (record.expiresAt && Date.parse(record.expiresAt) < Date.now()) {
+    await db.collection('email_codes').doc(record._id).update({ used: true }).catch(() => {});
+    return { ok: false, error: '验证码已过期，请重新获取', statusCode: 400 };
+  }
+  const attempts = Number(record.attempts || 0);
+  if (attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+    await db.collection('email_codes').doc(record._id).update({ used: true }).catch(() => {});
+    return { ok: false, error: '错误次数过多，请重新获取验证码', statusCode: 429 };
+  }
+  const expected = Buffer.from(String(record.codeHash || ''), 'hex');
+  const actual = Buffer.from(sha256Hex(cleanCode), 'hex');
+  const match = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  if (!match) {
+    await db.collection('email_codes').doc(record._id).update({ attempts: attempts + 1 }).catch(() => {});
+    return { ok: false, error: '验证码不正确', statusCode: 400 };
+  }
+  await db.collection('email_codes').doc(record._id).update({ used: true, usedAt: nowIso() }).catch(() => {});
+  return { ok: true, record };
 }
 
 function hashPassword(password, saltHex) {
@@ -71,6 +186,8 @@ function sanitizeUser(doc) {
     username: doc.username,
     displayName: doc.displayName || doc.username,
     role: doc.role,
+    email: doc.email || '',
+    emailVerified: Boolean(doc.emailVerified),
     active: doc.active !== false,
     createdAt: doc.createdAt || '',
     updatedAt: doc.updatedAt || ''
@@ -117,9 +234,10 @@ function parseInput(event) {
     data = event.body;
   }
 
-  // 支持从 HTTP Authorization: Bearer <token> 读取 token
+  // 支持从 HTTP Authorization: Bearer <token>（大小写不敏感）读取 token
   const headers = event.headers || {};
-  const authHeader = headers.authorization || headers.Authorization || '';
+  const authKey = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization');
+  const authHeader = (authKey && headers[authKey]) || '';
   if (!data.token && typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
     data = { ...data, token: authHeader.slice(7).trim() };
   }
@@ -202,7 +320,8 @@ exports.main = async (event) => {
       return formatResponse({
         ok: true,
         service: 'teaspace-api',
-        version: '2.0.0',
+        version: '2.3.0',
+        capabilities: ['snapshot', 'incrementalSync', 'feieProxy', 'bindPrinter', 'emailAuth'],
         collections: COLLECTIONS,
         time: nowIso()
       }, 200, httpMode);
@@ -301,6 +420,161 @@ exports.main = async (event) => {
       }, 200, httpMode);
     }
 
+    // 3b. 发送邮箱验证码（bind 需登录，reset/login 免登录）
+    if (action === 'sendEmailCode') {
+      const purpose = String(input.purpose || '').trim();
+      const email = normalizeEmail(input.email);
+      if (!VALID_EMAIL_PURPOSES.has(purpose)) {
+        return formatResponse({ ok: false, error: '无效的验证码用途' }, 400, httpMode);
+      }
+      if (!isValidEmail(email)) {
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+      }
+
+      let targetUserId = '';
+      if (purpose === 'bind') {
+        const bindAuth = await requireAuth(input.token);
+        if (bindAuth.error) {
+          return formatResponse({ ok: false, error: bindAuth.error }, bindAuth.statusCode, httpMode);
+        }
+        targetUserId = bindAuth.user.userId;
+        const existRes = await db.collection('users')
+          .where({ email, emailVerified: true })
+          .limit(5)
+          .get();
+        const takenByOther = (existRes.data || []).some((u) => u.userId !== bindAuth.user.userId);
+        if (takenByOther) {
+          return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
+        }
+      }
+
+      // 60 秒发送冷却
+      const lastRes = await db.collection('email_codes')
+        .where({ email, purpose })
+        .orderBy('createdAt', 'desc')
+        .limit(1)
+        .get()
+        .catch(() => ({ data: [] }));
+      const last = (lastRes.data || [])[0];
+      if (last && last.createdAt) {
+        const elapsed = Date.now() - Date.parse(last.createdAt);
+        if (Number.isFinite(elapsed) && elapsed < EMAIL_CODE_COOLDOWN_MS) {
+          const waitSec = Math.max(1, Math.ceil((EMAIL_CODE_COOLDOWN_MS - elapsed) / 1000));
+          return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode);
+        }
+      }
+
+      if (purpose === 'reset' || purpose === 'login') {
+        const uRes = await db.collection('users')
+          .where({ email, emailVerified: true })
+          .limit(1)
+          .get();
+        const target = (uRes.data || [])[0];
+        if (!target) {
+          // 防枚举：统一返回成功文案，不实际发信
+          return formatResponse({ ok: true, message: '若该邮箱已绑定账号，验证码已发送至邮箱' }, 200, httpMode);
+        }
+        targetUserId = target.userId;
+      }
+
+      const code = generateEmailCode();
+      const now = nowIso();
+      const addRes = await db.collection('email_codes').add({
+        email,
+        purpose,
+        userId: targetUserId || '',
+        codeHash: sha256Hex(code),
+        attempts: 0,
+        used: false,
+        createdAt: now,
+        expiresAt: new Date(Date.now() + EMAIL_CODE_TTL_MS).toISOString()
+      });
+
+      try {
+        await sendVerificationEmail(email, code, purpose);
+      } catch (mailErr) {
+        if (addRes && addRes.id) {
+          await db.collection('email_codes').doc(addRes.id).remove().catch(() => {});
+        }
+        console.error('[teaspace-api] sendVerificationEmail failed:', mailErr && mailErr.message ? mailErr.message : mailErr);
+        return formatResponse({ ok: false, error: '验证码邮件发送失败，请检查 SMTP 配置或稍后重试' }, 500, httpMode);
+      }
+
+      return formatResponse({
+        ok: true,
+        message: purpose === 'bind' ? '验证码已发送至邮箱，请注意查收' : '若该邮箱已绑定账号，验证码已发送至邮箱'
+      }, 200, httpMode);
+    }
+
+    // 3c. 通过邮箱验证码重置密码（免登录）
+    if (action === 'resetPasswordByEmail') {
+      const email = normalizeEmail(input.email);
+      const newPassword = String(input.newPassword || '');
+      if (!isValidEmail(email)) {
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+      }
+      if (newPassword.length < 6) {
+        return formatResponse({ ok: false, error: '新密码长度至少 6 位' }, 400, httpMode);
+      }
+      const uRes = await db.collection('users')
+        .where({ email, emailVerified: true })
+        .limit(1)
+        .get();
+      const user = (uRes.data || [])[0];
+      if (!user) {
+        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 400, httpMode);
+      }
+      const verify = await verifyAndConsumeEmailCode(email, 'reset', input.code);
+      if (!verify.ok) {
+        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+      }
+      const { salt, hash } = hashPassword(newPassword);
+      await db.collection('users').doc(user._id).update({
+        passwordSalt: salt,
+        passwordHash: hash,
+        updatedAt: nowIso()
+      });
+      // 重置密码后失效该账号全部旧会话
+      await db.collection('sessions').where({ userId: user.userId }).remove().catch(() => {});
+      return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode);
+    }
+
+    // 3d. 通过邮箱验证码直接登录（免登录）
+    if (action === 'loginByEmailCode') {
+      const email = normalizeEmail(input.email);
+      if (!isValidEmail(email)) {
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+      }
+      const verify = await verifyAndConsumeEmailCode(email, 'login', input.code);
+      if (!verify.ok) {
+        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+      }
+      const uRes = await db.collection('users')
+        .where({ email, emailVerified: true })
+        .limit(1)
+        .get();
+      const user = (uRes.data || [])[0];
+      if (!user) {
+        return formatResponse({ ok: false, error: '该邮箱尚未绑定账号' }, 401, httpMode);
+      }
+      if (user.active === false) {
+        return formatResponse({ ok: false, error: '该账号已被停用' }, 403, httpMode);
+      }
+      const sRes = await db.collection('stores').where({ storeId: user.storeId }).limit(1).get();
+      const store = (sRes.data || [])[0];
+      if (!store) {
+        return formatResponse({ ok: false, error: '所属门店不存在' }, 404, httpMode);
+      }
+      const session = await createSession(user);
+      return formatResponse({
+        ok: true,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        store: sanitizeStore(store),
+        user: sanitizeUser(user)
+      }, 200, httpMode);
+    }
+
     // ===== 以下接口均需登录 =====
     const auth = await requireAuth(input.token);
     if (auth.error) {
@@ -341,6 +615,36 @@ exports.main = async (event) => {
       return formatResponse({ ok: true }, 200, httpMode);
     }
 
+    // 6b. 绑定或更换已验证邮箱（需登录）
+    if (action === 'bindEmail') {
+      const email = normalizeEmail(input.email);
+      if (!isValidEmail(email)) {
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+      }
+      const existRes = await db.collection('users')
+        .where({ email, emailVerified: true })
+        .limit(5)
+        .get();
+      const takenByOther = (existRes.data || []).some((u) => u.userId !== auth.user.userId);
+      if (takenByOther) {
+        return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
+      }
+      const verify = await verifyAndConsumeEmailCode(email, 'bind', input.code);
+      if (!verify.ok) {
+        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+      }
+      const updatedAt = nowIso();
+      await db.collection('users').doc(auth.user._id).update({
+        email,
+        emailVerified: true,
+        updatedAt
+      });
+      return formatResponse({
+        ok: true,
+        user: sanitizeUser({ ...auth.user, email, emailVerified: true, updatedAt })
+      }, 200, httpMode);
+    }
+
     // 7. 拉取门店云端数据快照（所有角色可读）
     if (action === 'pullData') {
       const snapRes = await db.collection('store_snapshots')
@@ -359,6 +663,102 @@ exports.main = async (event) => {
       }, 200, httpMode);
     }
 
+    // 7a. 按条目增量拉取（第三阶段；首次调用会自动从旧版 store_snapshots 无痛迁移）
+    if (action === 'syncPull') {
+      const storeId = auth.store.storeId;
+      const rawSince = Number(input.sinceRev || 0);
+      const sinceRev = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+      const limitRaw = Number(input.limit || SYNC_PAGE_SIZE);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(SYNC_PAGE_SIZE, Math.floor(limitRaw))) : SYNC_PAGE_SIZE;
+
+      let seededFromSnapshot = false;
+      if (sinceRev === 0) {
+        const existingCheck = await db.collection('store_items').where({ storeId }).limit(1).get();
+        const hasItems = existingCheck.data && existingCheck.data.length > 0;
+        if (!hasItems) {
+          const snapRes = await db.collection('store_snapshots').where({ storeId }).limit(1).get();
+          const snap = (snapRes.data && snapRes.data[0]) || null;
+          if (snap && snap.payload && typeof snap.payload === 'object') {
+            const seedRev = Math.max(1, Number(snap.dataVersion || auth.store.dataVersion || 1));
+            const seedAt = snap.updatedAt || nowIso();
+            const seedBy = snap.updatedBy || 'system-migration';
+            const seedDocs = [];
+            for (const cfg of SYNC_ENTITY_CONFIG) {
+              const arr = Array.isArray(snap.payload[cfg.key]) ? snap.payload[cfg.key] : [];
+              for (const item of arr) {
+                if (!item || typeof item !== 'object' || !item.id) continue;
+                seedDocs.push({
+                  storeId,
+                  entityType: cfg.entityType,
+                  itemId: String(item.id),
+                  data: item,
+                  deleted: false,
+                  rev: seedRev,
+                  updatedAt: seedAt,
+                  updatedBy: seedBy,
+                  clientId: 'migration'
+                });
+              }
+            }
+            if (snap.payload.settings && typeof snap.payload.settings === 'object') {
+              seedDocs.push({
+                storeId,
+                entityType: 'settings',
+                itemId: 'store_settings',
+                data: snap.payload.settings,
+                deleted: false,
+                rev: seedRev,
+                updatedAt: seedAt,
+                updatedBy: seedBy,
+                clientId: 'migration'
+              });
+            }
+            for (const doc of seedDocs) {
+              await db.collection('store_items').add(doc);
+            }
+            if (seedRev > Number(auth.store.dataVersion || 0)) {
+              await db.collection('stores').doc(auth.store._id).update({ dataVersion: seedRev, updatedAt: seedAt });
+              auth.store.dataVersion = seedRev;
+            }
+            seededFromSnapshot = seedDocs.length > 0;
+          }
+        }
+      }
+
+      const _ = db.command;
+      const itemsRes = await db.collection('store_items')
+        .where({ storeId, rev: _.gt(sinceRev) })
+        .orderBy('rev', 'asc')
+        .limit(limit + 1)
+        .get();
+      const rows = itemsRes.data || [];
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const items = pageRows.map((d) => ({
+        entityType: d.entityType,
+        itemId: d.itemId,
+        data: d.deleted ? null : (d.data || null),
+        deleted: Boolean(d.deleted),
+        rev: Number(d.rev || 0),
+        updatedAt: d.updatedAt || '',
+        updatedBy: d.updatedBy || '',
+        clientId: d.clientId || ''
+      }));
+      const lastItemRev = items.length > 0 ? items[items.length - 1].rev : sinceRev;
+      const currentRev = Math.max(Number(auth.store.dataVersion || 0), lastItemRev);
+
+      return formatResponse({
+        ok: true,
+        storeId,
+        storeName: auth.store.name,
+        currentRev,
+        nextSinceRev: lastItemRev,
+        hasMore,
+        seededFromSnapshot,
+        items
+      }, 200, httpMode);
+    }
+
     // 7b. 飞鹅云标签打印机代理（解决 Web 端 CORS 跨域；所有已登录门店成员可用）
     if (action === 'feieProxy') {
       const ALLOWED_APIS = new Set(['Open_queryPrinterStatus', 'Open_printLabelMsg']);
@@ -367,7 +767,7 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: '不支持的打印接口' }, 400, httpMode);
       }
 
-      const apiUrl = String(input.apiUrl || process.env.FEIE_API_URL || 'https://api.de.feieyun.com:443/Api/Open/').trim();
+      const apiUrl = resolveFeieApiUrl(input);
       let parsedUrl;
       try {
         parsedUrl = new URL(apiUrl);
@@ -441,6 +841,73 @@ exports.main = async (event) => {
     const ownerErr = requireOwner(auth);
     if (ownerErr) {
       return formatResponse({ ok: false, error: ownerErr.error }, ownerErr.statusCode, httpMode);
+    }
+
+    // 7c. 店长绑定飞鹅云标签打印机（使用云端环境变量 FEIE_USER / FEIE_UKEY，绝不下发到客户端）
+    if (action === 'bindPrinter') {
+      const sn = String(input.sn || '').trim();
+      const key = String(input.key || '').trim();
+      const remark = String(input.remark || auth.store.name || 'Tea Space').trim().slice(0, 40);
+      const region = String(input.region || '').trim().toLowerCase() === 'cn' ? 'cn' : 'intl';
+      if (!sn || !key) {
+        return formatResponse({ ok: false, error: '请填写打印机编号（SN）和识别码（KEY）' }, 400, httpMode);
+      }
+
+      const apiUrl = resolveFeieApiUrl({ region });
+      const user = String(process.env.FEIE_USER || '').trim();
+      const ukey = String(process.env.FEIE_UKEY || '').trim();
+      if (!user || !ukey) {
+        return formatResponse({ ok: false, error: '云端未配置 FEIE_USER 或 FEIE_UKEY 环境变量' }, 500, httpMode);
+      }
+
+      const stime = String(Math.floor(Date.now() / 1000));
+      const sig = crypto.createHash('sha1').update(`${user}${ukey}${stime}`).digest('hex');
+      const params = new URLSearchParams({
+        user,
+        stime,
+        sig,
+        apiname: 'Open_printerAddlist',
+        printerContent: `${sn}#${key}#${remark}`
+      });
+
+      let feieResp;
+      try {
+        feieResp = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+          signal: AbortSignal.timeout(8000)
+        });
+      } catch (fetchErr) {
+        if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
+          return formatResponse({ ok: false, error: '飞鹅绑定接口响应超时（超过 8 秒），请稍后重试' }, 504, httpMode);
+        }
+        throw fetchErr;
+      }
+
+      const text = await feieResp.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        return formatResponse({ ok: false, error: `飞鹅接口返回异常（HTTP ${feieResp.status}）` }, 502, httpMode);
+      }
+
+      if (json && json.ret === 0 && json.data && typeof json.data === 'object') {
+        const okList = Array.isArray(json.data.ok) ? json.data.ok : [];
+        const noList = Array.isArray(json.data.no) ? json.data.no : [];
+        if (okList.length > 0) {
+          return formatResponse({ ok: true, region, sn, msg: '打印机绑定成功' }, 200, httpMode);
+        }
+        const errDetail = noList.join('；') || json.msg || '绑定未通过，请核对 SN 和 KEY 是否正确';
+        const alreadyBound = /已添加|已经被添加|已存在|already/i.test(errDetail);
+        if (alreadyBound) {
+          return formatResponse({ ok: true, region, sn, alreadyBound: true, msg: '该打印机已在当前账号下绑定' }, 200, httpMode);
+        }
+        return formatResponse({ ok: false, error: errDetail, msg: errDetail, ret: json.ret }, 200, httpMode);
+      }
+      const errMsg = (json && json.msg) || `飞鹅返回错误码 ${json ? json.ret : feieResp.status}`;
+      return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode);
     }
 
     // 8. 修改门店名称
@@ -617,6 +1084,105 @@ exports.main = async (event) => {
       return formatResponse({
         ok: true,
         dataVersion: nextVersion,
+        updatedAt: now,
+        updatedBy
+      }, 200, httpMode);
+    }
+
+    // 13. 按条目增量推送（仅店长 owner；条目级乐观锁，不同条目互不冲突）
+    if (action === 'syncPush') {
+      const storeId = auth.store.storeId;
+      const rawChanges = Array.isArray(input.changes) ? input.changes : [];
+      if (rawChanges.length === 0) {
+        return formatResponse({
+          ok: true,
+          currentRev: Number(auth.store.dataVersion || 0),
+          applied: [],
+          conflicts: []
+        }, 200, httpMode);
+      }
+      if (rawChanges.length > 500) {
+        return formatResponse({ ok: false, error: '单次增量推送不能超过 500 条' }, 400, httpMode);
+      }
+
+      const clientId = String(input.clientId || '').trim().slice(0, 64);
+      const now = nowIso();
+      const updatedBy = auth.user.displayName || auth.user.username;
+      let nextRev = Number(auth.store.dataVersion || 0);
+      const applied = [];
+      const conflicts = [];
+
+      for (const ch of rawChanges) {
+        if (!ch || typeof ch !== 'object') continue;
+        const entityType = String(ch.entityType || '').trim();
+        const itemId = String(ch.itemId || '').trim();
+        if (!VALID_ENTITY_TYPES.has(entityType) || !itemId || itemId.length > 120) continue;
+
+        const deleted = Boolean(ch.deleted);
+        const hasBaseRev = ch.baseRev !== undefined && ch.baseRev !== null && Number.isFinite(Number(ch.baseRev));
+        const baseRev = hasBaseRev ? Number(ch.baseRev) : null;
+
+        const existRes = await db.collection('store_items')
+          .where({ storeId, entityType, itemId })
+          .limit(1)
+          .get();
+        const existing = (existRes.data && existRes.data[0]) || null;
+        const serverRev = existing ? Number(existing.rev || 0) : 0;
+
+        if (existing && baseRev !== null && serverRev > baseRev) {
+          conflicts.push({
+            entityType,
+            itemId,
+            baseRev,
+            serverItem: {
+              entityType: existing.entityType,
+              itemId: existing.itemId,
+              data: existing.deleted ? null : (existing.data || null),
+              deleted: Boolean(existing.deleted),
+              rev: serverRev,
+              updatedAt: existing.updatedAt || '',
+              updatedBy: existing.updatedBy || '',
+              clientId: existing.clientId || ''
+            }
+          });
+          continue;
+        }
+
+        nextRev += 1;
+        const docPatch = {
+          data: deleted ? null : (ch.data && typeof ch.data === 'object' ? ch.data : null),
+          deleted,
+          rev: nextRev,
+          updatedAt: now,
+          updatedBy,
+          clientId
+        };
+
+        if (existing) {
+          await db.collection('store_items').doc(existing._id).update(docPatch);
+        } else {
+          await db.collection('store_items').add({
+            storeId,
+            entityType,
+            itemId,
+            ...docPatch
+          });
+        }
+        applied.push({ entityType, itemId, rev: nextRev, deleted });
+      }
+
+      if (applied.length > 0) {
+        await db.collection('stores').doc(auth.store._id).update({
+          dataVersion: nextRev,
+          updatedAt: now
+        });
+      }
+
+      return formatResponse({
+        ok: true,
+        currentRev: nextRev,
+        applied,
+        conflicts,
         updatedAt: now,
         updatedBy
       }, 200, httpMode);

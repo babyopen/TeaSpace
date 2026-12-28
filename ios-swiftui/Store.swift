@@ -202,19 +202,97 @@ final class ShopStore: ObservableObject {
     @Published var customBgTopIsBright: Bool = false
 
     private let defaults = UserDefaults.standard
+    private static let activeStoreIdKey = "teaspace_active_store_id_v1"
+    private nonisolated static let bgFileSentinel = "__store_bg__"
     private let bgStorageKey = ShopState.bgStorageKey
-    private let aiChatStorageKey = "teaspace_ai_chat_v1"
-    private let printerUKeyAccount = "feieyun_ukey"
-    private let aiApiKeyAccount = "ai_api_key"
+    private let legacyAIChatStorageKey = "teaspace_ai_chat_v1"
+    private let legacyPrinterUKeyAccount = "feieyun_ukey"
+    private let legacyAIApiKeyAccount = "ai_api_key"
+    private(set) var activeStoreId: String = "guest"
     private var lastSavedUKey: String = ""
     private var lastSavedAIApiKey: String = ""
     private var lastSavedBg: String = ""
     private var aiLastRecipeId: String? = nil
     private var bgDecodeGeneration: Int = 0
     private var isBootstrapping = true
+    private var suppressCloudAutoPush = false
     private let persistenceQueue = DispatchQueue(label: "com.teaspace.app.persistence", qos: .utility)
     private var saveTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+
+    private nonisolated static func sanitizeStoreId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "guest" }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let cleaned = trimmed.unicodeScalars.map { allowed.contains($0) ? String($0) : "_" }.joined()
+        return cleaned.isEmpty ? "guest" : cleaned
+    }
+
+    private static func stateStorageKey(for sid: String) -> String {
+        "teaspace_store_\(sanitizeStoreId(sid))_state_v1"
+    }
+
+    private func aiChatStorageKey(for sid: String? = nil) -> String {
+        "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_ai_chat_v1"
+    }
+
+    private func printerUKeyAccount(for sid: String? = nil) -> String {
+        "feieyun_ukey_\(Self.sanitizeStoreId(sid ?? activeStoreId))"
+    }
+
+    private func aiApiKeyAccount(for sid: String? = nil) -> String {
+        "ai_api_key_\(Self.sanitizeStoreId(sid ?? activeStoreId))"
+    }
+
+    private func cloudBaselineKey(for sid: String? = nil) -> String {
+        "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_baseline_v1"
+    }
+
+    private func cloudSyncMetaKey(for sid: String? = nil) -> String {
+        "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_meta_v1"
+    }
+
+    private nonisolated static func storeBgFileURL(storeId: String) -> URL {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let dir = appSupport
+            .appendingPathComponent("TeaSpace", isDirectory: true)
+            .appendingPathComponent("stores", isDirectory: true)
+            .appendingPathComponent(sanitizeStoreId(storeId), isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("bg.jpg")
+    }
+
+    private nonisolated static func readBgData(storeId: String) -> Data? {
+        let url = storeBgFileURL(storeId: storeId)
+        return try? Data(contentsOf: url)
+    }
+
+    private nonisolated static func writeBgData(_ data: Data?, storeId: String) {
+        let url = storeBgFileURL(storeId: storeId)
+        if let data, !data.isEmpty {
+            try? data.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private static func emptyStoreState() -> ShopState {
+        var next = ShopState.defaultState
+        next.recipes = []
+        next.inventory = []
+        next.batches = []
+        next.sopDocs = []
+        next.stocktakeLogs = []
+        next.account = AccountInfo(loggedIn: false, storeName: "", userName: "", role: "", phone: "", avatar: "")
+        next.settings.themeMode = "auto"
+        next.settings.accentColor = ""
+        next.settings.customBg = ""
+        next.settings.printer = PrinterSettings()
+        next.settings.ai = AISettings()
+        return next
+    }
 
     /// 配方杯型选择 { [recipeId]: size }，供列表与 AI 助手共享
     @Published var selectedSizes: [String: String] = [:]
@@ -226,30 +304,64 @@ final class ShopStore: ObservableObject {
     @Published var cloudUser: CloudUser? = nil
     @Published var cloudStore: CloudStoreInfo? = nil
     @Published var cloudSyncBusy: Bool = false
+    @Published var offlineGuestMode: Bool = false
+    @Published var cloudOfflineBanner: String? = nil
     var cloudAutoPushTask: Task<Void, Never>? = nil
     var isApplyingCloudPull: Bool = false
 
     init() {
-        let loadedData = Self.loadStoredState()
+        let initialSid: String
+        if let storedSid = defaults.string(forKey: Self.activeStoreIdKey), !storedSid.isEmpty {
+            initialSid = Self.sanitizeStoreId(storedSid)
+        } else if let lastSid = defaults.string(forKey: Self.lastCloudStoreIdKey), !lastSid.isEmpty {
+            initialSid = Self.sanitizeStoreId(lastSid)
+        } else {
+            initialSid = "guest"
+        }
+        self.activeStoreId = initialSid
+        defaults.set(initialSid, forKey: Self.activeStoreIdKey)
+
+        let allowLegacyFallback = true
+        let loadedData = Self.loadStoredState(for: initialSid, allowLegacy: allowLegacyFallback)
         if var decoded = loadedData {
-            if let secureKey = KeychainHelper.read(account: printerUKeyAccount), !secureKey.isEmpty {
+            let pAcc = "feieyun_ukey_\(initialSid)"
+            let aAcc = "ai_api_key_\(initialSid)"
+            if let secureKey = KeychainHelper.read(account: pAcc), !secureKey.isEmpty {
                 decoded.settings.printer.ukey = secureKey
+            } else if let legacyKey = KeychainHelper.read(account: legacyPrinterUKeyAccount), !legacyKey.isEmpty {
+                decoded.settings.printer.ukey = legacyKey
+                KeychainHelper.save(legacyKey, account: pAcc)
             } else if !decoded.settings.printer.ukey.isEmpty {
-                KeychainHelper.save(decoded.settings.printer.ukey, account: printerUKeyAccount)
+                KeychainHelper.save(decoded.settings.printer.ukey, account: pAcc)
             }
-            if let aiKey = KeychainHelper.read(account: aiApiKeyAccount), !aiKey.isEmpty {
+            if let aiKey = KeychainHelper.read(account: aAcc), !aiKey.isEmpty {
                 decoded.settings.ai.apiKey = aiKey
+            } else if let legacyAI = KeychainHelper.read(account: legacyAIApiKeyAccount), !legacyAI.isEmpty {
+                decoded.settings.ai.apiKey = legacyAI
+                KeychainHelper.save(legacyAI, account: aAcc)
             } else if !decoded.settings.ai.apiKey.isEmpty {
-                KeychainHelper.save(decoded.settings.ai.apiKey, account: aiApiKeyAccount)
+                KeychainHelper.save(decoded.settings.ai.apiKey, account: aAcc)
             }
-            // 读取独立的背景图存储键（与 Web 端保持一致，避免每次保存都重写大图）
-            if let dedicatedBg = defaults.string(forKey: bgStorageKey), !dedicatedBg.isEmpty {
-                decoded.settings.customBg = dedicatedBg
+            // 读取沙盒独立的 bg.jpg 文件；首次迁移旧版 UserDefaults 背景图（非破坏式）
+            if let fileData = Self.readBgData(storeId: initialSid), !fileData.isEmpty {
+                decoded.settings.customBg = Self.bgFileSentinel
+            } else if let dedicatedBg = defaults.string(forKey: bgStorageKey), !dedicatedBg.isEmpty {
+                if let img = Base64ImageHelper.decode(dedicatedBg), let jpg = img.jpegData(compressionQuality: 0.80) {
+                    Self.writeBgData(jpg, storeId: initialSid)
+                    decoded.settings.customBg = Self.bgFileSentinel
+                }
             } else if let legacyBg = Self.legacyBgValue(), !legacyBg.isEmpty {
-                defaults.set(legacyBg, forKey: bgStorageKey)
-                decoded.settings.customBg = legacyBg
-            } else if !decoded.settings.customBg.isEmpty {
-                defaults.set(decoded.settings.customBg, forKey: bgStorageKey)
+                if let img = Base64ImageHelper.decode(legacyBg), let jpg = img.jpegData(compressionQuality: 0.80) {
+                    Self.writeBgData(jpg, storeId: initialSid)
+                    decoded.settings.customBg = Self.bgFileSentinel
+                }
+            } else if !decoded.settings.customBg.isEmpty && decoded.settings.customBg != Self.bgFileSentinel {
+                if let img = Base64ImageHelper.decode(decoded.settings.customBg), let jpg = img.jpegData(compressionQuality: 0.80) {
+                    Self.writeBgData(jpg, storeId: initialSid)
+                    decoded.settings.customBg = Self.bgFileSentinel
+                }
+            } else {
+                decoded.settings.customBg = ""
             }
             self.lastSavedUKey = decoded.settings.printer.ukey
             self.lastSavedAIApiKey = decoded.settings.ai.apiKey
@@ -267,17 +379,26 @@ final class ShopStore: ObservableObject {
         bootstrapCloudSession()
     }
 
-    /// 读取主状态：新键优先，其次旧版键（迁移一次后写入新键，旧键保留作兜底）
-    private static func loadStoredState() -> ShopState? {
+    /// 读取指定门店沙盒状态：优先沙盒键，可选非破坏式迁移旧版全局键
+    private static func loadStoredState(for storeId: String, allowLegacy: Bool) -> ShopState? {
+        let key = stateStorageKey(for: storeId)
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode(ShopState.self, from: data) {
+            return decoded
+        }
+        guard allowLegacy else { return nil }
         if let data = UserDefaults.standard.data(forKey: ShopState.storageKey),
            let decoded = try? JSONDecoder().decode(ShopState.self, from: data) {
+            if let migrated = try? JSONEncoder().encode(decoded) {
+                UserDefaults.standard.set(migrated, forKey: key)
+            }
             return decoded
         }
         for legacyKey in ShopState.legacyStorageKeys where legacyKey != ShopState.storageKey {
             if let data = UserDefaults.standard.data(forKey: legacyKey),
                let decoded = try? JSONDecoder().decode(ShopState.self, from: data) {
                 if let migrated = try? JSONEncoder().encode(decoded) {
-                    UserDefaults.standard.set(migrated, forKey: ShopState.storageKey)
+                    UserDefaults.standard.set(migrated, forKey: key)
                 }
                 return decoded
             }
@@ -311,18 +432,20 @@ final class ShopStore: ObservableObject {
         saveTask?.cancel()
         saveTask = nil
 
+        let pAcc = printerUKeyAccount()
         let currentUKey = state.settings.printer.ukey
         if currentUKey != lastSavedUKey {
-            if KeychainHelper.save(currentUKey, account: printerUKeyAccount) {
+            if KeychainHelper.save(currentUKey, account: pAcc) {
                 lastSavedUKey = currentUKey
             } else {
                 showToast("打印机密钥保存到 Keychain 失败，请重试", isError: true)
             }
         }
 
+        let aAcc = aiApiKeyAccount()
         let currentAIApiKey = state.settings.ai.apiKey
         if currentAIApiKey != lastSavedAIApiKey {
-            if KeychainHelper.save(currentAIApiKey, account: aiApiKeyAccount) {
+            if KeychainHelper.save(currentAIApiKey, account: aAcc) {
                 lastSavedAIApiKey = currentAIApiKey
             } else {
                 showToast("AI API Key 保存到 Keychain 失败，请重试", isError: true)
@@ -332,9 +455,7 @@ final class ShopStore: ObservableObject {
         let currentBg = state.settings.customBg
         if currentBg != lastSavedBg {
             if currentBg.isEmpty {
-                defaults.removeObject(forKey: bgStorageKey)
-            } else {
-                defaults.set(currentBg, forKey: bgStorageKey)
+                Self.writeBgData(nil, storeId: activeStoreId)
             }
             lastSavedBg = currentBg
         }
@@ -342,9 +463,10 @@ final class ShopStore: ObservableObject {
         var sanitized = state
         sanitized.settings.printer.ukey = ""
         sanitized.settings.ai.apiKey = ""
-        sanitized.settings.customBg = ""
+        // 仅写入轻量标记，避免大图塞满 UserDefaults
+        sanitized.settings.customBg = currentBg.isEmpty ? "" : Self.bgFileSentinel
         let payload = sanitized
-        let storageKey = ShopState.storageKey
+        let storageKey = Self.stateStorageKey(for: activeStoreId)
         persistenceQueue.async {
             if let data = try? JSONEncoder().encode(payload) {
                 UserDefaults.standard.set(data, forKey: storageKey)
@@ -355,6 +477,7 @@ final class ShopStore: ObservableObject {
 
     func refreshCustomBgImage(from raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sid = activeStoreId
         bgDecodeGeneration += 1
         let generation = bgDecodeGeneration
         guard !trimmed.isEmpty else {
@@ -364,7 +487,16 @@ final class ShopStore: ObservableObject {
             return
         }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let decoded = Base64ImageHelper.decode(trimmed)
+            let decoded: UIImage?
+            if trimmed == Self.bgFileSentinel {
+                if let fileData = Self.readBgData(storeId: sid) {
+                    decoded = UIImage(data: fileData)
+                } else {
+                    decoded = nil
+                }
+            } else {
+                decoded = Base64ImageHelper.decode(trimmed)
+            }
             let isBright = decoded.map { Base64ImageHelper.averageLuminance($0) > 0.56 } ?? false
             let topIsBright = decoded.map { Base64ImageHelper.topRegionLuminance($0) > 0.56 } ?? false
             await MainActor.run { [weak self] in
@@ -377,16 +509,22 @@ final class ShopStore: ObservableObject {
     }
 
     func setCustomBackground(_ imageData: Data) {
+        let sid = activeStoreId
         Task.detached(priority: .userInitiated) { [weak self] in
             let dataUrl = Base64ImageHelper.compressToDataURL(imageData, maxSide: 1280, quality: 0.76)
-            await self?.applyCustomBackground(dataUrl)
+            var savedOk = false
+            if let dataUrl, let img = Base64ImageHelper.decode(dataUrl), let jpg = img.jpegData(compressionQuality: 0.80) {
+                Self.writeBgData(jpg, storeId: sid)
+                savedOk = true
+            }
+            await self?.applyCustomBackground(savedOk ? Self.bgFileSentinel : nil)
         }
     }
 
-    private func applyCustomBackground(_ dataUrl: String?) {
-        if let dataUrl {
-            state.settings.customBg = dataUrl
-            refreshCustomBgImage(from: dataUrl)
+    private func applyCustomBackground(_ marker: String?) {
+        if let marker {
+            state.settings.customBg = marker
+            refreshCustomBgImage(from: marker)
             saveNow()
             showToast("已更换自定义背景")
         } else {
@@ -395,6 +533,7 @@ final class ShopStore: ObservableObject {
     }
 
     func clearCustomBackground() {
+        Self.writeBgData(nil, storeId: activeStoreId)
         state.settings.customBg = ""
         refreshCustomBgImage(from: "")
         saveNow()
@@ -909,6 +1048,9 @@ final class ShopStore: ObservableObject {
         exportState.settings.ai.apiKey = ""
         if !includeCustomBg {
             exportState.settings.customBg = ""
+        } else if exportState.settings.customBg == Self.bgFileSentinel,
+                  let fileData = Self.readBgData(storeId: activeStoreId) {
+            exportState.settings.customBg = "data:image/jpeg;base64,\(fileData.base64EncodedString())"
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1177,10 +1319,43 @@ final class ShopStore: ObservableObject {
 
     // MARK: - 飞鹅云标签打印（SHA-1 签名 + 严格表单编码）
 
+    func bindFeiePrinter(sn: String, key: String, region: String) async -> (ok: Bool, message: String, alreadyBound: Bool) {
+        guard isCloudSignedIn else {
+            return (false, "请先登录门店账号后再绑定打印机", false)
+        }
+        guard isCloudOwner else {
+            return (false, "仅店长可绑定或修改打印机", false)
+        }
+        let cleanSn = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRegion = (region == "cn") ? "cn" : "intl"
+        guard !cleanSn.isEmpty else {
+            return (false, "请填写打印机编号（SN）", false)
+        }
+        guard !cleanKey.isEmpty else {
+            return (false, "请填写打印机识别码（KEY）", false)
+        }
+        let res = await cloudPost(action: "bindPrinter", body: [
+            "sn": cleanSn,
+            "key": cleanKey,
+            "region": cleanRegion
+        ])
+        guard res.ok else {
+            return (false, res.error, false)
+        }
+        let alreadyBound = (res.json["alreadyBound"] as? Bool) ?? false
+        state.settings.printer.sn = cleanSn
+        state.settings.printer.region = cleanRegion
+        state.settings.printer.enabled = true
+        saveNow()
+        let msg = (res.json["message"] as? String) ?? (alreadyBound ? "打印机已绑定" : "打印机绑定成功")
+        return (true, msg, alreadyBound)
+    }
+
     func queryPrinterStatus() async -> (ok: Bool, message: String) {
         let p = trimmedPrinter(state.settings.printer)
         guard p.isConfigured else {
-            return (false, "请先填写 USER、UKEY 和打印机 SN")
+            return (false, "请先填写打印机编号（SN）")
         }
         return await sendFeieyun(apiname: "Open_queryPrinterStatus", sn: p.sn, content: nil, times: nil, printer: p)
     }
@@ -1189,7 +1364,7 @@ final class ShopStore: ObservableObject {
     func printLabel(_ payload: LabelPrintPayload, copies: Int? = nil) async -> (ok: Bool, message: String) {
         let printer = trimmedPrinter(state.settings.printer)
         guard printer.isConfigured else {
-            let msg = "请先在「我的 → 飞鹅云标签打印」填写 USER / UKEY / SN"
+            let msg = "请先在「我的 → 飞鹅云标签打印」绑定打印机 SN"
             showToast(msg, isError: true)
             return (false, msg)
         }
@@ -1234,7 +1409,7 @@ final class ShopStore: ObservableObject {
     func printTestLabel() async -> (ok: Bool, message: String) {
         let printer = trimmedPrinter(state.settings.printer)
         guard printer.isConfigured else {
-            let msg = "请先填写 USER / UKEY / SN"
+            let msg = "请先填写打印机编号（SN）"
             showToast(msg, isError: true)
             return (false, msg)
         }
@@ -1274,7 +1449,42 @@ final class ShopStore: ObservableObject {
         times: Int?,
         printer: PrinterSettings
     ) async -> (ok: Bool, message: String) {
-        guard let url = URL(string: printer.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let hasDirectCreds = !printer.user.isEmpty && !printer.ukey.isEmpty
+        if isCloudSignedIn {
+            var body: [String: Any] = [
+                "region": printer.regionValue,
+                "apiname": apiname,
+                "sn": sn
+            ]
+            if let content { body["content"] = content }
+            if let times { body["times"] = times }
+            let res = await cloudPost(action: "feieProxy", body: body)
+            if res.ok {
+                let dataObj = (res.json["data"] as? [String: Any]) ?? res.json
+                let ret = (dataObj["ret"] as? Int) ?? 0
+                let msg = (dataObj["msg"] as? String) ?? ""
+                let respData = (dataObj["data"] as? String) ?? ""
+                if ret == 0 {
+                    if apiname == "Open_queryPrinterStatus" {
+                        return (true, respData.isEmpty ? "连接正常（返回 ok）" : "连接正常：\(respData)")
+                    }
+                    return (true, "已发送打印任务到飞鹅云")
+                }
+                return (false, "飞鹅云返回错误（ret=\(ret)）：\(msg.isEmpty ? "请检查 SN 与节点设置" : msg)")
+            }
+            if !hasDirectCreds {
+                return (false, res.error)
+            }
+        }
+        guard hasDirectCreds else {
+            return (false, "请先登录门店账号后通过云端使用打印机")
+        }
+        let defaultNodeUrl = printer.regionValue == "cn"
+            ? "https://api.feieyun.cn/Api/Open/"
+            : "https://api.de.feieyun.com:443/Api/Open/"
+        let rawApiUrl = printer.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetUrlStr = rawApiUrl.isEmpty ? defaultNodeUrl : rawApiUrl
+        guard let url = URL(string: targetUrlStr),
               url.scheme?.lowercased() == "https",
               !(url.host ?? "").isEmpty else {
             return (false, "打印机 API 地址必须为有效的 https:// 地址")
@@ -1345,24 +1555,30 @@ final class ShopStore: ObservableObject {
     // MARK: - 智能 AI 助手（本地结构化卡片 + 自然语言录入 + 可选云端 LLM）
 
     private func loadAIMessages() -> [ChatMessage] {
-        guard let data = defaults.data(forKey: aiChatStorageKey),
-              let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) else {
-            return []
+        let key = aiChatStorageKey()
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) {
+            return Array(decoded.suffix(40))
         }
-        return Array(decoded.suffix(40))
+        if activeStoreId == "guest",
+           let data = defaults.data(forKey: legacyAIChatStorageKey),
+           let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) {
+            return Array(decoded.suffix(40))
+        }
+        return []
     }
 
     func saveAIMessages() {
         let payload = Array(messages.suffix(40))
         if let data = try? JSONEncoder().encode(payload) {
-            defaults.set(data, forKey: aiChatStorageKey)
+            defaults.set(data, forKey: aiChatStorageKey())
         }
     }
 
     func clearAIChat() {
         messages = []
         aiLastRecipeId = nil
-        defaults.removeObject(forKey: aiChatStorageKey)
+        defaults.removeObject(forKey: aiChatStorageKey())
         showToast("已清空对话记录")
     }
 
@@ -2871,6 +3087,8 @@ struct CloudUser: Codable, Equatable, Identifiable {
     var role: String // "owner" | "viewer"
     var active: Bool?
     var storeId: String?
+    var email: String?
+    var emailVerified: Bool?
 
     var isOwner: Bool { role == "owner" }
     var roleLabel: String { isOwner ? "店长" : "只读成员" }
@@ -2902,6 +3120,16 @@ struct CloudSyncConfig: Codable, Equatable {
     var autoSync: Bool = true
     var lastSyncAt: String = ""
     var dataVersion: Int = 0
+    var pendingPush: Bool? = nil
+    var pendingAt: String? = nil
+    var lastPushError: String? = nil
+    var conflictVersion: Int? = nil
+    var clientId: String? = nil
+    var syncRev: Int? = nil
+    var syncMode: String? = nil
+
+    var hasPendingPush: Bool { pendingPush == true }
+    var isIncrementalMode: Bool { syncMode == "incremental" }
 
     var trimmedApiUrl: String {
         var s = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2913,6 +3141,9 @@ struct CloudSyncConfig: Codable, Equatable {
 extension ShopStore {
     private static let cloudConfigKey = "teaspace_cloud_config_v1"
     private static let cloudTokenAccount = "cloud_session_token"
+    private static let lastCloudStoreIdKey = "teaspace_last_cloud_store_id_v1"
+    private static let cloudUserCacheKey = "teaspace_cloud_user_cache_v1"
+    private static let cloudStoreCacheKey = "teaspace_cloud_store_cache_v1"
 
     var isCloudSignedIn: Bool {
         guard let token = KeychainHelper.read(account: Self.cloudTokenAccount), !token.isEmpty else {
@@ -2929,6 +3160,129 @@ extension ShopStore {
         isCloudSignedIn && !isCloudOwner
     }
 
+    func persistCloudSessionCache() {
+        if let user = cloudUser, let data = try? JSONEncoder().encode(user) {
+            defaults.set(data, forKey: Self.cloudUserCacheKey)
+        } else {
+            defaults.removeObject(forKey: Self.cloudUserCacheKey)
+        }
+        if let store = cloudStore, let data = try? JSONEncoder().encode(store) {
+            defaults.set(data, forKey: Self.cloudStoreCacheKey)
+        } else {
+            defaults.removeObject(forKey: Self.cloudStoreCacheKey)
+        }
+    }
+
+    func restoreCloudSessionCache() {
+        if let data = defaults.data(forKey: Self.cloudUserCacheKey),
+           let user = try? JSONDecoder().decode(CloudUser.self, from: data) {
+            cloudUser = user
+        }
+        if let data = defaults.data(forKey: Self.cloudStoreCacheKey),
+           let store = try? JSONDecoder().decode(CloudStoreInfo.self, from: data) {
+            cloudStore = store
+        }
+    }
+
+    private func persistCurrentCloudMeta() {
+        let meta: [String: Any] = [
+            "syncRev": cloudConfig.syncRev ?? 0,
+            "dataVersion": cloudConfig.dataVersion,
+            "lastSyncAt": cloudConfig.lastSyncAt,
+            "pendingPush": cloudConfig.pendingPush ?? false,
+            "pendingAt": cloudConfig.pendingAt ?? "",
+            "lastPushError": cloudConfig.lastPushError ?? "",
+            "conflictVersion": cloudConfig.conflictVersion ?? 0,
+            "syncMode": cloudConfig.syncMode ?? ""
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: meta) {
+            defaults.set(data, forKey: cloudSyncMetaKey())
+        }
+    }
+
+    private func restoreCloudMeta(for sid: String) {
+        var cfg = cloudConfig
+        if let data = defaults.data(forKey: cloudSyncMetaKey(for: sid)),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            cfg.syncRev = (obj["syncRev"] as? Int) ?? 0
+            cfg.dataVersion = (obj["dataVersion"] as? Int) ?? 0
+            cfg.lastSyncAt = (obj["lastSyncAt"] as? String) ?? ""
+            cfg.pendingPush = (obj["pendingPush"] as? Bool) ?? false
+            cfg.pendingAt = (obj["pendingAt"] as? String) ?? ""
+            cfg.lastPushError = (obj["lastPushError"] as? String) ?? ""
+            cfg.conflictVersion = (obj["conflictVersion"] as? Int) ?? 0
+            cfg.syncMode = (obj["syncMode"] as? String) ?? ""
+        } else {
+            cfg.syncRev = 0
+            cfg.dataVersion = 0
+            cfg.lastSyncAt = ""
+            cfg.pendingPush = false
+            cfg.pendingAt = ""
+            cfg.lastPushError = ""
+            cfg.conflictVersion = 0
+            cfg.syncMode = ""
+        }
+        saveCloudConfig(cfg)
+    }
+
+    func switchToStoreSandbox(storeId: String, initializeEmpty: Bool) {
+        let nextSid = Self.sanitizeStoreId(storeId)
+        cloudAutoPushTask?.cancel()
+        cloudAutoPushTask = nil
+        if activeStoreId != nextSid {
+            persistCurrentCloudMeta()
+            saveNow()
+        }
+        activeStoreId = nextSid
+        defaults.set(nextSid, forKey: Self.activeStoreIdKey)
+
+        var nextState: ShopState
+        if initializeEmpty {
+            nextState = Self.emptyStoreState()
+            Self.writeBgData(nil, storeId: nextSid)
+            defaults.removeObject(forKey: aiChatStorageKey(for: nextSid))
+            defaults.removeObject(forKey: cloudBaselineKey(for: nextSid))
+            defaults.removeObject(forKey: cloudSyncMetaKey(for: nextSid))
+        } else if var loaded = Self.loadStoredState(for: nextSid, allowLegacy: false) {
+            if let secureKey = KeychainHelper.read(account: printerUKeyAccount(for: nextSid)), !secureKey.isEmpty {
+                loaded.settings.printer.ukey = secureKey
+            }
+            if let aiKey = KeychainHelper.read(account: aiApiKeyAccount(for: nextSid)), !aiKey.isEmpty {
+                loaded.settings.ai.apiKey = aiKey
+            }
+            if let fileData = Self.readBgData(storeId: nextSid), !fileData.isEmpty {
+                loaded.settings.customBg = Self.bgFileSentinel
+            } else {
+                loaded.settings.customBg = ""
+            }
+            nextState = loaded
+        } else {
+            nextState = (nextSid == "guest") ? ShopState.defaultState : Self.emptyStoreState()
+        }
+
+        suppressCloudAutoPush = true
+        isApplyingCloudPull = true
+        lastSavedUKey = nextState.settings.printer.ukey
+        lastSavedAIApiKey = nextState.settings.ai.apiKey
+        lastSavedBg = nextState.settings.customBg
+        AppTheme.customAccentHex = nextState.settings.accentColor
+        state = nextState
+        selectedSizes = [:]
+        selectedPortions = [:]
+        messages = loadAIMessages()
+        aiLastRecipeId = nil
+        refreshCustomBgImage(from: nextState.settings.customBg)
+        restoreCloudMeta(for: nextSid)
+        saveNow()
+        isApplyingCloudPull = false
+        suppressCloudAutoPush = false
+    }
+
+    func enterOfflineGuestMode() {
+        offlineGuestMode = true
+        cloudOfflineBanner = "当前为离线查看模式（未登录云端）"
+    }
+
     @discardableResult
     func guardCloudWritable(_ actionLabel: String = "修改门店数据") -> Bool {
         if isCloudReadOnly {
@@ -2939,16 +3293,20 @@ extension ShopStore {
     }
 
     func loadCloudConfig() -> CloudSyncConfig {
+        let defaultApiUrl = CloudSyncConfig().apiUrl
         guard let data = UserDefaults.standard.data(forKey: Self.cloudConfigKey),
-              let decoded = try? JSONDecoder().decode(CloudSyncConfig.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(CloudSyncConfig.self, from: data) else {
             return CloudSyncConfig()
         }
+        let trimmed = decoded.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        decoded.apiUrl = trimmed.isEmpty ? defaultApiUrl : trimmed
         return decoded
     }
 
     func saveCloudConfig(_ cfg: CloudSyncConfig) {
         var clean = cfg
-        clean.apiUrl = clean.trimmedApiUrl
+        let trimmed = cfg.trimmedApiUrl
+        clean.apiUrl = trimmed.isEmpty ? CloudSyncConfig().trimmedApiUrl : trimmed
         cloudConfig = clean
         if let data = try? JSONEncoder().encode(clean) {
             UserDefaults.standard.set(data, forKey: Self.cloudConfigKey)
@@ -2968,11 +3326,29 @@ extension ShopStore {
         cloudConfig = cfg
         let token = cloudToken()
         guard !cfg.trimmedApiUrl.isEmpty, !token.isEmpty else { return }
+        restoreCloudSessionCache()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let meRes = await self.cloudRefreshSession()
             if meRes.ok {
-                _ = await self.cloudPullData(silent: true)
+                if self.isCloudOwner && self.cloudConfig.hasPendingPush {
+                    _ = await self.cloudIncrementalPush(silent: true)
+                } else {
+                    _ = await self.cloudIncrementalPull(silent: true)
+                }
+            }
+        }
+    }
+
+    func handleAppDidBecomeActive() {
+        guard isCloudSignedIn else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.isCloudOwner && self.cloudConfig.hasPendingPush {
+                let res = await self.cloudIncrementalPush(silent: true)
+                if res.conflictCount > 0 {
+                    self.showToast("检测到 \(res.conflictCount) 条云端并发冲突，请在「我的 → 门店云同步」处理", isError: true)
+                }
             }
         }
     }
@@ -2995,6 +3371,11 @@ extension ShopStore {
 
         var payload = body
         payload["action"] = action
+        let authToken = requiresAuth ? cloudToken() : ""
+        if requiresAuth && !authToken.isEmpty && payload["token"] == nil {
+            // 同时写入 JSON body，避免云网关剥离 Authorization 请求头导致返回「请先登录」
+            payload["token"] = authToken
+        }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: payload) else {
             return (false, 0, [:], "请求参数序列化失败")
         }
@@ -3003,11 +3384,8 @@ extension ShopStore {
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        if requiresAuth {
-            let token = cloudToken()
-            if !token.isEmpty {
-                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
+        if requiresAuth && !authToken.isEmpty {
+            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = httpBody
 
@@ -3034,7 +3412,9 @@ extension ShopStore {
         let displayName = (dict["displayName"] as? String) ?? username
         let active = dict["active"] as? Bool
         let storeId = dict["storeId"] as? String
-        return CloudUser(userId: userId, username: username, displayName: displayName, role: role, active: active, storeId: storeId)
+        let email = dict["email"] as? String
+        let emailVerified = dict["emailVerified"] as? Bool
+        return CloudUser(userId: userId, username: username, displayName: displayName, role: role, active: active, storeId: storeId, email: email, emailVerified: emailVerified)
     }
 
     private func parseCloudStore(_ dict: [String: Any]?) -> CloudStoreInfo? {
@@ -3063,21 +3443,36 @@ extension ShopStore {
         defer { cloudSyncBusy = false }
         let res = await cloudPost(action: "registerOwner", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
         guard res.ok else { return (false, res.error) }
+        let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
+        let nextStore = parseCloudStore(res.json["store"] as? [String: Any])
+        let targetSid = nextStore?.storeId ?? "guest"
+        // 新门店使用全新空沙盒，且注册时不触发云端自动推送，保持云端 v0
+        switchToStoreSandbox(storeId: targetSid, initializeEmpty: true)
+        offlineGuestMode = false
+        cloudOfflineBanner = nil
         if let token = res.json["token"] as? String, !token.isEmpty {
             setCloudToken(token)
         }
-        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
-        cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        cloudUser = nextUser
+        cloudStore = nextStore
+        persistCloudSessionCache()
+        if let sid = nextStore?.storeId, !sid.isEmpty {
+            defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
+        }
         var cfg = cloudConfig
         cfg.apiUrl = cleanUrl
-        cfg.dataVersion = cloudStore?.dataVersion ?? 0
+        cfg.dataVersion = nextStore?.dataVersion ?? 0
+        cfg.syncRev = 0
+        cfg.pendingPush = false
         saveCloudConfig(cfg)
-        if let store = cloudStore {
+        if let store = nextStore {
+            suppressCloudAutoPush = true
             state.account.storeName = store.name
             state.account.loggedIn = true
-            state.account.userName = cloudUser?.displayName ?? username
-            state.account.role = cloudUser?.roleLabel ?? "店长"
+            state.account.userName = nextUser?.displayName ?? username
+            state.account.role = nextUser?.roleLabel ?? "店长"
             saveNow()
+            suppressCloudAutoPush = false
         }
         showToast("已创建门店并登录店长账号")
         return (true, "创建成功")
@@ -3093,22 +3488,36 @@ extension ShopStore {
         defer { cloudSyncBusy = false }
         let res = await cloudPost(action: "login", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
         guard res.ok else { return (false, res.error) }
+        let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
+        let nextStore = parseCloudStore(res.json["store"] as? [String: Any])
+        if let nextId = nextStore?.storeId, !nextId.isEmpty, nextId != activeStoreId {
+            switchToStoreSandbox(storeId: nextId, initializeEmpty: false)
+        }
+        offlineGuestMode = false
+        cloudOfflineBanner = nil
         if let token = res.json["token"] as? String, !token.isEmpty {
             setCloudToken(token)
         }
-        cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
-        cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        cloudUser = nextUser
+        cloudStore = nextStore
+        persistCloudSessionCache()
+        if let sid = nextStore?.storeId, !sid.isEmpty {
+            defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
+        }
         var cfg = cloudConfig
         cfg.apiUrl = cleanUrl
-        cfg.dataVersion = cloudStore?.dataVersion ?? 0
+        cfg.dataVersion = nextStore?.dataVersion ?? 0
         saveCloudConfig(cfg)
-        if let user = cloudUser {
+        if let user = nextUser {
+            suppressCloudAutoPush = true
             state.account.loggedIn = true
             state.account.userName = user.displayName
             state.account.role = user.roleLabel
-            if let s = cloudStore { state.account.storeName = s.name }
+            if let s = nextStore { state.account.storeName = s.name }
+            saveNow()
+            suppressCloudAutoPush = false
         }
-        let pullRes = await cloudPullData(silent: true)
+        let pullRes = await cloudIncrementalPull(silent: true)
         if !pullRes.ok {
             showToast("登录成功（云端暂无数据或拉取跳过）")
         } else {
@@ -3120,15 +3529,24 @@ extension ShopStore {
     func cloudRefreshSession() async -> (ok: Bool, message: String) {
         let res = await cloudPost(action: "me")
         guard res.ok else {
-            if res.statusCode == 401 {
+            if res.statusCode == 401 || res.statusCode == 403 {
                 setCloudToken("")
                 cloudUser = nil
                 cloudStore = nil
+                persistCloudSessionCache()
+                cloudOfflineBanner = nil
+            } else {
+                cloudOfflineBanner = "云端暂不可用，当前为离线缓存模式"
             }
             return (false, res.error)
         }
+        cloudOfflineBanner = nil
         cloudUser = parseCloudUser(res.json["user"] as? [String: Any])
         cloudStore = parseCloudStore(res.json["store"] as? [String: Any])
+        persistCloudSessionCache()
+        if let sid = cloudStore?.storeId, !sid.isEmpty {
+            defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
+        }
         if let ver = cloudStore?.dataVersion {
             var cfg = cloudConfig
             cfg.dataVersion = ver
@@ -3142,9 +3560,15 @@ extension ShopStore {
         setCloudToken("")
         cloudUser = nil
         cloudStore = nil
+        persistCloudSessionCache()
+        offlineGuestMode = false
+        cloudOfflineBanner = nil
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
-        showToast("已退出云同步账号")
+        switchToStoreSandbox(storeId: "guest", initializeEmpty: false)
+        state.account.loggedIn = false
+        saveNow()
+        showToast("已退出登录")
     }
 
     func cloudChangePassword(oldPassword: String, newPassword: String) async -> (ok: Bool, message: String) {
@@ -3155,6 +3579,103 @@ extension ShopStore {
             "newPassword": newPassword
         ])
         return (res.ok, res.ok ? "密码已修改" : res.error)
+    }
+
+    func cloudSendEmailCode(email: String, purpose: String, apiUrlOverride: String? = nil) async -> (ok: Bool, message: String) {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = [
+            "email": trimmedEmail,
+            "purpose": purpose
+        ]
+        let cleanOverride = apiUrlOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = await cloudPost(
+            action: "sendEmailCode",
+            body: body,
+            apiUrlOverride: (cleanOverride?.isEmpty == false) ? cleanOverride : nil,
+            requiresAuth: purpose == "bind"
+        )
+        let msg = (res.json["message"] as? String) ?? (res.ok ? "验证码已发送，请注意查收" : res.error)
+        return (res.ok, msg)
+    }
+
+    func cloudBindEmail(email: String, code: String) async -> (ok: Bool, message: String) {
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        let res = await cloudPost(action: "bindEmail", body: [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "code": code.trimmingCharacters(in: .whitespacesAndNewlines)
+        ])
+        guard res.ok else { return (false, res.error) }
+        if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
+            cloudUser = updated
+            persistCloudSessionCache()
+        }
+        return (true, "邮箱已绑定")
+    }
+
+    func cloudResetPasswordByEmail(email: String, code: String, newPassword: String, apiUrlOverride: String? = nil) async -> (ok: Bool, message: String) {
+        let body: [String: Any] = [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "code": code.trimmingCharacters(in: .whitespacesAndNewlines),
+            "newPassword": newPassword
+        ]
+        let cleanOverride = apiUrlOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = await cloudPost(
+            action: "resetPasswordByEmail",
+            body: body,
+            apiUrlOverride: (cleanOverride?.isEmpty == false) ? cleanOverride : nil,
+            requiresAuth: false
+        )
+        let msg = (res.json["message"] as? String) ?? (res.ok ? "密码已重置，请使用新密码登录" : res.error)
+        return (res.ok, msg)
+    }
+
+    func cloudLoginByEmailCode(apiUrl: String, email: String, code: String) async -> (ok: Bool, message: String) {
+        let cleanUrl = apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "code": code.trimmingCharacters(in: .whitespacesAndNewlines)
+        ]
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        let res = await cloudPost(action: "loginByEmailCode", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
+        guard res.ok else { return (false, res.error) }
+        let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
+        let nextStore = parseCloudStore(res.json["store"] as? [String: Any])
+        if let nextId = nextStore?.storeId, !nextId.isEmpty, nextId != activeStoreId {
+            switchToStoreSandbox(storeId: nextId, initializeEmpty: false)
+        }
+        offlineGuestMode = false
+        cloudOfflineBanner = nil
+        if let token = res.json["token"] as? String, !token.isEmpty {
+            setCloudToken(token)
+        }
+        cloudUser = nextUser
+        cloudStore = nextStore
+        persistCloudSessionCache()
+        if let sid = nextStore?.storeId, !sid.isEmpty {
+            defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
+        }
+        var cfg = cloudConfig
+        cfg.apiUrl = cleanUrl
+        cfg.dataVersion = nextStore?.dataVersion ?? 0
+        saveCloudConfig(cfg)
+        if let user = nextUser {
+            suppressCloudAutoPush = true
+            state.account.loggedIn = true
+            state.account.userName = user.displayName
+            state.account.role = user.roleLabel
+            if let s = nextStore { state.account.storeName = s.name }
+            saveNow()
+            suppressCloudAutoPush = false
+        }
+        let pullRes = await cloudIncrementalPull(silent: true)
+        if !pullRes.ok {
+            showToast("登录成功（云端暂无数据或拉取跳过）")
+        } else {
+            showToast("登录成功并已同步门店数据")
+        }
+        return (true, "登录成功")
     }
 
     func cloudUpdateStoreName(_ name: String) async -> (ok: Bool, message: String) {
@@ -3216,6 +3737,8 @@ extension ShopStore {
     private func buildCloudPayload() -> [String: Any]? {
         var sanitized = state
         sanitized.settings.printer.ukey = ""
+        sanitized.settings.printer.user = ""
+        sanitized.settings.printer.apiUrl = ""
         sanitized.settings.ai.apiKey = ""
         sanitized.settings.customBg = ""
         guard let data = try? JSONEncoder().encode(sanitized),
@@ -3233,6 +3756,8 @@ extension ShopStore {
         }
         // 保留本机私有敏感凭证与自定义背景图
         decoded.settings.printer.ukey = state.settings.printer.ukey
+        decoded.settings.printer.user = state.settings.printer.user
+        decoded.settings.printer.apiUrl = state.settings.printer.apiUrl
         decoded.settings.ai.apiKey = state.settings.ai.apiKey
         decoded.settings.customBg = state.settings.customBg
         if let storeName, !storeName.isEmpty {
@@ -3262,6 +3787,13 @@ extension ShopStore {
         let sName = res.json["storeName"] as? String
         if let payload = res.json["payload"] as? [String: Any] {
             applyCloudPayload(payload, storeName: sName, version: ver)
+            var cleanCfg = cloudConfig
+            cleanCfg.pendingPush = false
+            cleanCfg.pendingAt = ""
+            cleanCfg.lastPushError = ""
+            cleanCfg.conflictVersion = 0
+            saveCloudConfig(cleanCfg)
+            cloudOfflineBanner = nil
             if !silent { showToast("已同步云端数据（v\(ver)）") }
             return (true, "已同步云端数据（v\(ver)）")
         }
@@ -3291,7 +3823,21 @@ extension ShopStore {
             let code = (res.json["code"] as? String) ?? ""
             if res.statusCode == 409 || code == "VERSION_CONFLICT" {
                 let curVer = res.json["currentVersion"] as? Int
+                var cfg = cloudConfig
+                cfg.pendingPush = true
+                cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
+                cfg.lastPushError = res.error
+                cfg.conflictVersion = curVer ?? 0
+                saveCloudConfig(cfg)
                 return (false, true, curVer, res.error)
+            }
+            if res.statusCode != 401 && res.statusCode != 403 {
+                var cfg = cloudConfig
+                cfg.pendingPush = true
+                cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
+                cfg.lastPushError = res.error
+                saveCloudConfig(cfg)
+                cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
             }
             showToast("推送失败：\(res.error)", isError: true)
             return (false, false, nil, res.error)
@@ -3300,7 +3846,12 @@ extension ShopStore {
         var cfg = cloudConfig
         cfg.dataVersion = nextVer
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        cfg.pendingPush = false
+        cfg.pendingAt = ""
+        cfg.lastPushError = ""
+        cfg.conflictVersion = 0
         saveCloudConfig(cfg)
+        cloudOfflineBanner = nil
         if var s = cloudStore {
             s.dataVersion = nextVer
             cloudStore = s
@@ -3309,15 +3860,318 @@ extension ShopStore {
         return (true, false, nextVer, "已推送到云端（v\(nextVer)）")
     }
 
+    // MARK: - 第三阶段：按条目增量同步（自动兼容旧版快照云函数）
+
+    private static let cloudEntityMap: [(key: String, entityType: String)] = [
+        ("recipes", "recipe"),
+        ("inventory", "inventory"),
+        ("batches", "batch"),
+        ("sopDocs", "sopDoc"),
+        ("stocktakeLogs", "stocktakeLog")
+    ]
+
+    private func getCloudClientId() -> String {
+        if let existing = cloudConfig.clientId, !existing.isEmpty {
+            return existing
+        }
+        let generated = "ios_\(UUID().uuidString.prefix(12).lowercased())"
+        var cfg = cloudConfig
+        cfg.clientId = generated
+        saveCloudConfig(cfg)
+        return generated
+    }
+
+    private func loadCloudBaseline() -> (payload: [String: Any]?, itemRevs: [String: Int]) {
+        guard let data = defaults.data(forKey: cloudBaselineKey()),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return (nil, [:])
+        }
+        let payload = obj["payload"] as? [String: Any]
+        let revs = (obj["itemRevs"] as? [String: Int]) ?? [:]
+        return (payload, revs)
+    }
+
+    private func saveCloudBaseline(payload: [String: Any], itemRevs: [String: Int]) {
+        let wrapped: [String: Any] = ["payload": payload, "itemRevs": itemRevs]
+        guard JSONSerialization.isValidJSONObject(wrapped),
+              let data = try? JSONSerialization.data(withJSONObject: wrapped) else { return }
+        defaults.set(data, forKey: cloudBaselineKey())
+    }
+
+    private func canonicalJSON(_ obj: Any?) -> String {
+        guard let obj, JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return str
+    }
+
+    private func isUnknownActionError(_ error: String) -> Bool {
+        error.contains("未知的 action")
+    }
+
+    private func computeIncrementalChanges(baseline: [String: Any]?, current: [String: Any], itemRevs: [String: Int]) -> [[String: Any]] {
+        var changes: [[String: Any]] = []
+        let base = baseline ?? [:]
+
+        for map in Self.cloudEntityMap {
+            let prevArr = (base[map.key] as? [[String: Any]]) ?? []
+            let curArr = (current[map.key] as? [[String: Any]]) ?? []
+            var prevById: [String: [String: Any]] = [:]
+            var curById: [String: [String: Any]] = [:]
+            for item in prevArr {
+                if let id = item["id"] as? String, !id.isEmpty { prevById[id] = item }
+            }
+            for item in curArr {
+                if let id = item["id"] as? String, !id.isEmpty { curById[id] = item }
+            }
+
+            for (itemId, item) in curById {
+                let prevItem = prevById[itemId]
+                if prevItem == nil || canonicalJSON(prevItem) != canonicalJSON(item) {
+                    var ch: [String: Any] = [
+                        "entityType": map.entityType,
+                        "itemId": itemId,
+                        "data": item,
+                        "deleted": false
+                    ]
+                    if let baseRev = itemRevs["\(map.entityType):\(itemId)"] {
+                        ch["baseRev"] = baseRev
+                    }
+                    changes.append(ch)
+                }
+            }
+
+            for itemId in prevById.keys where curById[itemId] == nil {
+                var ch: [String: Any] = [
+                    "entityType": map.entityType,
+                    "itemId": itemId,
+                    "deleted": true
+                ]
+                if let baseRev = itemRevs["\(map.entityType):\(itemId)"] {
+                    ch["baseRev"] = baseRev
+                }
+                changes.append(ch)
+            }
+        }
+
+        if let curSettings = current["settings"] as? [String: Any] {
+            let prevSettings = base["settings"] as? [String: Any]
+            if prevSettings == nil || canonicalJSON(prevSettings) != canonicalJSON(curSettings) {
+                var ch: [String: Any] = [
+                    "entityType": "settings",
+                    "itemId": "store_settings",
+                    "data": curSettings,
+                    "deleted": false
+                ]
+                if let baseRev = itemRevs["settings:store_settings"] {
+                    ch["baseRev"] = baseRev
+                }
+                changes.append(ch)
+            }
+        }
+        return changes
+    }
+
+    private func applyIncrementalItems(_ items: [[String: Any]], itemRevs: [String: Int]) -> (changed: Bool, itemRevs: [String: Int]) {
+        guard !items.isEmpty else { return (false, itemRevs) }
+        var nextRevs = itemRevs
+        var changed = false
+        guard var draft = buildCloudPayload() else { return (false, itemRevs) }
+        var typeToKey: [String: String] = [:]
+        for map in Self.cloudEntityMap { typeToKey[map.entityType] = map.key }
+
+        for row in items {
+            guard let entityType = row["entityType"] as? String,
+                  let itemId = row["itemId"] as? String,
+                  !entityType.isEmpty, !itemId.isEmpty else { continue }
+            let deleted = (row["deleted"] as? Bool) ?? false
+            let rev = (row["rev"] as? Int) ?? 0
+            nextRevs["\(entityType):\(itemId)"] = rev
+
+            if entityType == "settings", !deleted, let data = row["data"] as? [String: Any] {
+                var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
+                for (k, v) in data { mergedSettings[k] = v }
+                draft["settings"] = mergedSettings
+                changed = true
+                continue
+            }
+            guard let key = typeToKey[entityType] else { continue }
+            var arr = (draft[key] as? [[String: Any]]) ?? []
+            let idx = arr.firstIndex { ($0["id"] as? String) == itemId }
+            if deleted {
+                if let idx { arr.remove(at: idx); changed = true }
+            } else if let data = row["data"] as? [String: Any] {
+                if let idx { arr[idx] = data } else { arr.insert(data, at: 0) }
+                changed = true
+            }
+            draft[key] = arr
+        }
+
+        if changed {
+            applyCloudPayload(draft, storeName: cloudStore?.name, version: cloudConfig.dataVersion)
+        }
+        return (changed, nextRevs)
+    }
+
+    @discardableResult
+    func cloudIncrementalPull(silent: Bool = false) async -> (ok: Bool, mode: String, message: String) {
+        guard isCloudSignedIn else { return (false, "snapshot", "请先登录门店云账号") }
+        if !silent { cloudSyncBusy = true }
+        defer { if !silent { cloudSyncBusy = false } }
+
+        var sinceRev = cloudConfig.syncRev ?? 0
+        var currentRev = sinceRev
+        var hasMore = true
+        var guardPages = 0
+        let baseline = loadCloudBaseline()
+        var itemRevs = baseline.itemRevs
+        var totalItems = 0
+
+        while hasMore && guardPages < 20 {
+            guardPages += 1
+            let res = await cloudPost(action: "syncPull", body: ["sinceRev": sinceRev, "limit": 500])
+            guard res.ok else {
+                if isUnknownActionError(res.error) {
+                    var cfg = cloudConfig
+                    cfg.syncMode = "snapshot"
+                    saveCloudConfig(cfg)
+                    let fallback = await cloudPullData(silent: silent)
+                    return (fallback.ok, "snapshot", fallback.message)
+                }
+                if !silent { showToast("增量拉取失败：\(res.error)", isError: true) }
+                return (false, "incremental", res.error)
+            }
+            let items = (res.json["items"] as? [[String: Any]]) ?? []
+            totalItems += items.count
+            if !items.isEmpty {
+                let applied = applyIncrementalItems(items, itemRevs: itemRevs)
+                itemRevs = applied.itemRevs
+            }
+            currentRev = max(currentRev, (res.json["currentRev"] as? Int) ?? 0)
+            let nextSince = (res.json["nextSinceRev"] as? Int) ?? sinceRev
+            hasMore = ((res.json["hasMore"] as? Bool) ?? false) && nextSince > sinceRev
+            sinceRev = nextSince
+        }
+
+        if let payload = buildCloudPayload() {
+            saveCloudBaseline(payload: payload, itemRevs: itemRevs)
+        }
+        var cfg = cloudConfig
+        cfg.syncMode = "incremental"
+        cfg.syncRev = currentRev
+        cfg.dataVersion = currentRev
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        cfg.pendingPush = false
+        cfg.pendingAt = ""
+        cfg.lastPushError = ""
+        cfg.conflictVersion = 0
+        saveCloudConfig(cfg)
+        cloudOfflineBanner = nil
+        if !silent {
+            showToast(totalItems > 0 ? "已增量同步 \(totalItems) 条数据（v\(currentRev)）" : "已是最新状态（v\(currentRev)）")
+        }
+        return (true, "incremental", "已增量同步（v\(currentRev)）")
+    }
+
+    @discardableResult
+    func cloudIncrementalPush(silent: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
+        guard isCloudSignedIn else { return (false, "snapshot", 0, 0, "请先登录门店云账号") }
+        guard isCloudOwner else { return (false, "snapshot", 0, 0, "当前为只读账号，仅店长可推送数据") }
+        guard let currentPayload = buildCloudPayload() else {
+            return (false, "incremental", 0, 0, "序列化门店数据失败")
+        }
+
+        let baseline = loadCloudBaseline()
+        let changes = computeIncrementalChanges(baseline: baseline.payload, current: currentPayload, itemRevs: baseline.itemRevs)
+        if changes.isEmpty {
+            var cfg = cloudConfig
+            cfg.pendingPush = false
+            cfg.pendingAt = ""
+            cfg.lastPushError = ""
+            cfg.conflictVersion = 0
+            saveCloudConfig(cfg)
+            cloudOfflineBanner = nil
+            return (true, "incremental", 0, 0, "无本地变更")
+        }
+
+        if !silent { cloudSyncBusy = true }
+        defer { if !silent { cloudSyncBusy = false } }
+
+        let res = await cloudPost(action: "syncPush", body: [
+            "clientId": getCloudClientId(),
+            "changes": changes
+        ])
+        guard res.ok else {
+            if isUnknownActionError(res.error) {
+                var cfg = cloudConfig
+                cfg.syncMode = "snapshot"
+                saveCloudConfig(cfg)
+                let fallback = await cloudPushData(force: false)
+                return (fallback.ok, "snapshot", fallback.ok ? changes.count : 0, fallback.conflict ? 1 : 0, fallback.message)
+            }
+            if res.statusCode != 401 && res.statusCode != 403 {
+                var cfg = cloudConfig
+                cfg.pendingPush = true
+                cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
+                cfg.lastPushError = res.error
+                saveCloudConfig(cfg)
+                cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
+            }
+            if !silent { showToast("增量推送失败：\(res.error)", isError: true) }
+            return (false, "incremental", 0, 0, res.error)
+        }
+
+        var nextRevs = baseline.itemRevs
+        let appliedList = (res.json["applied"] as? [[String: Any]]) ?? []
+        for a in appliedList {
+            if let et = a["entityType"] as? String,
+               let id = a["itemId"] as? String,
+               let rev = a["rev"] as? Int {
+                nextRevs["\(et):\(id)"] = rev
+            }
+        }
+        let conflicts = (res.json["conflicts"] as? [[String: Any]]) ?? []
+        let currentRev = max(cloudConfig.syncRev ?? 0, (res.json["currentRev"] as? Int) ?? 0)
+        saveCloudBaseline(payload: currentPayload, itemRevs: nextRevs)
+
+        var cfg = cloudConfig
+        cfg.syncMode = "incremental"
+        cfg.syncRev = currentRev
+        cfg.dataVersion = currentRev
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        cfg.pendingPush = !conflicts.isEmpty
+        cfg.pendingAt = conflicts.isEmpty ? "" : (cfg.pendingAt ?? DateHelper.formatDateTime(Date()))
+        cfg.lastPushError = conflicts.isEmpty ? "" : "\(conflicts.count) 条记录存在并发冲突"
+        cfg.conflictVersion = conflicts.isEmpty ? 0 : currentRev
+        saveCloudConfig(cfg)
+        if conflicts.isEmpty { cloudOfflineBanner = nil }
+        if !silent {
+            if !conflicts.isEmpty {
+                showToast("已推送 \(appliedList.count) 条，\(conflicts.count) 条存在并发冲突", isError: true)
+            } else {
+                showToast("已增量推送 \(appliedList.count) 条变更（v\(currentRev)）")
+            }
+        }
+        return (true, "incremental", appliedList.count, conflicts.count, "已增量推送（v\(currentRev)）")
+    }
+
     func scheduleCloudAutoPush() {
-        guard !isBootstrapping, !isApplyingCloudPull, isCloudSignedIn, isCloudOwner, cloudConfig.autoSync else {
+        guard !isBootstrapping, !isApplyingCloudPull, !suppressCloudAutoPush, isCloudSignedIn, isCloudOwner else {
             return
         }
+        // 店长本地改动立即标记待同步，避免离线修改后冷启动被云端覆盖
+        var cfg = cloudConfig
+        cfg.pendingPush = true
+        cfg.pendingAt = DateHelper.formatDateTime(Date())
+        saveCloudConfig(cfg)
+        guard cloudConfig.autoSync else { return }
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, !Task.isCancelled else { return }
-            _ = await self.cloudPushData(force: false)
+            _ = await self.cloudIncrementalPush(silent: true)
         }
     }
 }

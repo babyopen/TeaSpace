@@ -250,9 +250,9 @@ struct AmbientBackgroundView: View {
             .overlay {
                 if store.customBgImage != nil {
                     if scheme == .dark {
-                        Color.black.opacity(store.customBgIsBright ? 0.36 : 0.22)
+                        Color.black.opacity(store.customBgIsBright ? 0.42 : 0.30)
                     } else {
-                        Color.white.opacity(store.customBgIsBright ? 0.06 : 0.12)
+                        Color.white.opacity(store.customBgIsBright ? 0.22 : 0.28)
                     }
                 }
             }
@@ -376,7 +376,7 @@ struct UnifiedCardBackground: View {
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(scheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.24))
+                        .fill(scheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.42))
                 )
         } else {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -409,8 +409,8 @@ struct AdaptiveRowBackground: View {
                 .fill(.ultraThinMaterial)
                 .overlay(
                     scheme == .dark
-                        ? Color.black.opacity(0.14)
-                        : Color.white.opacity(0.24)
+                        ? Color.black.opacity(0.28)
+                        : Color.white.opacity(0.42)
                 )
         } else {
             AppTheme.surfaceCard(for: scheme)
@@ -428,8 +428,8 @@ struct AdaptiveGroupedRowBackground: View {
                 .fill(.ultraThinMaterial)
                 .overlay(
                     scheme == .dark
-                        ? Color.black.opacity(0.14)
-                        : Color.white.opacity(0.24)
+                        ? Color.black.opacity(0.28)
+                        : Color.white.opacity(0.42)
                 )
         } else {
             AppTheme.surfaceCard(for: scheme)

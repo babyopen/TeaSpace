@@ -14,11 +14,72 @@ const LEGACY_SIZE_MAP = {
   '霸王杯 1000ml': '霸王杯'
 };
 
+const ACTIVE_STORE_ID_KEY = 'teaspace_active_store_id_v1';
+const AI_CHAT_STORAGE_KEY = 'teaspace_ai_chat_v1';
+
+function sanitizeStoreIdForKey(storeId) {
+  const clean = String(storeId || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  return clean || 'guest';
+}
+
+function getActiveStoreId() {
+  try {
+    return sanitizeStoreIdForKey(localStorage.getItem(ACTIVE_STORE_ID_KEY) || 'guest');
+  } catch (e) {
+    return 'guest';
+  }
+}
+
+function setActiveStoreId(storeId) {
+  const sid = sanitizeStoreIdForKey(storeId);
+  try {
+    localStorage.setItem(ACTIVE_STORE_ID_KEY, sid);
+  } catch (e) {}
+  return sid;
+}
+
+function getStoreStorageKey(storeId) {
+  return `teaspace_store_${sanitizeStoreIdForKey(storeId || getActiveStoreId())}_state_v1`;
+}
+
+function getStoreAiChatKey(storeId) {
+  return `teaspace_store_${sanitizeStoreIdForKey(storeId || getActiveStoreId())}_ai_chat_v1`;
+}
+
+function createEmptyStoreState() {
+  const base = JSON.parse(JSON.stringify(DEFAULT_STATE));
+  return {
+    ...base,
+    recipes: [],
+    inventory: [],
+    batches: [],
+    sopDocs: [],
+    stocktakeLogs: [],
+    account: {
+      loggedIn: false,
+      storeName: '',
+      userName: '',
+      role: '店长',
+      phone: '',
+      avatar: ''
+    },
+    settings: {
+      ...base.settings,
+      themeMode: 'auto',
+      accentColor: '',
+      customBg: '',
+      customBgCleared: true,
+      printer: sanitizePrinterSettings({ enabled: false, region: 'intl', sn: '' }),
+      ai: sanitizeAiSettings({ enabled: false, apiKey: '' })
+    }
+  };
+}
+
 let state = loadState();
-// 启动后立即并行发起 IndexedDB 背景图读取，避免等全部视图脚本加载完才开始
+// 启动后立即并行发起当前门店 IndexedDB 背景图读取，避免等全部视图脚本加载完才开始
 const __earlyBgPromise = (state.settings && state.settings.customBgCleared)
   ? Promise.resolve('')
-  : readCustomBgFromIDB().catch((err) => {
+  : readCustomBgFromIDB(getActiveStoreId()).catch((err) => {
       console.warn('[teaspace] 预读取 IndexedDB 背景图失败:', err);
       return '';
     });
@@ -29,8 +90,7 @@ let expandedKbId = 'bl_demo_1';
 let searchQuery = '';
 let selectedSizes = {}; // { [recipeId]: variant.size } 仅用于当前界面切换，不破坏旧备份结构
 let selectedPrepSizes = {}; // { [docId]: variant.size } 备料份量切换
-const AI_CHAT_STORAGE_KEY = 'teaspace_ai_chat_v1';
-let aiMessages = loadAiMessages();
+let aiMessages = loadAiMessages(getActiveStoreId());
 let aiLastRecipeId = null;
 let filters = {
   recipes: '全部',
@@ -215,17 +275,19 @@ function sanitizeState(parsed) {
 
 
 
-function loadState() {
+function loadState(targetStoreId, allowLegacyFallback = true) {
+  const sid = sanitizeStoreIdForKey(targetStoreId || getActiveStoreId());
+  const scopedKey = getStoreStorageKey(sid);
   let loaded = null;
   try {
-    if (typeof window !== 'undefined' && window.__initialParsedState) {
+    if (sid === getActiveStoreId() && typeof window !== 'undefined' && window.__initialParsedState) {
       const preParsed = window.__initialParsedState;
       window.__initialParsedState = null;
       const preClean = sanitizeState(preParsed);
       if (preClean) loaded = preClean;
     }
     if (!loaded) {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(scopedKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         const clean = sanitizeState(parsed);
@@ -233,12 +295,13 @@ function loadState() {
       }
     }
   } catch (e) {
-    console.warn('[teaspace] 读取本地状态失败，已回退默认数据:', e);
+    console.warn('[teaspace] 读取门店沙盒状态失败:', e);
   }
-  // 旧版键迁移：茶铺管家时期的 milktea_manager_v1 读取一次并写入新键，原键保留作兜底
-  if (!loaded) {
-    for (const legacyKey of LEGACY_STORAGE_KEYS || []) {
-      if (!legacyKey || legacyKey === STORAGE_KEY) continue;
+  // 非破坏性迁移：仅 guest 沙盒允许从旧版全局键读取兜底，原键保留不删除
+  if (!loaded && allowLegacyFallback && sid === 'guest') {
+    const legacyCandidates = [STORAGE_KEY, ...(LEGACY_STORAGE_KEYS || [])];
+    for (const legacyKey of legacyCandidates) {
+      if (!legacyKey || legacyKey === scopedKey) continue;
       try {
         const legacyRaw = localStorage.getItem(legacyKey);
         if (!legacyRaw) continue;
@@ -247,9 +310,12 @@ function loadState() {
         if (legacyClean) {
           loaded = legacyClean;
           try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
+            localStorage.setItem(scopedKey, JSON.stringify({
+              ...loaded,
+              settings: { ...loaded.settings, customBg: '' }
+            }));
           } catch (e) {
-            console.warn('[teaspace] 迁移旧版主数据失败:', e);
+            console.warn('[teaspace] 迁移旧版主数据至沙盒失败:', e);
           }
           break;
         }
@@ -258,15 +324,15 @@ function loadState() {
       }
     }
   }
-  const result = loaded || JSON.parse(JSON.stringify(DEFAULT_STATE));
+  const result = loaded || (sid === 'guest' ? JSON.parse(JSON.stringify(DEFAULT_STATE)) : createEmptyStoreState());
   if (!Array.isArray(result.sopDocs)) {
-    result.sopDocs = JSON.parse(JSON.stringify(DEFAULT_STATE.sopDocs || []));
+    result.sopDocs = sid === 'guest' ? JSON.parse(JSON.stringify(DEFAULT_STATE.sopDocs || [])) : [];
   } else if (
+    sid === 'guest' &&
     typeof DEFAULT_BEILIAO_DOCS !== 'undefined' &&
     result.sopDocs.length > 0 &&
     result.sopDocs.every(d => /^sop[1-6]$/.test(String(d && d.id || '')))
   ) {
-    // 自动升级未修改过的旧版示例 sop1~sop6 为新版备料架构
     result.sopDocs = JSON.parse(JSON.stringify(DEFAULT_BEILIAO_DOCS));
   }
   if (result.settings && result.settings.customBgCleared) {
@@ -274,22 +340,26 @@ function loadState() {
     return result;
   }
   const legacyBg = sanitizeAvatarDataUrl(result.settings && result.settings.customBg);
-  const dedicatedBg = readCustomBgFromLocalStorage();
+  const dedicatedBg = readCustomBgFromLocalStorage(sid);
   if (dedicatedBg) {
     result.settings.customBg = dedicatedBg;
-  } else if (legacyBg) {
+  } else if (legacyBg && sid === 'guest') {
     result.settings.customBg = legacyBg;
     if (legacyBg.length <= 1.2 * 1024 * 1024) {
       try {
-        localStorage.setItem(BG_STORAGE_KEY, legacyBg);
+        localStorage.setItem(getBgLocalKey(sid), legacyBg);
       } catch (e) {}
     }
-    writeCustomBgToIDB(legacyBg).catch(() => {});
+    writeCustomBgToIDB(legacyBg, BG_DB_NAME, sid).catch(() => {});
+  } else {
+    result.settings.customBg = '';
   }
   return result;
 }
 
-function saveState() {
+function saveState(targetStoreId) {
+  const sid = sanitizeStoreIdForKey(targetStoreId || getActiveStoreId());
+  const scopedKey = getStoreStorageKey(sid);
   try {
     const payload = {
       ...state,
@@ -299,8 +369,8 @@ function saveState() {
       }
     };
     const serialized = JSON.stringify(payload);
-    localStorage.setItem(STORAGE_KEY, serialized);
-    if (localStorage.getItem(STORAGE_KEY) !== serialized) {
+    localStorage.setItem(scopedKey, serialized);
+    if (localStorage.getItem(scopedKey) !== serialized) {
       throw new Error('localStorage read-back mismatch');
     }
     if (typeof scheduleCloudAutoPush === 'function') {

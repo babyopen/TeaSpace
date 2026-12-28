@@ -202,12 +202,14 @@
         batches: [],
         stocktakeLogs: [{ id: 'st_tdz', savedAt: '2026-12-26 10:00', scopeLabel: '全部原料', total: 1, counted: 1, diffCount: 0, gainCount: 0, lossCount: 0, diffs: [] }]
       });
+      localStorage.removeItem(getStoreStorageKey('guest'));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sample));
       const reloaded = loadState();
       assertEq(reloaded.recipes.length, 1, 'reloaded recipes count');
       assertEq(reloaded.recipes[0].revisions.length, 1, 'reloaded revisions count');
       assertEq(reloaded.stocktakeLogs.length, 1, 'reloaded stocktakeLogs count');
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(getStoreStorageKey('guest'));
     });
 
     test('customBgCleared prevents legacy background resurrection on loadState', () => {
@@ -219,6 +221,7 @@
         batches: [],
         settings: { customBg: '', customBgCleared: true }
       });
+      localStorage.removeItem(getStoreStorageKey('guest'));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(clearedState));
       const reloaded = loadState();
       assertEq(reloaded.settings.customBg, '', 'cleared bg stays empty');
@@ -226,6 +229,7 @@
       clearLegacyCustomBgStorage();
       assertEq(localStorage.getItem('milktea_manager_bg_v1'), null, 'legacy bg key removed');
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(getStoreStorageKey('guest'));
     });
 
     test('saveState locks error toast on QuotaExceededError', () => {
