@@ -399,11 +399,6 @@ function getWarnMinutes() {
   return Number.isFinite(m) && m >= 1 ? Math.round(m) : 60;
 }
 
-function getWarnDays() {
-  const d = Number(state.settings && state.settings.expiryWarningDays);
-  return Number.isFinite(d) && d >= 1 ? d : 2;
-}
-
 function getThemeMode() {
   const mode = state.settings && state.settings.themeMode;
   return mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';

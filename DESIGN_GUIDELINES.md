@@ -58,8 +58,8 @@
 | 基础背景 | `--bg-base` | `#F4EDE6` | `#120E0C` | `Color(.systemGroupedBackground)` |
 | 主文字 | `--ink` | `#1E1713` | `#F5ECE4` | `Color.primary` |
 | 次要文字 | `--muted` | `rgba(58, 44, 35, 0.68)` | `rgba(245, 236, 228, 0.66)` | `Color.secondary` |
-| 品牌主色 | `--accent` | `#C86D2D` | `#E08A48` | `Color.accentColor`（Tint） |
-| 强调深色 | `--accent-deep` | `#9F4E18` | `#F3B079` | Vibrant Tint |
+| 品牌主色 | `--accent` | `#007AFF` | `#0A84FF` | `Color.accentColor`（Tint） |
+| 强调深色 | `--accent-deep` | `#0051A8` | `#64B5FF` | Vibrant Tint |
 | 分隔线 | `--divider` | `rgba(255, 255, 255, 0.62)` | `rgba(255, 255, 255, 0.10)` | `Color(.separator)` |
 | 玻璃描边 | `--glass-border` | `rgba(255, 255, 255, 0.72)` | `rgba(255, 255, 255, 0.16)` | 材质默认高光描边 |
 

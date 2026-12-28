@@ -4,7 +4,7 @@
  * 依赖要求：
  * 1. @cloudbase/node-sdk 4.x
  * 2. 云函数配置 -> 环境变量 -> 开启「API Key 设置」（自动注入 CLOUDBASE_APIKEY）
- * 3. 文档型数据库需提前创建 5 个集合：stores, users, sessions, store_snapshots, store_items（用于第三阶段按条目增量同步）
+ * 3. 文档型数据库需提前创建 6 个集合：stores, users, sessions, store_snapshots, store_items, email_codes（store_items 用于增量同步，email_codes 用于邮箱验证码）
  *
  * 角色权限：
  * - owner（店长）：全部读写权限，可创建/管理店员账号、修改门店名称、推送数据快照
@@ -84,6 +84,9 @@ function generateEmailCode() {
   return String(crypto.randomInt(100000, 1000000));
 }
 
+const __smtpTransporterCache = { key: '', transporter: null, from: '' };
+const __emailCooldownMemory = new Map();
+
 function getSmtpTransporter() {
   const host = String(process.env.SMTP_HOST || '').trim();
   const portRaw = Number(process.env.SMTP_PORT || 465);
@@ -98,6 +101,10 @@ function getSmtpTransporter() {
     return { error: '云端未配置 SMTP_HOST / SMTP_USER / SMTP_PASS 环境变量' };
   }
   const fromName = String(process.env.SMTP_FROM_NAME || 'Tea Space').trim() || 'Tea Space';
+  const cacheKey = `${host}:${port}:${secure}:${user}:${fromName}`;
+  if (__smtpTransporterCache.transporter && __smtpTransporterCache.key === cacheKey) {
+    return { transporter: __smtpTransporterCache.transporter, from: __smtpTransporterCache.from };
+  }
   const transporter = nodemailer.createTransport({
     host,
     port,
@@ -107,7 +114,19 @@ function getSmtpTransporter() {
     greetingTimeout: 8000,
     socketTimeout: 10000
   });
-  return { transporter, from: `"${fromName.replace(/["\r\n]/g, '')}" <${user}>` };
+  const from = `"${fromName.replace(/["\r\n]/g, '')}" <${user}>`;
+  __smtpTransporterCache.key = cacheKey;
+  __smtpTransporterCache.transporter = transporter;
+  __smtpTransporterCache.from = from;
+  return { transporter, from };
+}
+
+async function isEmailTakenByOther(email, excludeUserId) {
+  const existRes = await db.collection('users')
+    .where({ email, emailVerified: true })
+    .limit(5)
+    .get();
+  return (existRes.data || []).some((u) => u.userId !== excludeUserId);
 }
 
 async function sendVerificationEmail(toEmail, code, purpose) {
@@ -123,7 +142,7 @@ async function sendVerificationEmail(toEmail, code, purpose) {
     to: toEmail,
     subject: `【Tea Space】${purposeLabel}验证码：${code}`,
     text: `您正在进行「${purposeLabel}」操作，验证码为：${code}（10 分钟内有效）。如非本人操作，请忽略此邮件。`,
-    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6;color:#222;"><p>您正在进行 <strong>${purposeLabel}</strong> 操作，验证码为：</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#C86D2D;margin:16px 0;">${code}</p><p style="font-size:13px;color:#666;">验证码 10 分钟内有效。如非本人操作，请忽略此邮件。</p></div>`
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6;color:#222;"><p>您正在进行 <strong>${purposeLabel}</strong> 操作，验证码为：</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#007AFF;margin:16px 0;">${code}</p><p style="font-size:13px;color:#666;">验证码 10 分钟内有效。如非本人操作，请忽略此邮件。</p></div>`
   });
 }
 
@@ -154,10 +173,21 @@ async function verifyAndConsumeEmailCode(email, purpose, code) {
   const actual = Buffer.from(sha256Hex(cleanCode), 'hex');
   const match = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   if (!match) {
-    await db.collection('email_codes').doc(record._id).update({ attempts: attempts + 1 }).catch(() => {});
+    await db.collection('email_codes').doc(record._id).update({ attempts: attempts + 1 });
     return { ok: false, error: '验证码不正确', statusCode: 400 };
   }
-  await db.collection('email_codes').doc(record._id).update({ used: true, usedAt: nowIso() }).catch(() => {});
+  // 原子条件消费，防止并发请求重放同一验证码
+  const consumeRes = await db.collection('email_codes')
+    .where({ _id: record._id, used: false })
+    .update({ used: true, usedAt: nowIso() });
+  const updatedCount = Number(
+    (consumeRes && consumeRes.stats && consumeRes.stats.updated !== undefined)
+      ? consumeRes.stats.updated
+      : (consumeRes && consumeRes.updated !== undefined ? consumeRes.updated : 1)
+  );
+  if (updatedCount === 0) {
+    return { ok: false, error: '验证码已被使用，请重新获取', statusCode: 400 };
+  }
   return { ok: true, record };
 }
 
@@ -374,8 +404,17 @@ exports.main = async (event) => {
         updatedAt: now
       };
 
-      await db.collection('stores').add(storeDoc);
-      await db.collection('users').add(userDoc);
+      const storeAddRes = await db.collection('stores').add(storeDoc);
+      try {
+        await db.collection('users').add(userDoc);
+      } catch (userAddErr) {
+        if (storeAddRes && storeAddRes.id) {
+          await db.collection('stores').doc(storeAddRes.id).remove().catch((rbErr) => {
+            console.warn('[teaspace-api] registerOwner rollback store failed:', rbErr && rbErr.message ? rbErr.message : rbErr);
+          });
+        }
+        throw userAddErr;
+      }
       const session = await createSession(userDoc);
 
       return formatResponse({
@@ -431,24 +470,25 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
       }
 
-      let targetUserId = '';
       if (purpose === 'bind') {
         const bindAuth = await requireAuth(input.token);
         if (bindAuth.error) {
           return formatResponse({ ok: false, error: bindAuth.error }, bindAuth.statusCode, httpMode);
         }
-        targetUserId = bindAuth.user.userId;
-        const existRes = await db.collection('users')
-          .where({ email, emailVerified: true })
-          .limit(5)
-          .get();
-        const takenByOther = (existRes.data || []).some((u) => u.userId !== bindAuth.user.userId);
+        const takenByOther = await isEmailTakenByOther(email, bindAuth.user.userId);
         if (takenByOther) {
           return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
         }
       }
 
-      // 60 秒发送冷却
+      // 60 秒发送冷却（同时维护内存冷却，避免未绑定邮箱不写库导致的枚举差异）
+      const cooldownKey = `${email}:${purpose}`;
+      const memLastTs = __emailCooldownMemory.get(cooldownKey) || 0;
+      const memElapsed = Date.now() - memLastTs;
+      if (memLastTs && memElapsed < EMAIL_CODE_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((EMAIL_CODE_COOLDOWN_MS - memElapsed) / 1000));
+        return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode);
+      }
       const lastRes = await db.collection('email_codes')
         .where({ email, purpose })
         .orderBy('createdAt', 'desc')
@@ -471,27 +511,34 @@ exports.main = async (event) => {
           .get();
         const target = (uRes.data || [])[0];
         if (!target) {
-          // 防枚举：统一返回成功文案，不实际发信
+          // 防枚举：记录内存冷却并返回统一成功文案，不实际发信
+          __emailCooldownMemory.set(cooldownKey, Date.now());
           return formatResponse({ ok: true, message: '若该邮箱已绑定账号，验证码已发送至邮箱' }, 200, httpMode);
         }
-        targetUserId = target.userId;
       }
 
-      const code = generateEmailCode();
+      // 顺手清理该邮箱已过期的历史验证码记录
+      const nowMs = Date.now();
       const now = nowIso();
+      await db.collection('email_codes')
+        .where({ email, expiresAt: db.command.lt(now) })
+        .remove()
+        .catch(() => {});
+
+      const code = generateEmailCode();
       const addRes = await db.collection('email_codes').add({
         email,
         purpose,
-        userId: targetUserId || '',
         codeHash: sha256Hex(code),
         attempts: 0,
         used: false,
         createdAt: now,
-        expiresAt: new Date(Date.now() + EMAIL_CODE_TTL_MS).toISOString()
+        expiresAt: new Date(nowMs + EMAIL_CODE_TTL_MS).toISOString()
       });
 
       try {
         await sendVerificationEmail(email, code, purpose);
+        __emailCooldownMemory.set(cooldownKey, Date.now());
       } catch (mailErr) {
         if (addRes && addRes.id) {
           await db.collection('email_codes').doc(addRes.id).remove().catch(() => {});
@@ -535,7 +582,9 @@ exports.main = async (event) => {
         updatedAt: nowIso()
       });
       // 重置密码后失效该账号全部旧会话
-      await db.collection('sessions').where({ userId: user.userId }).remove().catch(() => {});
+      await db.collection('sessions').where({ userId: user.userId }).remove().catch((err) => {
+        console.warn('[teaspace-api] resetPasswordByEmail revoke sessions failed:', err && err.message ? err.message : err);
+      });
       return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode);
     }
 
@@ -592,7 +641,9 @@ exports.main = async (event) => {
 
     // 5. 退出登录
     if (action === 'logout') {
-      await db.collection('sessions').doc(auth.session._id).remove().catch(() => {});
+      await db.collection('sessions').doc(auth.session._id).remove().catch((err) => {
+        console.warn('[teaspace-api] logout remove session failed:', err && err.message ? err.message : err);
+      });
       return formatResponse({ ok: true }, 200, httpMode);
     }
 
@@ -612,6 +663,13 @@ exports.main = async (event) => {
         passwordHash: hash,
         updatedAt: nowIso()
       });
+      // 修改密码后保留当前设备会话，失效该账号其他设备的旧会话
+      await db.collection('sessions')
+        .where({ userId: auth.user.userId, _id: db.command.neq(auth.session._id) })
+        .remove()
+        .catch((err) => {
+          console.warn('[teaspace-api] changePassword revoke other sessions failed:', err && err.message ? err.message : err);
+        });
       return formatResponse({ ok: true }, 200, httpMode);
     }
 
@@ -621,11 +679,7 @@ exports.main = async (event) => {
       if (!isValidEmail(email)) {
         return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
       }
-      const existRes = await db.collection('users')
-        .where({ email, emailVerified: true })
-        .limit(5)
-        .get();
-      const takenByOther = (existRes.data || []).some((u) => u.userId !== auth.user.userId);
+      const takenByOther = await isEmailTakenByOther(email, auth.user.userId);
       if (takenByOther) {
         return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
       }
@@ -1026,7 +1080,9 @@ exports.main = async (event) => {
       await db.collection('users').doc(target._id).update(patch);
       // 若停用或重置密码，立即注销该成员的历史会话
       if (patch.active === false || patch.passwordHash) {
-        await db.collection('sessions').where({ userId: target.userId }).remove().catch(() => {});
+        await db.collection('sessions').where({ userId: target.userId }).remove().catch((err) => {
+          console.warn('[teaspace-api] updateMember revoke sessions failed:', err && err.message ? err.message : err);
+        });
       }
 
       return formatResponse({ ok: true, member: sanitizeUser({ ...target, ...patch }) }, 200, httpMode);

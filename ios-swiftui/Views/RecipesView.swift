@@ -301,8 +301,8 @@ struct RecipesView: View {
                     Image(systemName: recipe.favorite ? "heart.fill" : "heart")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(recipe.favorite ? .pink : .secondary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(recipe.favorite ? "取消收藏\(recipe.name)" : "收藏\(recipe.name)")
@@ -313,7 +313,7 @@ struct RecipesView: View {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
-                        .frame(width: 28, height: 34)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

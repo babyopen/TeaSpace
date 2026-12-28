@@ -291,7 +291,10 @@
         const emailInp = document.getElementById('bind-email-input');
         const box = document.getElementById('cloud-status-box');
         const email = emailInp ? String(emailInp.value || '').trim() : '';
-        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        const emailValid = typeof isValidEmailAddress === 'function'
+          ? isValidEmailAddress(email)
+          : (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120);
+        if (!emailValid) {
           if (box) {
             box.classList.remove('hidden');
             box.style.color = '#C81E1E';
@@ -323,19 +326,22 @@
             box.textContent = res.message || '验证码已发送至邮箱，10 分钟内有效';
           }
           showToast('验证码已发送');
-          let sec = 60;
-          btn.textContent = `${sec}s`;
-          const timer = setInterval(() => {
-            sec -= 1;
-            if (!document.body.contains(btn) || sec <= 0) {
-              clearInterval(timer);
-              btn.disabled = false;
-              delete btn.dataset.cooling;
-              btn.textContent = '重新发送';
-            } else {
-              btn.textContent = `${sec}s`;
-            }
-          }, 1000);
+          if (typeof startEmailSendCountdown === 'function') {
+            startEmailSendCountdown(btn, 60, {
+              doneText: '重新发送',
+              onTick: () => {},
+              onDone: () => { delete btn.dataset.cooling; }
+            });
+          } else {
+            btn.disabled = false;
+            delete btn.dataset.cooling;
+            btn.textContent = '重新发送';
+          }
+        }).catch(() => {
+          btn.disabled = false;
+          delete btn.dataset.cooling;
+          btn.textContent = '发送验证码';
+          showToast('网络请求失败，请稍后重试', true);
         });
       } else if (action === 'cloud-logout') {
         openConfirmDialog({
@@ -1654,9 +1660,12 @@
 
       if (mode === 'cloud-bind-email') {
         const box = document.getElementById('cloud-status-box');
+        const submitBtn = form.querySelector('button[type="submit"]');
         const email = String(fd.get('email') || '').trim();
         const code = String(fd.get('code') || '').trim();
+        if (submitBtn) submitBtn.disabled = true;
         cloudBindEmail(email, code).then((res) => {
+          if (submitBtn) submitBtn.disabled = false;
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
@@ -1671,6 +1680,9 @@
           }
           showToast('邮箱绑定成功');
           openAccountModal('edit');
+        }).catch(() => {
+          if (submitBtn) submitBtn.disabled = false;
+          showToast('网络请求失败，请稍后重试', true);
         });
         return;
       }

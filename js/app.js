@@ -883,6 +883,46 @@
         openCheckUpdateModal();
       } else if (action === 'open-cloud-settings') {
         if (typeof openCloudSyncModal === 'function') openCloudSyncModal();
+      } else if (action === 'cloud-pull-inline') {
+        showToast('正在从云端拉取最新数据…');
+        cloudIncrementalPull().then((res) => {
+          if (res.ok) {
+            render();
+            const modeLabel = res.mode === 'incremental' ? '增量同步' : '云端同步';
+            showToast(res.hasPayload ? `已${modeLabel}最新数据（v${res.dataVersion || 0}）` : '云端暂无数据，当前保留本机数据');
+          } else {
+            showToast(res.error || '拉取失败', true);
+          }
+        }).catch(() => showToast('网络请求失败，请稍后重试', true));
+      } else if (action === 'cloud-push-inline') {
+        showToast('正在推送当前数据到云端…');
+        cloudIncrementalPush().then((res) => {
+          if (res.ok) {
+            render();
+            if (Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+              showToast(`已推送 ${res.appliedCount || 0} 条，${res.conflicts.length} 条存在并发冲突，请先拉取最新数据`, true);
+            } else if (res.mode === 'incremental') {
+              showToast(res.appliedCount > 0 ? `已增量推送 ${res.appliedCount} 条变更（v${res.dataVersion || 0}）` : `已是最新状态（v${res.dataVersion || 0}）`);
+            } else {
+              showToast(`已推送到云端（v${res.dataVersion || 0}）`);
+            }
+          } else if (res.code === 'VERSION_CONFLICT') {
+            openConfirmDialog({
+              title: '云端版本冲突',
+              message: `云端已有更新版本（v${res.currentVersion ?? '?'}）。覆盖推送将用本机数据替换云端，建议先取消并点「拉取」。`,
+              confirmText: '强制覆盖推送',
+              icon: 'alert-triangle',
+              onConfirm: () => {
+                cloudPushData(true).then((r2) => {
+                  if (r2.ok) { render(); showToast(`已覆盖推送（v${r2.dataVersion || 0}）`); }
+                  else showToast(r2.error || '覆盖推送失败', true);
+                });
+              }
+            });
+          } else {
+            showToast(res.error || '推送失败', true);
+          }
+        }).catch(() => showToast('网络请求失败，请稍后重试', true));
       } else if (action === 'open-webdav-settings') {
         openWebDavSettingsModal();
       } else if (action === 'open-printer-settings') {

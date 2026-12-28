@@ -384,31 +384,40 @@ async function cloudRegisterOwner({ apiUrl, storeName, username, password, displ
   return res;
 }
 
+function isValidEmailAddress(raw) {
+  const email = String(raw || '').trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120;
+}
+
+function applyCloudAuthSession(res, deferHideAuthGate = false) {
+  const newStoreId = String((res.store && res.store.storeId) || '').trim();
+  switchToStoreSandbox(newStoreId, false);
+  setOfflineGuestMode(false);
+  hideCloudOfflineBanner();
+  const meta = restoreCloudMeta(newStoreId);
+  saveCloudConfig({
+    ...meta,
+    apiUrl: CLOUD_DEFAULT_API_URL,
+    token: res.token,
+    user: res.user,
+    store: res.store,
+    lastStoreId: newStoreId,
+    dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
+  });
+  state.account.storeName = (res.store && res.store.name) || state.account.storeName;
+  state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
+  state.account.role = getCloudRoleLabel(res.user && res.user.role);
+  state.account.loggedIn = true;
+  __skipCloudAutoPush = true;
+  saveState(newStoreId);
+  __skipCloudAutoPush = false;
+  if (!deferHideAuthGate) hideAuthGate();
+}
+
 async function cloudLogin({ apiUrl, username, password, deferHideAuthGate = false }) {
   const res = await cloudCall('login', { username, password }, { apiUrl, token: '' });
   if (res.ok) {
-    const newStoreId = String((res.store && res.store.storeId) || '').trim();
-    switchToStoreSandbox(newStoreId, false);
-    setOfflineGuestMode(false);
-    hideCloudOfflineBanner();
-    const meta = restoreCloudMeta(newStoreId);
-    saveCloudConfig({
-      ...meta,
-      apiUrl: CLOUD_DEFAULT_API_URL,
-      token: res.token,
-      user: res.user,
-      store: res.store,
-      lastStoreId: newStoreId,
-      dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
-    });
-    state.account.storeName = (res.store && res.store.name) || state.account.storeName;
-    state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
-    state.account.role = getCloudRoleLabel(res.user && res.user.role);
-    state.account.loggedIn = true;
-    __skipCloudAutoPush = true;
-    saveState(newStoreId);
-    __skipCloudAutoPush = false;
-    if (!deferHideAuthGate) hideAuthGate();
+    applyCloudAuthSession(res, deferHideAuthGate);
   }
   return res;
 }
@@ -470,7 +479,9 @@ async function cloudChangePassword(oldPassword, newPassword) {
 }
 
 async function cloudSendEmailCode(email, purpose, apiUrl) {
-  const opts = apiUrl ? { apiUrl, token: purpose === 'bind' ? undefined : '' } : (purpose === 'bind' ? {} : { token: '' });
+  const opts = {};
+  if (apiUrl) opts.apiUrl = apiUrl;
+  if (purpose !== 'bind') opts.token = '';
   return cloudCall('sendEmailCode', { email, purpose }, opts);
 }
 
@@ -489,28 +500,7 @@ async function cloudResetPasswordByEmail({ apiUrl, email, code, newPassword }) {
 async function cloudLoginByEmailCode({ apiUrl, email, code, deferHideAuthGate = false }) {
   const res = await cloudCall('loginByEmailCode', { email, code }, { apiUrl, token: '' });
   if (res.ok) {
-    const newStoreId = String((res.store && res.store.storeId) || '').trim();
-    switchToStoreSandbox(newStoreId, false);
-    setOfflineGuestMode(false);
-    hideCloudOfflineBanner();
-    const meta = restoreCloudMeta(newStoreId);
-    saveCloudConfig({
-      ...meta,
-      apiUrl: CLOUD_DEFAULT_API_URL,
-      token: res.token,
-      user: res.user,
-      store: res.store,
-      lastStoreId: newStoreId,
-      dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
-    });
-    state.account.storeName = (res.store && res.store.name) || state.account.storeName;
-    state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
-    state.account.role = getCloudRoleLabel(res.user && res.user.role);
-    state.account.loggedIn = true;
-    __skipCloudAutoPush = true;
-    saveState(newStoreId);
-    __skipCloudAutoPush = false;
-    if (!deferHideAuthGate) hideAuthGate();
+    applyCloudAuthSession(res, deferHideAuthGate);
   }
   return res;
 }
@@ -1302,24 +1292,35 @@ function clearAuthGateCountdown() {
   }
 }
 
-function startAuthGateSendCountdown(btn, seconds = 60) {
-  clearAuthGateCountdown();
-  if (!btn) return;
+function startEmailSendCountdown(btn, seconds = 60, options = {}) {
+  if (!btn) return null;
+  const doneText = options.doneText || '发送验证码';
   let remain = seconds;
   btn.disabled = true;
   btn.textContent = `${remain}s 后重发`;
-  __authGateCountdownTimer = setInterval(() => {
+  const timer = setInterval(() => {
     remain -= 1;
     if (!btn.isConnected || remain <= 0) {
-      clearAuthGateCountdown();
+      clearInterval(timer);
       if (btn.isConnected) {
         btn.disabled = false;
-        btn.textContent = '发送验证码';
+        btn.textContent = doneText;
       }
+      if (typeof options.onDone === 'function') options.onDone();
       return;
     }
     btn.textContent = `${remain}s 后重发`;
+    if (typeof options.onTick === 'function') options.onTick(remain);
   }, 1000);
+  return timer;
+}
+
+function startAuthGateSendCountdown(btn, seconds = 60) {
+  clearAuthGateCountdown();
+  __authGateCountdownTimer = startEmailSendCountdown(btn, seconds, {
+    doneText: '发送验证码',
+    onDone: () => { __authGateCountdownTimer = null; }
+  });
 }
 
 function renderAuthGate() {
@@ -1455,7 +1456,7 @@ function renderAuthGate() {
           errBox.classList.remove('hidden');
         }
       };
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!isValidEmailAddress(email)) {
         showErr('请先输入有效的邮箱地址');
         return;
       }

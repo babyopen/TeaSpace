@@ -285,6 +285,18 @@
       assertTrue(otaIsUpdateNewer({ appVersion: '3.21', buildNumber: 3, sha256: '' }, { appVersion: '3.21', appliedSha256: '', appliedVersion: '3.21-b2' }), 'higher buildNumber triggers update');
     });
 
+    test('email validation regex matches backend rule across valid and invalid inputs', () => {
+      const validEmail = (raw) => {
+        const email = String(raw || '').trim().toLowerCase();
+        return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email) && email.length <= 120;
+      };
+      assertTrue(validEmail('owner@163.com'), '163 email accepted');
+      assertTrue(validEmail(' 123456@QQ.COM '), 'qq email trimmed and lowercased');
+      assertEq(validEmail('bad@a.c'), false, '1-char TLD rejected');
+      assertEq(validEmail('missing-at.com'), false, 'missing @ rejected');
+      assertEq(validEmail('a'.repeat(115) + '@qq.com'), false, 'over 120 chars rejected');
+    });
+
     console.log('\\nSummary: ' + passed + ' passed, ' + failed + ' failed');
     ({ passed, failed });
     `

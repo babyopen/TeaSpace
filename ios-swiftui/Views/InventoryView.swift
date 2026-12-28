@@ -367,7 +367,8 @@ struct InventoryView: View {
                         .foregroundStyle(.primary)
                         .frame(width: 34, height: 34)
                         .glassControl(in: Circle(), interactive: true)
-                        .contentShape(Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("减少\(item.name)库存")
@@ -419,7 +420,8 @@ struct InventoryView: View {
                         .foregroundStyle(AppTheme.onBrand(for: scheme))
                         .frame(width: 34, height: 34)
                         .background(AppTheme.brand(for: scheme), in: Circle())
-                        .contentShape(Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("增加\(item.name)库存")

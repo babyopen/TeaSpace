@@ -36,8 +36,8 @@ enum AppTheme {
             resolved = custom
         } else {
             resolved = scheme == .dark
-                ? Color(red: 0.878, green: 0.541, blue: 0.282) // #E08A48
-                : Color(red: 0.784, green: 0.427, blue: 0.176) // #C86D2D
+                ? Color(red: 0.039, green: 0.518, blue: 1.000) // #0A84FF
+                : Color(red: 0.000, green: 0.478, blue: 1.000) // #007AFF
         }
         if scheme == .dark {
             cachedBrandDark = resolved
@@ -359,10 +359,6 @@ extension View {
     func adaptiveRowBackground(_ hasCustomBg: Bool) -> some View {
         listRowBackground(AdaptiveRowBackground(hasCustomBg: hasCustomBg))
     }
-
-    func adaptiveGroupedRowBackground(_ hasCustomBg: Bool) -> some View {
-        listRowBackground(AdaptiveGroupedRowBackground(hasCustomBg: hasCustomBg))
-    }
 }
 
 struct UnifiedCardBackground: View {
@@ -400,25 +396,6 @@ struct SoftCardDivider: View {
 }
 
 struct AdaptiveRowBackground: View {
-    @Environment(\.colorScheme) private var scheme
-    let hasCustomBg: Bool
-
-    var body: some View {
-        if hasCustomBg {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    scheme == .dark
-                        ? Color.black.opacity(0.28)
-                        : Color.white.opacity(0.42)
-                )
-        } else {
-            AppTheme.surfaceCard(for: scheme)
-        }
-    }
-}
-
-struct AdaptiveGroupedRowBackground: View {
     @Environment(\.colorScheme) private var scheme
     let hasCustomBg: Bool
 
@@ -534,7 +511,7 @@ extension View {
     func glassSheetStyle() -> some View {
         self
             .presentationDragIndicator(.visible)
-            .presentationBackground(.ultraThinMaterial)
+            .presentationBackground(Color(.systemGroupedBackground))
     }
 
     func glassSheetRowBackground() -> some View {
@@ -543,10 +520,8 @@ extension View {
 }
 
 struct GlassSheetRowBackground: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         Rectangle()
-            .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.52))
+            .fill(Color(.secondarySystemGroupedBackground))
     }
 }

@@ -499,10 +499,6 @@ function buildLocalAiResult(rawQuestion) {
   };
 }
 
-function buildLocalAiReply(rawQuestion) {
-  return buildLocalAiResult(rawQuestion).text;
-}
-
 function buildStoreContextText() {
   const warnMins = getWarnMinutes();
   const recipesSummary = state.recipes.slice(0, 30).map(r => {

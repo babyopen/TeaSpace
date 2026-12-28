@@ -201,12 +201,15 @@ struct AIAssistantView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("移除附件")
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .glassControl(in: RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: false)
+                .padding(.vertical, 2)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal, 16)
             }
 
@@ -240,8 +243,8 @@ struct AIAssistantView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(AppTheme.brand(for: scheme))
-                            .frame(width: 34, height: 38)
-                            .contentShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("添加图片或文档")
 
@@ -317,7 +320,7 @@ struct AIAssistantView: View {
             }
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func statBtn(label: String, value: Int, tint: Color, query: String) -> some View {
@@ -468,7 +471,7 @@ struct AIAssistantView: View {
             .background(
                 msg.isUser
                     ? AnyShapeStyle(AppTheme.brand(for: scheme))
-                    : AnyShapeStyle(.ultraThinMaterial),
+                    : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             if !msg.isUser { Spacer(minLength: 24) }

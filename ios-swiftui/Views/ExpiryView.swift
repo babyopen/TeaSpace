@@ -473,7 +473,7 @@ struct ExpiryEditorSheet: View {
                                     Text(u.label).tag(u)
                                 }
                             }
-                            .pickerStyle(.segmented)
+                            .pickerStyle(.menu)
                         }
                     }
 

@@ -141,9 +141,9 @@
               </div>
               <div class="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                 ${[
-                  { hex: '', color: '#C86D2D', label: '默认琥珀' },
+                  { hex: '', color: '#007AFF', label: '默认蓝' },
+                  { hex: '#C86D2D', color: '#C86D2D', label: '琥珀橙' },
                   { hex: '#2F7D5B', color: '#2F7D5B', label: '茶韵青' },
-                  { hex: '#3B6FD8', color: '#3B6FD8', label: '海盐蓝' },
                   { hex: '#C2416C', color: '#C2416C', label: '洛神粉' },
                   { hex: '#6D4CC2', color: '#6D4CC2', label: '香芋紫' },
                   { hex: '#4A433D', color: '#4A433D', label: '焙茶灰' }
@@ -154,7 +154,7 @@
                 }).join('')}
                 <div class="accent-picker-btn btn-tap glass-chip px-2 py-1 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer relative overflow-hidden" style="color: var(--accent-deep);" title="自选颜色">
                   <span class="pointer-events-none">自选</span>
-                  <input id="setting-accent-color" type="color" aria-label="自选主题色" value="${sanitizeAccentColor(state.settings && state.settings.accentColor) || '#C86D2D'}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0;margin:0;" />
+                  <input id="setting-accent-color" type="color" aria-label="自选主题色" value="${sanitizeAccentColor(state.settings && state.settings.accentColor) || '#007AFF'}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0;margin:0;" />
                 </div>
                 <button type="button" id="reset-accent-btn" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11.5px] font-semibold ${sanitizeAccentColor(state.settings && state.settings.accentColor) ? '' : 'hidden'}" style="color: var(--muted);">恢复默认</button>
               </div>
@@ -257,28 +257,29 @@
       const cloudCfg = typeof loadCloudConfig === 'function' ? loadCloudConfig() : { token: '', user: null, store: null, lastSyncAt: '' };
       const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       const cloudIsOwner = typeof isCloudOwner === 'function' && isCloudOwner();
-      const cloudBadgeText = cloudSignedIn ? (cloudIsOwner ? '店长' : '只读') : '';
+      const cloudVer = Number(cloudCfg.dataVersion || 0);
+      const cloudPending = cloudCfg.pendingPush ? ' · 待同步' : '';
       const cloudSubText = cloudSignedIn
-        ? `${(cloudCfg.store && cloudCfg.store.name) || '云端门店'}${cloudCfg.lastSyncAt ? ` · ${cloudCfg.lastSyncAt}` : ''}`
+        ? `v${cloudVer} · ${cloudCfg.lastSyncAt || '尚未同步'}${cloudPending}`
         : '';
 
       const cloudSyncRow = cloudSignedIn
         ? `
-            <button type="button" data-action="open-cloud-settings" class="settings-row w-full text-left btn-tap relative z-10">
+            <div class="settings-row w-full flex items-center justify-between gap-2 relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
                   <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">门店云同步</p>
-                  <p class="text-[11px] truncate" style="color: var(--muted);">${escapeHtml(cloudSubText)}</p>
+                  <p class="text-[14px] font-semibold">云同步</p>
+                  <p class="text-[11px] truncate" style="color: ${cloudCfg.pendingPush ? 'var(--warning-text, #B45309)' : 'var(--muted)'};">${escapeHtml(cloudSubText)}</p>
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${cloudIsOwner ? 'num-ok' : 'num-warning'}">${cloudBadgeText}</span>
-                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+                <button type="button" data-action="cloud-pull-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">拉取</button>
+                ${cloudIsOwner ? `<button type="button" data-action="cloud-push-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">推送</button>` : ''}
               </div>
-            </button>
+            </div>
           `
         : '';
 
@@ -394,8 +395,8 @@
           el.classList.toggle('is-active', sanitizeAccentColor(el.getAttribute('data-accent-preset')) === clean);
         });
         const picker = document.getElementById('setting-accent-color');
-        if (picker && picker.value.toUpperCase() !== (clean || '#C86D2D')) {
-          picker.value = clean || '#C86D2D';
+        if (picker && picker.value.toUpperCase() !== (clean || '#007AFF')) {
+          picker.value = clean || '#007AFF';
         }
         const resetBtn = document.getElementById('reset-accent-btn');
         if (resetBtn) resetBtn.classList.toggle('hidden', !clean);
