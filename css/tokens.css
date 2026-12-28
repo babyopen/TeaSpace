@@ -9,15 +9,17 @@
 
 :root {
       color-scheme: light;
-      --bg-base: #F4EDE6;
-      --ink: #1E1713;
-      --muted: rgba(58, 44, 35, 0.68);
+      --bg-base: #F2F2F7;
+      --surface-card: #FFFFFF;
+      --surface-elevated: rgba(255, 255, 255, 0.86);
+      --ink: #1C1C1E;
+      --muted: rgba(60, 60, 67, 0.60);
       --accent: #007AFF;
-      --accent-deep: #0051A8;
+      --accent-deep: #0056CC;
       --accent-ink: #FFFFFF;
-      --glass-border: transparent;
-      --glass-highlight: rgba(255, 255, 255, 0.22);
-      --glass-shadow: 0 14px 36px -14px rgba(0, 56, 128, 0.14), 0 3px 10px -2px rgba(0, 56, 128, 0.05);
+      --glass-border: rgba(60, 60, 67, 0.08);
+      --glass-highlight: rgba(255, 255, 255, 0.55);
+      --glass-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.04);
       --divider: rgba(60, 60, 67, 0.12);
     }
 

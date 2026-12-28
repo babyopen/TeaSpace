@@ -16,6 +16,7 @@ struct AIAssistantView: View {
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showFileImporter = false
+    @State private var pendingDuplicateDraft: DuplicateRecipeDraftAlert?
 
     private var canSend: Bool {
         !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingAttachment != nil
@@ -106,7 +107,7 @@ struct AIAssistantView: View {
                     recipeName: target.recipeName,
                     categories: store.state.settings.recipeCategories
                 ) { chosenCategory in
-                    store.confirmRecipeDraft(
+                    handleConfirmRecipeDraft(
                         messageId: target.messageId,
                         cardId: target.cardId,
                         categoryOverride: chosenCategory
@@ -114,6 +115,29 @@ struct AIAssistantView: View {
                 }
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
+            }
+            .alert(
+                "已存在同名配方",
+                isPresented: Binding(
+                    get: { pendingDuplicateDraft != nil },
+                    set: { if !$0 { pendingDuplicateDraft = nil } }
+                ),
+                presenting: pendingDuplicateDraft
+            ) { info in
+                Button("更新为新版本") {
+                    store.confirmRecipeDraft(
+                        messageId: info.messageId,
+                        cardId: info.cardId,
+                        categoryOverride: info.categoryOverride,
+                        replaceExistingId: info.existing.id
+                    )
+                    pendingDuplicateDraft = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingDuplicateDraft = nil
+                }
+            } message: { info in
+                Text("配方库中已有「\(info.existing.name)」（当前 v\(info.existing.currentVersion)），是否更新为新版本 v\(info.existing.currentVersion + 1)？旧版本将自动存入历史配方。")
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .onChange(of: photoItem) { _, newItem in
@@ -143,6 +167,8 @@ struct AIAssistantView: View {
                         } label: {
                             Text(item.label)
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(item.tint)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
@@ -454,8 +480,7 @@ struct AIAssistantView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
-                                UIPasteboard.general.string = msg.text
-                                store.showToast("已复制回答")
+                                copyMessageContent(msg)
                             } label: {
                                 Text("复制")
                                     .font(.caption.weight(.semibold))
@@ -475,6 +500,118 @@ struct AIAssistantView: View {
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             if !msg.isUser { Spacer(minLength: 24) }
+        }
+    }
+
+    private func handleConfirmRecipeDraft(messageId: UUID, cardId: UUID, categoryOverride: String? = nil) {
+        guard let mIdx = store.messages.firstIndex(where: { $0.id == messageId }),
+              let cIdx = store.messages[mIdx].cards.firstIndex(where: { $0.id == cardId }) else { return }
+        let card = store.messages[mIdx].cards[cIdx]
+        guard !card.done else { return }
+        let draftName = (card.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draftName.isEmpty else {
+            store.confirmRecipeDraft(messageId: messageId, cardId: cardId, categoryOverride: categoryOverride)
+            return
+        }
+        if let existing = store.findRecipeByName(draftName) {
+            let variants = (card.variants ?? []).filter { !$0.size.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let chosenCat = (categoryOverride ?? card.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalCat = chosenCat.isEmpty ? (store.state.settings.recipeCategories.first ?? "经典奶茶") : chosenCat
+            let primary = variants.first ?? CupVariant(size: "中杯", ingredients: "", steps: "")
+            let candidate = Recipe(
+                id: existing.id,
+                name: existing.name,
+                category: finalCat,
+                size: primary.size,
+                favorite: existing.favorite,
+                ingredients: primary.ingredients,
+                steps: primary.steps,
+                variants: variants.isEmpty ? [primary] : variants
+            )
+            if store.isSameRecipeContent(existing, candidate) {
+                store.messages[mIdx].cards[cIdx].done = true
+                store.messages[mIdx].cards[cIdx].category = existing.category
+                store.messages[mIdx].cards[cIdx].categoryNeedsPick = false
+                store.messages[mIdx].cards[cIdx].recipeId = existing.id
+                store.saveAIMessages()
+                store.showToast("配方「\(existing.name)」与现有内容完全一致，无需更新")
+                return
+            }
+            pendingDuplicateDraft = DuplicateRecipeDraftAlert(
+                messageId: messageId,
+                cardId: cardId,
+                categoryOverride: categoryOverride,
+                existing: existing
+            )
+            return
+        }
+        store.confirmRecipeDraft(messageId: messageId, cardId: cardId, categoryOverride: categoryOverride)
+    }
+
+    private func copyMessageContent(_ msg: ChatMessage) {
+        var recipeTexts: [String] = []
+        var recipeNames: [String] = []
+        var recipeSizes: [String] = []
+
+        for card in msg.cards {
+            if card.type == "recipe",
+               let rId = card.recipeId,
+               let recipe = store.state.recipes.first(where: { $0.id == rId }) {
+                let variants = recipe.variants.isEmpty
+                    ? [CupVariant(size: recipe.size, ingredients: recipe.ingredients, steps: recipe.steps)]
+                    : recipe.variants
+                let activeSize = card.size ?? store.selectedSizes[recipe.id] ?? variants[0].size
+                let activeVar = variants.first { $0.size == activeSize } ?? variants[0]
+                let name = recipe.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalName = name.isEmpty ? "未命名配方" : name
+                let cat = recipe.category.trimmingCharacters(in: .whitespacesAndNewlines)
+                var lines = [
+                    "【\(finalName)】\(cat.isEmpty ? "" : " · \(cat)")（\(activeVar.size)）",
+                    activeVar.ingredients.isEmpty ? "暂未填写原料" : activeVar.ingredients
+                ]
+                if !activeVar.steps.isEmpty {
+                    lines.append("")
+                    lines.append("制作步骤：")
+                    lines.append(activeVar.steps)
+                }
+                recipeTexts.append(lines.joined(separator: "\n"))
+                recipeNames.append(finalName)
+                recipeSizes.append(activeVar.size)
+            } else if card.type == "recipeDraft" {
+                let variants = card.variants ?? []
+                let activeSize = card.size ?? variants.first?.size ?? "大杯"
+                let activeVar = variants.first { $0.size == activeSize } ?? variants.first
+                let name = (card.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalName = name.isEmpty ? "未命名配方" : name
+                let cat = (card.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let sizeLabel = activeVar?.size ?? activeSize
+                let ingredients = activeVar?.ingredients ?? ""
+                let steps = activeVar?.steps ?? ""
+                var lines = [
+                    "【\(finalName)】\(cat.isEmpty ? "" : " · \(cat)")（\(sizeLabel)）",
+                    ingredients.isEmpty ? "暂未填写原料" : ingredients
+                ]
+                if !steps.isEmpty {
+                    lines.append("")
+                    lines.append("制作步骤：")
+                    lines.append(steps)
+                }
+                recipeTexts.append(lines.joined(separator: "\n"))
+                recipeNames.append(finalName)
+                recipeSizes.append(sizeLabel)
+            }
+        }
+
+        if !recipeTexts.isEmpty {
+            UIPasteboard.general.string = recipeTexts.joined(separator: "\n\n")
+            if recipeTexts.count == 1 {
+                store.showToast("已复制配方「\(recipeNames[0])」（\(recipeSizes[0])）")
+            } else {
+                store.showToast("已复制 \(recipeTexts.count) 款配方")
+            }
+        } else {
+            UIPasteboard.general.string = msg.text
+            store.showToast("已复制回答")
         }
     }
 
@@ -503,6 +640,8 @@ struct AIAssistantView: View {
                                 } label: {
                                     Text(v.size)
                                         .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 4)
@@ -542,6 +681,8 @@ struct AIAssistantView: View {
                             } label: {
                                 Text(r.name)
                                     .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .glassControl(in: Capsule(), interactive: true)
@@ -707,6 +848,8 @@ struct AIAssistantView: View {
                                     } label: {
                                         Text(v.size)
                                             .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 4)
@@ -745,7 +888,7 @@ struct AIAssistantView: View {
                                     recipeName: card.name ?? "未命名配方"
                                 )
                             } else {
-                                store.confirmRecipeDraft(messageId: messageId, cardId: card.id)
+                                handleConfirmRecipeDraft(messageId: messageId, cardId: card.id)
                             }
                         }
                         .font(.caption.weight(.bold))
@@ -832,6 +975,14 @@ struct AISettingsSheet: View {
             }
         }
     }
+}
+
+private struct DuplicateRecipeDraftAlert: Identifiable {
+    let messageId: UUID
+    let cardId: UUID
+    let categoryOverride: String?
+    let existing: Recipe
+    var id: UUID { cardId }
 }
 
 private struct RecipeCategoryPickerTarget: Identifiable {

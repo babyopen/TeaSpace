@@ -353,7 +353,15 @@ async function cloudCall(action, body = {}, opts = {}) {
     }
     return { ...json, ok: true, status: resp.status };
   } catch (err) {
-    return { ok: false, error: `网络请求失败：${(err && err.message) || err}` };
+    const rawMsg = (err && err.message) || String(err);
+    const isFileProtocol = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+    if (isFileProtocol && /failed to fetch/i.test(rawMsg)) {
+      return {
+        ok: false,
+        error: '当前通过本地文件（file://）直接打开，云端网关拦截了跨域请求（Origin: null）。请改用本地服务（如在项目目录运行 python3 -m http.server 8080 后访问 http://localhost:8080）或线上 HTTPS 地址登录。'
+      };
+    }
+    return { ok: false, error: `网络请求失败：${rawMsg}` };
   }
 }
 

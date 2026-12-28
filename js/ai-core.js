@@ -765,11 +765,12 @@ function extractRecipesFromJsonText(rawText) {
           variants.push({ size: '中杯', ingredients: '', steps: '' });
         }
         const rawCat = String(r.category || '').trim();
-        const category = rawCat && cats.includes(rawCat) ? rawCat : (rawCat || cats[0] || '奶茶系列');
+        const categoryMatched = Boolean(rawCat && cats.includes(rawCat));
         return {
           type: 'recipeDraft',
           name: String(r.name).trim(),
-          category,
+          category: categoryMatched ? rawCat : '',
+          categoryNeedsPick: !categoryMatched,
           activeSize: variants[0].size,
           variants,
           done: false
@@ -788,7 +789,7 @@ function extractRecipesWithCloudLlm(userPrompt, attachment, aiCfg) {
   const cats = getRecipeCategories().join('、');
   const sysPrompt = `你是奶茶门店配方结构化提取助手。请从用户提供的文字、图片或文档中提取所有饮品配方，并严格只返回合法 JSON，不要包含解释文字或多余代码块。
 输出格式：
-{"recipes":[{"name":"饮品名","category":"从[${cats}]中选择最合适的分类","variants":[{"size":"中杯","ingredients":"每行一项原料与用量","steps":"制作步骤"}]}]}`;
+{"recipes":[{"name":"饮品名","category":"仅在能明确匹配[${cats}]中的分类时填写该分类名，无法分辨或不确定时留空字符串\\"\\"","variants":[{"size":"中杯","ingredients":"每行一项原料与用量","steps":"制作步骤"}]}]}`;
 
   const textPart = userPrompt || '请提取附件中的全部饮品配方并按 JSON 格式输出。';
 

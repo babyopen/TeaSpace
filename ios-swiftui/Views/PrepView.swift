@@ -30,17 +30,51 @@ struct PrepView: View {
     @State private var editorTarget: PrepEditorTarget?
     @State private var createKind: FormulaCreateKind = .prep
     @State private var sharedCreateTitle = ""
+    @State private var pendingDeleteDoc: SopDoc?
     @State private var historyDocId: String?
+    @State private var isBatchMode = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBatchMoveSheet = false
+    @State private var showBatchDeleteConfirm = false
+    @State private var batchHapticTick = 0
+
+    private var visibleDocIds: [String] {
+        filteredDocs.map(\.id)
+    }
+
+    private var allVisibleSelected: Bool {
+        !visibleDocIds.isEmpty && visibleDocIds.allSatisfy { selectedIds.contains($0) }
+    }
+
+    private func exitBatchMode() {
+        isBatchMode = false
+        selectedIds.removeAll()
+        showBatchMoveSheet = false
+        showBatchDeleteConfirm = false
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
+        } else {
+            selectedIds.insert(id)
+        }
+    }
 
     private var filters: [String] {
-        ["全部"] + store.state.settings.prepCategories
+        let usedCategories = Set(store.state.sopDocs.map(\.category))
+        return ["全部"] + store.state.settings.prepCategories.filter { usedCategories.contains($0) }
     }
 
     private var filteredDocs: [SopDoc] {
-        store.state.sopDocs.filter { doc in
-            if selectedFilter != "全部" && doc.category != selectedFilter { return false }
-            let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-            if q.isEmpty { return true }
+        let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        let isSearching = !q.isEmpty
+        let effectiveFilter = filters.contains(selectedFilter) ? selectedFilter : "全部"
+        return store.state.sopDocs.filter { doc in
+            if !isSearching {
+                if effectiveFilter != "全部" && doc.category != effectiveFilter { return false }
+                return true
+            }
             return doc.title.lowercased().contains(q)
                 || doc.category.lowercased().contains(q)
                 || doc.content.lowercased().contains(q)
@@ -58,6 +92,26 @@ struct PrepView: View {
                 .listRowBackground(Color.clear)
             }
 
+            if isBatchMode {
+                Section {
+                    BatchSelectionToolbar(
+                        selectedCount: selectedIds.count,
+                        allVisibleSelected: allVisibleSelected,
+                        hasVisibleItems: !visibleDocIds.isEmpty,
+                        onToggleSelectAll: {
+                            if allVisibleSelected {
+                                for id in visibleDocIds { selectedIds.remove(id) }
+                            } else {
+                                selectedIds.formUnion(visibleDocIds)
+                            }
+                        },
+                        onCancel: { exitBatchMode() }
+                    )
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+                    .listRowBackground(Color.clear)
+                }
+            }
+
             if filteredDocs.isEmpty {
                 Section {
                     ContentUnavailableView(
@@ -73,10 +127,9 @@ struct PrepView: View {
                         prepRow(doc, scrollProxy: scrollProxy)
                             .id(doc.id)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                if !store.isCloudReadOnly {
+                                if !store.isCloudReadOnly && !isBatchMode {
                                     Button(role: .destructive) {
-                                        store.deleteSop(doc.id)
-                                        if expandedId == doc.id { expandedId = nil }
+                                        pendingDeleteDoc = doc
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -98,6 +151,7 @@ struct PrepView: View {
         .contentMargins(.top, 4, for: .scrollContent)
         .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
         .toolbar(.hidden, for: .navigationBar)
+        .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
@@ -115,7 +169,7 @@ struct PrepView: View {
 
                 CompactSearchField(prompt: "搜索备料名称或步骤...", text: $searchText)
 
-                if !store.isCloudReadOnly {
+                if !store.isCloudReadOnly && !isBatchMode {
                     GlassAddButton(accessibilityLabel: "新增备料") {
                         createKind = .prep
                         sharedCreateTitle = ""
@@ -128,7 +182,31 @@ struct PrepView: View {
             .padding(.bottom, 12)
             .topBarBackdrop()
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isBatchMode {
+                BatchActionBar(items: [
+                    BatchActionItem(
+                        id: "move",
+                        title: "移动",
+                        systemImage: "folder",
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchMoveSheet = true
+                    },
+                    BatchActionItem(
+                        id: "delete",
+                        title: "删除",
+                        systemImage: "trash",
+                        isDestructive: true,
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchDeleteConfirm = true
+                    }
+                ])
+            }
         }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
             Group {
                 if target.existing == nil && createKind == .recipe {
@@ -171,18 +249,75 @@ struct PrepView: View {
                 .tint(AppTheme.brand(for: scheme))
             }
         }
+        .alert(
+            "删除备料",
+            isPresented: Binding(
+                get: { pendingDeleteDoc != nil },
+                set: { if !$0 { pendingDeleteDoc = nil } }
+            ),
+            presenting: pendingDeleteDoc
+        ) { doc in
+            Button("取消", role: .cancel) {
+                pendingDeleteDoc = nil
+            }
+            Button("删除", role: .destructive) {
+                store.deleteSop(doc.id)
+                if expandedId == doc.id { expandedId = nil }
+                pendingDeleteDoc = nil
+            }
+        } message: { doc in
+            Text("确定删除「\(doc.title)」吗？删除后将无法恢复。")
+        }
+        .sheet(isPresented: $showBatchMoveSheet) {
+            BatchMoveCategorySheet(
+                title: "移动备料分类",
+                selectedCount: selectedIds.count,
+                categories: store.state.settings.prepCategories
+            ) { targetCat in
+                store.batchMoveSop(ids: selectedIds, to: targetCat)
+                exitBatchMode()
+            }
+            .presentationDetents([.medium, .large])
+            .glassSheetStyle()
+            .tint(AppTheme.brand(for: scheme))
+        }
+        .alert("批量删除备料", isPresented: $showBatchDeleteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("删除(\(selectedIds.count))", role: .destructive) {
+                store.batchDeleteSop(ids: selectedIds)
+                exitBatchMode()
+            }
+        } message: {
+            Text("确定删除选中的 \(selectedIds.count) 项备料吗？删除后将无法恢复。")
+        }
+        .onDisappear {
+            if isBatchMode { exitBatchMode() }
+        }
+        .onChange(of: store.isCloudReadOnly) { _, ro in
+            if ro && isBatchMode { exitBatchMode() }
+        }
     }
 
     private func prepRow(_ doc: SopDoc, scrollProxy: ScrollViewProxy) -> some View {
-        let isExpanded = expandedId == doc.id
+        let isExpanded = !isBatchMode && expandedId == doc.id
+        let isSelected = selectedIds.contains(doc.id)
         let activePortion = store.selectedPortions[doc.id] ?? doc.variants.first?.size ?? ""
         let activeVariant = doc.variants.first(where: { $0.size == activePortion }) ?? doc.variants.first
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
+                if isBatchMode {
+                    BatchCheckCircle(isSelected: isSelected)
+                        .padding(.trailing, 2)
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
-                        toggleExpand(doc.id, scrollProxy: scrollProxy)
+                        if isBatchMode {
+                            toggleSelection(doc.id)
+                        } else {
+                            toggleExpand(doc.id, scrollProxy: scrollProxy)
+                        }
                     } label: {
                         HStack(spacing: 8) {
                             Text(doc.title)
@@ -190,6 +325,8 @@ struct PrepView: View {
                                 .foregroundStyle(.primary)
                             Text(doc.category)
                                 .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -211,29 +348,49 @@ struct PrepView: View {
                         }
                     }
 
-                    if !doc.variants.isEmpty {
+                    if !doc.variants.isEmpty && !isBatchMode {
                         PillSelectorView(
                             label: "份量",
                             options: doc.variants.map(\.size),
                             selection: Binding(
                                 get: { activePortion },
-                                set: { store.selectedPortions[doc.id] = $0 }
+                                set: { newSize in
+                                    store.selectedPortions[doc.id] = newSize
+                                    if expandedId != doc.id {
+                                        toggleExpand(doc.id, scrollProxy: scrollProxy)
+                                    }
+                                }
                             )
                         )
                     }
                 }
 
-                Button {
-                    toggleExpand(doc.id, scrollProxy: scrollProxy)
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                if !isBatchMode {
+                    Button {
+                        toggleExpand(doc.id, scrollProxy: scrollProxy)
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isBatchMode {
+                    toggleSelection(doc.id)
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.45) {
+                guard !store.isCloudReadOnly && !isBatchMode else { return }
+                expandedId = nil
+                isBatchMode = true
+                selectedIds.insert(doc.id)
+                batchHapticTick += 1
             }
 
             if isExpanded {
@@ -331,6 +488,7 @@ struct PrepView: View {
         HStack(spacing: 3) {
             Image(systemName: icon)
             Text(text)
+                .lineLimit(1)
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
@@ -447,6 +605,7 @@ struct PrepEditorSheet: View {
     @State private var showAddPortion = false
     @State private var showSaveVersionAlert = false
     @State private var newVersionNote = ""
+    @State private var duplicateSopAlert: SopDoc?
 
     private var isDirty: Bool {
         if let existing {
@@ -526,7 +685,25 @@ struct PrepEditorSheet: View {
             deleteTitle: existing != nil ? "删除备料" : nil,
             deleteConfirmTitle: "确认删除该备料？",
             onSave: {
-                onSave(buildDoc())
+                let draft = buildDoc()
+                if let existing {
+                    if let dup = store.findSopByTitle(draft.title, excludingId: existing.id) {
+                        store.showToast("已存在同名备料「\(dup.title)」，请换个名称", isError: true)
+                        return
+                    }
+                    onSave(draft)
+                    dismiss()
+                    return
+                }
+                if let dup = store.findSopByTitle(draft.title) {
+                    if store.isSameSopContent(dup, draft) {
+                        store.showToast("备料库中已存在完全相同的「\(dup.title)」，无需重复添加")
+                        return
+                    }
+                    duplicateSopAlert = dup
+                    return
+                }
+                onSave(draft)
                 dismiss()
             },
             onDelete: existing.map { d in { onDelete(d.id) } }
@@ -570,6 +747,8 @@ struct PrepEditorSheet: View {
                             } label: {
                                 Text(variants[idx].size)
                                     .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 7)
@@ -589,6 +768,8 @@ struct PrepEditorSheet: View {
                         } label: {
                             Label("添加份量", systemImage: "plus")
                                 .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
@@ -670,7 +851,12 @@ struct PrepEditorSheet: View {
         .alert("保存为新版本", isPresented: $showSaveVersionAlert) {
             TextField("修改备注（选填，如：浸泡时间调整）", text: $newVersionNote)
             Button("保存新版本") {
-                store.saveSopNewVersion(buildDoc(), note: newVersionNote)
+                let doc = buildDoc()
+                if let dup = store.findSopByTitle(doc.title, excludingId: existing?.id) {
+                    store.showToast("已存在同名备料「\(dup.title)」，请换个名称", isError: true)
+                    return
+                }
+                store.saveSopNewVersion(doc, note: newVersionNote)
                 newVersionNote = ""
                 dismiss()
             }
@@ -679,6 +865,30 @@ struct PrepEditorSheet: View {
             }
         } message: {
             Text("将先把当前已保存的 v\(existing?.currentVersion ?? 1) 存入历史，再写入新内容为 v\((existing?.currentVersion ?? 1) + 1)。")
+        }
+        .alert(
+            "已存在同名备料",
+            isPresented: Binding(
+                get: { duplicateSopAlert != nil },
+                set: { if !$0 { duplicateSopAlert = nil } }
+            ),
+            presenting: duplicateSopAlert
+        ) { dup in
+            Button("更新为新版本") {
+                var next = buildDoc()
+                next.id = dup.id
+                next.title = dup.title
+                next.version = dup.version
+                next.revisions = dup.revisions
+                store.saveSopNewVersion(next, note: "同名新增覆盖前自动备份")
+                duplicateSopAlert = nil
+                dismiss()
+            }
+            Button("取消", role: .cancel) {
+                duplicateSopAlert = nil
+            }
+        } message: { dup in
+            Text("备料库中已有「\(dup.title)」（当前 v\(dup.currentVersion)），是否更新为新版本 v\(dup.currentVersion + 1)？旧版本将自动存入历史记录。")
         }
         .alert("新增份量", isPresented: $showAddPortion) {
             TextField("如：1份 / 2份", text: $newPortionName)
@@ -774,7 +984,7 @@ private struct PrepHistorySheet: View {
                         Text("v\(rev.version)")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.primary)
-                        Text(rev.source == "restore" ? "回滚备份" : "手动保存")
+                        Text(rev.source == "restore" ? "回滚备份" : (rev.source == "import" ? "导入更新" : (rev.source == "ai" ? "AI 录入" : "手动保存")))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)

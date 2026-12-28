@@ -12,7 +12,87 @@
       }
     });
 
+    let __dupHintTimer = null;
+    function updateModalDuplicateHint(inputEl) {
+      if (!inputEl) return;
+      const form = document.getElementById('modal-form');
+      if (!form) return;
+      const mode = form.dataset.mode || '';
+      const isRecipe = inputEl.name === 'name' && (mode === 'create-recipe' || mode === 'edit-recipe' || (mode === 'create' && activeTab === 'recipes'));
+      const isKb = inputEl.name === 'title' && (mode === 'create-kb' || mode === 'edit-kb');
+      const existingHint = form.querySelector('#modal-dup-hint');
+      if (!isRecipe && !isKb) {
+        if (existingHint) existingHint.remove();
+        return;
+      }
+      const val = String(inputEl.value || '').trim();
+      const editId = form.dataset.editId || undefined;
+      if (!val) {
+        if (existingHint) existingHint.remove();
+        return;
+      }
+      const dup = isRecipe
+        ? (typeof findRecipeByName === 'function' ? findRecipeByName(state.recipes, val, editId) : null)
+        : (typeof findSopByTitle === 'function' ? findSopByTitle(getSopDocs(), val, editId) : null);
+      if (!dup) {
+        if (existingHint) existingHint.remove();
+        return;
+      }
+      const ver = typeof getItemVersion === 'function' ? getItemVersion(dup) : 1;
+      const isEditMode = mode === 'edit-recipe' || mode === 'edit-kb';
+      const hintText = isEditMode
+        ? `已存在同名${isRecipe ? '配方' : '备料'}「${dup.name || dup.title}」（v${ver}），请更换名称`
+        : `检测到同名${isRecipe ? '配方' : '备料'}「${dup.name || dup.title}」（当前 v${ver}），保存时将提示更新为新版本`;
+      let hintEl = existingHint;
+      if (!hintEl) {
+        hintEl = document.createElement('p');
+        hintEl.id = 'modal-dup-hint';
+        hintEl.className = 'text-[11.5px] mt-1.5 font-medium';
+        hintEl.style.color = '#D97706';
+        inputEl.insertAdjacentElement('afterend', hintEl);
+      }
+      hintEl.textContent = hintText;
+    }
+
     document.getElementById('modal-form').addEventListener('input', (e) => {
+      if (e.target && (e.target.name === 'name' || e.target.name === 'title')) {
+        if (__dupHintTimer) clearTimeout(__dupHintTimer);
+        const targetEl = e.target;
+        __dupHintTimer = setTimeout(() => {
+          __dupHintTimer = null;
+          updateModalDuplicateHint(targetEl);
+        }, 120);
+      }
+      if (e.target && e.target.id === 'ai-pick-cat-custom') {
+        const val = String(e.target.value || '').trim();
+        const sel = document.getElementById('ai-pick-cat-hidden');
+        const submitBtn = document.getElementById('ai-pick-cat-submit');
+        if (val) {
+          if (sel) sel.value = '';
+          document.querySelectorAll('[data-action="ai-pick-cat-chip"]').forEach(el => el.classList.remove('is-active'));
+        }
+        const ready = Boolean(val || (sel && String(sel.value || '').trim()));
+        if (submitBtn) {
+          submitBtn.disabled = !ready;
+          submitBtn.style.opacity = ready ? '' : '0.45';
+        }
+        return;
+      }
+      if (e.target && e.target.id === 'batch-pick-cat-custom') {
+        const val = String(e.target.value || '').trim();
+        const sel = document.getElementById('batch-pick-cat-hidden');
+        const submitBtn = document.getElementById('batch-pick-cat-submit');
+        if (val) {
+          if (sel) sel.value = '';
+          document.querySelectorAll('[data-action="batch-pick-cat-chip"]').forEach(el => el.classList.remove('is-active'));
+        }
+        const ready = Boolean(val || (sel && String(sel.value || '').trim()));
+        if (submitBtn) {
+          submitBtn.disabled = !ready;
+          submitBtn.style.opacity = ready ? '' : '0.45';
+        }
+        return;
+      }
       if (e.target && e.target.name === 'shelfLifeValue') {
         updateExpiryPreview();
         return;
@@ -94,6 +174,25 @@
         });
         const customInp = document.getElementById('ai-pick-cat-custom');
         if (customInp) customInp.value = '';
+        const submitBtn = document.getElementById('ai-pick-cat-submit');
+        if (submitBtn) {
+          submitBtn.disabled = !val;
+          submitBtn.style.opacity = val ? '' : '0.45';
+        }
+      } else if (action === 'batch-pick-cat-chip') {
+        const val = btn.dataset.cat || '';
+        const sel = document.getElementById('batch-pick-cat-hidden');
+        if (sel) sel.value = val;
+        document.querySelectorAll('[data-action="batch-pick-cat-chip"]').forEach(el => {
+          el.classList.toggle('is-active', el.dataset.cat === val);
+        });
+        const customInp = document.getElementById('batch-pick-cat-custom');
+        if (customInp) customInp.value = '';
+        const submitBtn = document.getElementById('batch-pick-cat-submit');
+        if (submitBtn) {
+          submitBtn.disabled = !val;
+          submitBtn.style.opacity = val ? '' : '0.45';
+        }
       } else if (action === 'close-modal-btn') {
         closeModal();
       } else if (action === 'ota-save-and-check') {
@@ -500,14 +599,37 @@
           const partial = applyPartialWebDavRestore(state, res.data, isMerge);
           if (partial) {
             const labelText = partial.restoredLabels.length > 0 ? partial.restoredLabels.join('、') : '指定模块';
+            const upd = partial.updated || { recipes: 0, sopDocs: 0 };
+            const skp = partial.skipped || { recipes: 0, sopDocs: 0 };
+            const older = partial.olderWarnings || { recipes: 0, sopDocs: 0 };
+            const updHint = isMerge && (upd.recipes > 0 || upd.sopDocs > 0)
+              ? `；同名更新版本（旧版入历史）：配方 ${upd.recipes} 款、备料 ${upd.sopDocs} 项`
+              : '';
+            const skpHint = isMerge && (skp.recipes > 0 || skp.sopDocs > 0)
+              ? `；跳过相同：配方 ${skp.recipes} 款、备料 ${skp.sopDocs} 项`
+              : '';
+            const olderHint = isMerge && (older.recipes > 0 || older.sopDocs > 0)
+              ? `；注意：含疑似较旧版本 ${older.recipes + older.sopDocs} 项（覆盖前旧版会存入历史）`
+              : '';
             openConfirmDialog({
               title: isMerge ? '按模块合并云端备份' : '按模块覆盖云端备份',
-              message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}。未包含的本地模块保持不变。`,
+              message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}${updHint}${skpHint}${olderHint}。未包含的本地模块保持不变。`,
               confirmText: isMerge ? '确认合并' : '确认覆盖',
               icon: 'cloud-download',
               onConfirm: () => {
                 const prev = state;
-                state = partial.state;
+                const sanitizedPartial = sanitizeState(partial.state);
+                if (!sanitizedPartial) {
+                  showToast('分模块备份内容格式异常，已取消恢复');
+                  return;
+                }
+                if (prev.settings && prev.settings.printer && prev.settings.printer.ukey && sanitizedPartial.settings && sanitizedPartial.settings.printer && !sanitizedPartial.settings.printer.ukey) {
+                  sanitizedPartial.settings.printer.ukey = prev.settings.printer.ukey;
+                }
+                if (prev.settings && prev.settings.ai && prev.settings.ai.apiKey && sanitizedPartial.settings && sanitizedPartial.settings.ai && !sanitizedPartial.settings.ai.apiKey) {
+                  sanitizedPartial.settings.ai.apiKey = prev.settings.ai.apiKey;
+                }
+                state = sanitizedPartial;
                 if (!saveState()) {
                   state = prev;
                   return;
@@ -528,7 +650,11 @@
                 }
                 closeModal();
                 render();
-                showToast(`已从云端${isMerge ? '合并' : '覆盖'}：${labelText}`);
+                const pExtra = [
+                  (upd.recipes + upd.sopDocs) > 0 ? `更新 ${upd.recipes + upd.sopDocs} 项` : '',
+                  (skp.recipes + skp.sopDocs) > 0 ? `跳过相同 ${skp.recipes + skp.sopDocs} 项` : ''
+                ].filter(Boolean).join('，');
+                showToast(`已从云端${isMerge ? '合并' : '覆盖'}：${labelText}${isMerge && pExtra ? `（${pExtra}）` : ''}`);
               }
             });
             return;
@@ -539,10 +665,19 @@
               showToast('云端备份格式无效');
               return;
             }
-            const { state: nextState, added } = merged;
+            const { state: nextState, added, updated = { recipes: 0, sopDocs: 0 }, skipped = { recipes: 0, sopDocs: 0 }, olderWarnings = { recipes: 0, sopDocs: 0 } } = merged;
+            const updText = (updated.recipes > 0 || updated.sopDocs > 0)
+              ? `；更新版本（旧版入历史）：配方 ${updated.recipes} 款、备料 ${updated.sopDocs} 项`
+              : '';
+            const skpText = (skipped.recipes > 0 || skipped.sopDocs > 0)
+              ? `；跳过相同：配方 ${skipped.recipes} 款、备料 ${skipped.sopDocs} 项`
+              : '';
+            const olderText = (olderWarnings.recipes > 0 || olderWarnings.sopDocs > 0)
+              ? `；注意：含疑似较旧版本 ${olderWarnings.recipes + olderWarnings.sopDocs} 项（覆盖前旧版会存入历史）`
+              : '';
             openConfirmDialog({
               title: '增量合并云端备份',
-              message: `从「${file.name}」合并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项。`,
+              message: `从「${file.name}」合并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项${updText}${skpText}${olderText}。`,
               confirmText: '确认合并',
               icon: 'cloud-download',
               onConfirm: () => {
@@ -554,7 +689,11 @@
                 }
                 closeModal();
                 render();
-                showToast(`已从云端合并新增 ${added.recipes} 配方 / ${added.inventory} 原料`);
+                const extraToast = [
+                  (updated.recipes + updated.sopDocs) > 0 ? `更新版本 ${updated.recipes + updated.sopDocs} 项` : '',
+                  (skipped.recipes + skipped.sopDocs) > 0 ? `跳过相同 ${skipped.recipes + skipped.sopDocs} 项` : ''
+                ].filter(Boolean).join('，');
+                showToast(`已从云端合并新增 ${added.recipes} 配方 / ${added.inventory} 原料${extraToast ? `，${extraToast}` : ''}`);
               }
             });
           } else {
@@ -573,8 +712,16 @@
                 const prevSizes = selectedSizes;
                 const prevBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
                 const prevBgCleared = Boolean(state.settings && state.settings.customBgCleared);
+                const prevUkey = (state.settings && state.settings.printer && state.settings.printer.ukey) || '';
+                const prevAiKey = (state.settings && state.settings.ai && state.settings.ai.apiKey) || '';
                 state = clean;
                 selectedSizes = {};
+                if (prevUkey && state.settings && state.settings.printer && !state.settings.printer.ukey) {
+                  state.settings.printer.ukey = prevUkey;
+                }
+                if (prevAiKey && state.settings && state.settings.ai && !state.settings.ai.apiKey) {
+                  state.settings.ai.apiKey = prevAiKey;
+                }
                 if (clean.settings.customBg) {
                   state.settings.customBgCleared = false;
                 } else {
@@ -605,6 +752,21 @@
         if (hiddenInput) hiddenInput.value = draftFavorite ? '1' : '0';
         btn.classList.toggle('is-on', draftFavorite);
         btn.setAttribute('aria-checked', draftFavorite ? 'true' : 'false');
+      } else if (action === 'toggle-recipe-isnew') {
+        draftIsNew = !draftIsNew;
+        if (draftIsNew) {
+          draftNewUntil = offsetDate(30);
+        } else {
+          draftNewUntil = '';
+        }
+        const hiddenNew = document.getElementById('recipe-isnew-input');
+        const hiddenUntil = document.getElementById('recipe-newuntil-input');
+        const hintEl = document.getElementById('recipe-new-until-hint');
+        if (hiddenNew) hiddenNew.value = draftIsNew ? '1' : '0';
+        if (hiddenUntil) hiddenUntil.value = draftNewUntil;
+        if (hintEl) hintEl.textContent = draftIsNew && draftNewUntil ? `展示至 ${draftNewUntil}` : '默认展示 30 天';
+        btn.classList.toggle('is-on', draftIsNew);
+        btn.setAttribute('aria-checked', draftIsNew ? 'true' : 'false');
       } else if (action === 'switch-create-formula') {
         const nextKind = btn.dataset.kind;
         const form = document.getElementById('modal-form');
@@ -805,6 +967,10 @@
           showToast('饮品名称不能为空');
           return;
         }
+        if (typeof findRecipeByName === 'function' && findRecipeByName(state.recipes, name, editId)) {
+          showToast(`已存在同名配方「${name}」，请换个名称`);
+          return;
+        }
         if (variants.length === 0) {
           showToast('请至少填写一个杯型规格');
           return;
@@ -815,8 +981,10 @@
           name,
           category: String(fd.get('category') || ''),
           favorite: fd.get('favorite') === '1',
+          isNew: fd.get('isNew') === '1',
+          newUntil: fd.get('isNew') === '1' ? (String(fd.get('newUntil') || '').trim().slice(0, 10) || offsetDate(30)) : '',
           variants
-        }, note);
+        }, note, 'manual');
         if (nextVer !== null) {
           selectedSizes[editId] = variants[0].size;
           expandedRecipeId = editId;
@@ -833,6 +1001,10 @@
         const docTitle = String(fd.get('title') || '').trim();
         if (!docTitle) {
           showToast('备料名称不能为空');
+          return;
+        }
+        if (typeof findSopByTitle === 'function' && findSopByTitle(getSopDocs(), docTitle, editId)) {
+          showToast(`已存在同名备料「${docTitle}」，请换个名称`);
           return;
         }
         if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
@@ -854,7 +1026,7 @@
           yieldInfo: String(fd.get('yieldInfo') || '').trim(),
           tips: String(fd.get('tips') || '').trim(),
           variants: nextVars
-        }, note);
+        }, note, 'manual');
         if (nextVer !== null) {
           if (nextVars.length > 0 && !nextVars.some(v => v.size === selectedPrepSizes[editId])) {
             selectedPrepSizes[editId] = nextVars[0].size;
@@ -1454,6 +1626,19 @@
       const mode = e.target.dataset.mode || 'create';
       const fd = new FormData(e.target);
 
+      if (mode === 'batch-move-category') {
+        const customCat = String(fd.get('customCategory') || '').trim();
+        const pickedCat = String(fd.get('category') || '').trim();
+        const finalCat = customCat || pickedCat;
+        if (!finalCat) {
+          showToast('请选择或输入一个分类');
+          return;
+        }
+        closeModal();
+        if (typeof commitBatchMove === 'function') commitBatchMove(finalCat);
+        return;
+      }
+
       if (mode === 'ai-pick-recipe-category') {
         const mIdx = Number(e.target.dataset.msg);
         const cIdx = Number(e.target.dataset.card);
@@ -1737,6 +1922,14 @@
           showToast('备料名称不能为空');
           return;
         }
+        if (typeof findSopByTitle === 'function' && findSopByTitle(getSopDocs(), docTitle, editId)) {
+          showToast(`已存在同名备料「${docTitle}」，请换个名称`);
+          return;
+        }
+        if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
+          showToast('存在未填写名称的份量，请补全或移除');
+          return;
+        }
         if (target) {
           target.title = docTitle;
           target.category = String(fd.get('category') || target.category);
@@ -1747,10 +1940,6 @@
           target.summary = String(fd.get('summary') || '').trim();
           target.content = String(fd.get('content') || '').trim();
           target.yieldInfo = String(fd.get('yieldInfo') || '').trim();
-          if (draftPrepVariants.some(v => !String(v.size || '').trim() && (String(v.ingredients || '').trim() || String(v.yieldInfo || '').trim()))) {
-            showToast('存在未填写名称的份量，请补全或移除');
-            return;
-          }
           target.tips = String(fd.get('tips') || '').trim();
           target.variants = collectDraftPrepVariants();
           if (target.variants.length > 0 && !target.variants.some(v => v.size === selectedPrepSizes[target.id])) {
@@ -1780,9 +1969,7 @@
           return;
         }
         const createdVars = collectDraftPrepVariants();
-        const docId = createId('bl');
-        getSopDocs().unshift({
-          id: docId,
+        const kbPayload = {
           title: docTitle,
           category: String(fd.get('category') || getPrepCategories()[0] || DEFAULT_SOP_CATEGORIES[0]),
           storage: String(fd.get('storage') || '').trim(),
@@ -1793,7 +1980,42 @@
           content: String(fd.get('content') || '').trim(),
           yieldInfo: String(fd.get('yieldInfo') || '').trim(),
           tips: String(fd.get('tips') || '').trim(),
-          variants: createdVars,
+          variants: createdVars
+        };
+        const existingDoc = typeof findSopByTitle === 'function' ? findSopByTitle(getSopDocs(), docTitle) : null;
+        if (existingDoc) {
+          if (typeof isSameSopContent === 'function' && isSameSopContent(existingDoc, kbPayload)) {
+            showToast(`备料库中已存在完全相同的「${existingDoc.title}」，无需重复添加`);
+            return;
+          }
+          const curVer = getItemVersion(existingDoc);
+          openConfirmDialog({
+            title: '已存在同名备料',
+            message: `备料库中已有「${existingDoc.title}」（当前 v${curVer}），是否更新为新版本 v${curVer + 1}？旧版本将自动存入历史记录。`,
+            confirmText: '更新为新版本',
+            cancelText: '取消',
+            icon: 'clock',
+            danger: false,
+            onConfirm: () => {
+              const nextVer = saveSopNewVersion(existingDoc.id, { ...kbPayload, title: existingDoc.title }, '同名新增覆盖前自动备份');
+              if (createdVars.length > 0) {
+                selectedPrepSizes[existingDoc.id] = createdVars[0].size;
+              } else {
+                delete selectedPrepSizes[existingDoc.id];
+              }
+              expandedKbId = existingDoc.id;
+              saveState();
+              closeModal();
+              render();
+              showToast(`已更新备料「${existingDoc.title}」为 v${nextVer}（旧版已存入历史）`);
+            }
+          });
+          return;
+        }
+        const docId = createId('bl');
+        getSopDocs().unshift({
+          id: docId,
+          ...kbPayload,
           updatedAt: offsetDate(0)
         });
         if (createdVars.length > 0) {
@@ -1816,10 +2038,24 @@
           showToast('饮品名称不能为空');
           return;
         }
+        if (typeof findRecipeByName === 'function' && findRecipeByName(state.recipes, name, editId)) {
+          showToast(`已存在同名配方「${name}」，请换个名称`);
+          return;
+        }
         if (target && variants.length > 0) {
           target.name = name;
           target.category = String(fd.get('category') || target.category);
           target.favorite = fd.get('favorite') === '1';
+          const isNewFlag = fd.get('isNew') === '1';
+          if (isNewFlag) {
+            const rawUntil = String(fd.get('newUntil') || '').trim().slice(0, 10);
+            const todayNow = offsetDate(0);
+            target.isNew = true;
+            target.newUntil = (rawUntil && rawUntil >= todayNow) ? rawUntil : offsetDate(30);
+          } else {
+            target.isNew = false;
+            target.newUntil = '';
+          }
           target.size = variants[0].size;
           target.ingredients = variants[0].ingredients;
           target.steps = variants[0].steps;
@@ -1864,21 +2100,10 @@
       }
 
       if (mode === 'reset') {
-        state = JSON.parse(JSON.stringify(DEFAULT_STATE));
-        selectedSizes = {};
-        selectedPrepSizes = {};
-        expandedRecipeId = 'r1';
-        expandedKbId = 'bl_demo_1';
-        searchQuery = '';
-        filters = { recipes: '全部', inventory: '全部', expiry: '全部', kb: '全部' };
-        document.getElementById('search-input').value = '';
-        state.settings.customBg = '';
-        state.settings.customBgCleared = true;
-        saveCustomBg('');
-        saveState();
+        executeResetToSampleData();
         closeModal();
         render();
-        showToast('已恢复初始示例数据');
+        showToast('已清空所有数据');
         return;
       }
 
@@ -1893,15 +2118,57 @@
       if (isCreateRecipe) {
         const variants = collectDraftVariants();
         const first = variants[0] || { size: '中杯', ingredients: '', steps: '' };
+        const finalVars = variants.length > 0 ? variants : [first];
+        const finalCat = String(fd.get('category') || '奶茶系列');
+        const favFlag = fd.get('favorite') === '1';
+        const isNewFlag = fd.get('isNew') === '1';
+        const newUntilVal = isNewFlag
+          ? (String(fd.get('newUntil') || '').trim().slice(0, 10) || offsetDate(30))
+          : '';
+        const existingRecipe = typeof findRecipeByName === 'function' ? findRecipeByName(state.recipes, name) : null;
+        if (existingRecipe) {
+          if (typeof isSameRecipeContent === 'function' && isSameRecipeContent(existingRecipe, { category: finalCat, variants: finalVars })) {
+            showToast(`配方库中已存在完全相同的「${existingRecipe.name}」，无需重复添加`);
+            return;
+          }
+          const curVer = getItemVersion(existingRecipe);
+          openConfirmDialog({
+            title: '已存在同名配方',
+            message: `配方库中已有「${existingRecipe.name}」（当前 v${curVer}），是否更新为新版本 v${curVer + 1}？旧版本将自动存入历史配方。`,
+            confirmText: '更新为新版本',
+            cancelText: '取消',
+            icon: 'clock',
+            danger: false,
+            onConfirm: () => {
+              const nextVer = saveRecipeNewVersion(existingRecipe.id, {
+                name: existingRecipe.name,
+                category: finalCat,
+                favorite: Boolean(existingRecipe.favorite || favFlag),
+                isNew: isNewFlag,
+                newUntil: newUntilVal,
+                variants: finalVars
+              }, '同名新增覆盖前自动备份');
+              selectedSizes[existingRecipe.id] = first.size;
+              expandedRecipeId = existingRecipe.id;
+              saveState();
+              closeModal();
+              render();
+              showToast(`已更新配方「${existingRecipe.name}」为 v${nextVer}（旧版已存入历史）`);
+            }
+          });
+          return;
+        }
         state.recipes.unshift({
           id,
           name,
-          category: String(fd.get('category') || '奶茶系列'),
-          favorite: fd.get('favorite') === '1',
+          category: finalCat,
+          favorite: favFlag,
+          isNew: isNewFlag,
+          newUntil: newUntilVal,
           size: first.size,
           ingredients: first.ingredients,
           steps: first.steps,
-          variants: variants.length > 0 ? variants : [first]
+          variants: finalVars
         });
         selectedSizes[id] = first.size;
         expandedRecipeId = id;

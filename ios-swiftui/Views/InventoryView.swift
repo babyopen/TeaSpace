@@ -31,21 +31,58 @@ struct InventoryView: View {
     @State private var savedStocktakeDraft: StocktakeDraft? = StocktakeDraft.load()
     @State private var activeResumeDraft: StocktakeDraft? = nil
     @State private var showDiscardDraftConfirm = false
+    @State private var pendingDeleteItem: InventoryItem?
     @State private var inlineEditId: String?
     @State private var inlineQtyText = ""
     @State private var hapticTick = 0
+    @State private var batchHapticTick = 0
     @FocusState private var qtyFieldFocused: Bool
+    @State private var isBatchMode = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBatchMoveSheet = false
+    @State private var showBatchDeleteConfirm = false
+
+    private var visibleItemIds: [String] {
+        filteredItems.map(\.id)
+    }
+
+    private var allVisibleSelected: Bool {
+        !visibleItemIds.isEmpty && visibleItemIds.allSatisfy { selectedIds.contains($0) }
+    }
+
+    private func exitBatchMode() {
+        isBatchMode = false
+        selectedIds.removeAll()
+        showBatchMoveSheet = false
+        showBatchDeleteConfirm = false
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
+        } else {
+            selectedIds.insert(id)
+        }
+    }
 
     private var filters: [String] {
-        ["全部", "仅看缺货"] + store.state.settings.inventoryCategories
+        let usedCategories = Set(store.state.inventory.map(\.category))
+        var list = ["全部"]
+        if store.state.inventory.contains(where: \.isLowStock) { list.append("仅看缺货") }
+        list.append(contentsOf: store.state.settings.inventoryCategories.filter { usedCategories.contains($0) })
+        return list
     }
 
     private var filteredItems: [InventoryItem] {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        let isSearching = !q.isEmpty
+        let effectiveFilter = filters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.inventory.filter { item in
-            if selectedFilter == "仅看缺货" && !item.isLowStock { return false }
-            if selectedFilter != "全部" && selectedFilter != "仅看缺货" && item.category != selectedFilter { return false }
-            if q.isEmpty { return true }
+            if !isSearching {
+                if effectiveFilter == "仅看缺货" && !item.isLowStock { return false }
+                if effectiveFilter != "全部" && effectiveFilter != "仅看缺货" && item.category != effectiveFilter { return false }
+                return true
+            }
             return item.name.lowercased().contains(q) || item.category.lowercased().contains(q)
         }
     }
@@ -99,6 +136,7 @@ struct InventoryView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
 
+                        if !isBatchMode {
                         SoftCardDivider()
 
                         HStack(spacing: 12) {
@@ -185,6 +223,7 @@ struct InventoryView: View {
                                 .padding(.vertical, 10)
                             }
                         }
+                        }
                     }
                     .background {
                         UnifiedCardBackground(hasCustomBg: !store.state.settings.customBg.isEmpty)
@@ -192,6 +231,26 @@ struct InventoryView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                }
+
+                if isBatchMode {
+                    Section {
+                        BatchSelectionToolbar(
+                            selectedCount: selectedIds.count,
+                            allVisibleSelected: allVisibleSelected,
+                            hasVisibleItems: !visibleItemIds.isEmpty,
+                            onToggleSelectAll: {
+                                if allVisibleSelected {
+                                    for id in visibleItemIds { selectedIds.remove(id) }
+                                } else {
+                                    selectedIds.formUnion(visibleItemIds)
+                                }
+                            },
+                            onCancel: { exitBatchMode() }
+                        )
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
                 }
 
                 // 原料清单
@@ -209,9 +268,9 @@ struct InventoryView: View {
                         Section {
                             inventoryRow(item)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    if !store.isCloudReadOnly {
+                                    if !store.isCloudReadOnly && !isBatchMode {
                                         Button(role: .destructive) {
-                                            store.deleteInventory(item.id)
+                                            pendingDeleteItem = item
                                         } label: {
                                             Label("删除", systemImage: "trash")
                                         }
@@ -233,11 +292,12 @@ struct InventoryView: View {
             .contentMargins(.top, 4, for: .scrollContent)
             .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 8) {
                     CompactSearchField(prompt: "搜索原料名或分类...", text: $searchText)
 
-                    if !store.isCloudReadOnly {
+                    if !store.isCloudReadOnly && !isBatchMode {
                         GlassAddButton(accessibilityLabel: "新增原料") {
                             editorTarget = .create
                         }
@@ -247,6 +307,29 @@ struct InventoryView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 12)
                 .topBarBackdrop()
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isBatchMode {
+                    BatchActionBar(items: [
+                        BatchActionItem(
+                            id: "move",
+                            title: "移动",
+                            systemImage: "folder",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchMoveSheet = true
+                        },
+                        BatchActionItem(
+                            id: "delete",
+                            title: "删除",
+                            systemImage: "trash",
+                            isDestructive: true,
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchDeleteConfirm = true
+                        }
+                    ])
+                }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -266,6 +349,7 @@ struct InventoryView: View {
             }
         }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticTick)
+        .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
             InventoryEditorSheet(
                 existing: target.existing,
@@ -313,10 +397,61 @@ struct InventoryView: View {
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
         }
+        .alert(
+            "删除原料",
+            isPresented: Binding(
+                get: { pendingDeleteItem != nil },
+                set: { if !$0 { pendingDeleteItem = nil } }
+            ),
+            presenting: pendingDeleteItem
+        ) { item in
+            Button("取消", role: .cancel) {
+                pendingDeleteItem = nil
+            }
+            Button("删除", role: .destructive) {
+                store.deleteInventory(item.id)
+                pendingDeleteItem = nil
+            }
+        } message: { item in
+            Text("确定删除「\(item.name)」吗？删除后将无法恢复。")
+        }
+        .sheet(isPresented: $showBatchMoveSheet) {
+            BatchMoveCategorySheet(
+                title: "移动原料分类",
+                selectedCount: selectedIds.count,
+                categories: store.state.settings.inventoryCategories
+            ) { targetCat in
+                store.batchMoveInventory(ids: selectedIds, to: targetCat)
+                exitBatchMode()
+            }
+            .presentationDetents([.medium, .large])
+            .glassSheetStyle()
+            .tint(AppTheme.brand(for: scheme))
+        }
+        .alert("批量删除原料", isPresented: $showBatchDeleteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("删除(\(selectedIds.count))", role: .destructive) {
+                store.batchDeleteInventory(ids: selectedIds)
+                exitBatchMode()
+            }
+        } message: {
+            Text("确定删除选中的 \(selectedIds.count) 项原料吗？删除后将无法恢复。")
+        }
+        .onDisappear {
+            if isBatchMode { exitBatchMode() }
+        }
+        .onChange(of: store.isCloudReadOnly) { _, ro in
+            if ro && isBatchMode { exitBatchMode() }
+        }
     }
 
     private func inventoryRow(_ item: InventoryItem) -> some View {
-        HStack(spacing: 10) {
+        let isSelected = selectedIds.contains(item.id)
+        return HStack(spacing: 10) {
+            if isBatchMode {
+                BatchCheckCircle(isSelected: isSelected)
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(item.name)
@@ -340,13 +475,17 @@ struct InventoryView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
+                if isBatchMode {
+                    toggleSelection(item.id)
+                    return
+                }
                 guard store.guardCloudWritable("编辑原料") else { return }
                 editorTarget = .edit(item)
             }
 
             Spacer(minLength: 4)
 
-            if store.isCloudReadOnly {
+            if store.isCloudReadOnly || isBatchMode {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(item.formattedQty)
                         .font(.headline.bold())
@@ -429,6 +568,20 @@ struct InventoryView: View {
             }
         }
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isBatchMode {
+                toggleSelection(item.id)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            guard !store.isCloudReadOnly && !isBatchMode else { return }
+            inlineEditId = nil
+            qtyFieldFocused = false
+            isBatchMode = true
+            selectedIds.insert(item.id)
+            batchHapticTick += 1
+        }
     }
 
     private func commitInlineEdit(_ item: InventoryItem) {
@@ -685,7 +838,8 @@ private struct StocktakeSheet: View {
 
     private var visibleItems: [InventoryItem] {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-        return scopedItems.filter { item in
+        let baseItems = q.isEmpty ? scopedItems : allItems
+        return baseItems.filter { item in
             if !q.isEmpty {
                 let matched = item.name.lowercased().contains(q)
                     || item.category.lowercased().contains(q)

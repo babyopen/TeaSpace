@@ -87,14 +87,35 @@ function escapeHtml(str) {
       }
       clearBtn.classList.toggle('hidden', !searchQuery);
 
-      const options = activeTab === 'recipes'
-        ? ['全部', '仅看收藏', ...getRecipeCategories()]
-        : (activeTab === 'inventory'
-          ? ['全部', '仅看缺货', ...getInventoryCategories()]
-          : (activeTab === 'kb'
-            ? ['全部', ...getPrepCategories()]
-            : (FILTER_OPTIONS[activeTab] || ['全部'])));
-      const current = filters[activeTab] || '全部';
+      const hiddenRecipeCats = new Set(['全部', '收藏', '仅看收藏', '上新', '饮品上新']);
+      let options;
+      if (activeTab === 'recipes') {
+        const todayStr = offsetDate(0);
+        const hasFav = state.recipes.some(r => Boolean(r.favorite));
+        const hasNew = state.recipes.some(r => isRecipeNew(r, todayStr));
+        options = [
+          '全部',
+          ...(hasFav ? ['收藏'] : []),
+          ...(hasNew ? ['上新'] : []),
+          ...getRecipeCategories().filter(c => !hiddenRecipeCats.has(c) && state.recipes.some(r => r.category === c))
+        ];
+      } else if (activeTab === 'inventory') {
+        const hasLowStock = state.inventory.some(item => Number(item.qty) <= Number(item.minQty));
+        options = [
+          '全部',
+          ...(hasLowStock ? ['仅看缺货'] : []),
+          ...getInventoryCategories().filter(c => state.inventory.some(item => item.category === c))
+        ];
+      } else if (activeTab === 'kb') {
+        options = ['全部', ...getPrepCategories().filter(c => getSopDocs().some(doc => doc.category === c))];
+      } else {
+        options = FILTER_OPTIONS[activeTab] || ['全部'];
+      }
+      let current = filters[activeTab] || '全部';
+      if (current !== '全部' && !options.includes(current)) {
+        current = '全部';
+        filters[activeTab] = '全部';
+      }
       bar.innerHTML = renderFilterPills({ options, active: current });
     }
 
@@ -321,7 +342,7 @@ function escapeHtml(str) {
       document.documentElement.style.colorScheme = useDark ? 'dark' : 'light';
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
-        metaTheme.setAttribute('content', useDark ? '#120E0C' : '#F4EDE6');
+        metaTheme.setAttribute('content', useDark ? '#000000' : '#F2F2F7');
       }
       const accent = typeof sanitizeAccentColor === 'function'
         ? sanitizeAccentColor(state.settings && state.settings.accentColor)

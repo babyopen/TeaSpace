@@ -8,14 +8,14 @@ struct PillSelectorView: View {
     let options: [String]
     @Binding var selection: String
     var compact: Bool = true
-    var scrollable: Bool = false
+    var scrollable: Bool = true
 
     init(
         label: String? = nil,
         options: [String],
         selection: Binding<String>,
         compact: Bool = true,
-        scrollable: Bool = false
+        scrollable: Bool = true
     ) {
         self.label = label
         self.options = options
@@ -25,22 +25,26 @@ struct PillSelectorView: View {
     }
 
     var body: some View {
-        if scrollable {
-            ScrollView(.horizontal, showsIndicators: false) {
-                contentRow
-            }
-        } else {
-            contentRow
-        }
-    }
-
-    private var contentRow: some View {
         HStack(spacing: compact ? 6 : 8) {
             if let label, !label.isEmpty {
                 Text(label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            if scrollable {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    pillsRow
+                }
+            } else {
+                pillsRow
+            }
+        }
+    }
+
+    private var pillsRow: some View {
+        HStack(spacing: compact ? 6 : 8) {
             ForEach(options, id: \.self) { option in
                 let isSelected = option == selection
                 Button {
@@ -48,9 +52,11 @@ struct PillSelectorView: View {
                 } label: {
                     Text(option.isEmpty ? "未命名" : option)
                         .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(isSelected ? AppTheme.onBrand(for: scheme) : .primary)
                         .padding(.horizontal, compact ? 10 : 14)
-                        .padding(.vertical, compact ? 4 : 7)
+                        .padding(.vertical, compact ? 5 : 7)
                         .background(
                             isSelected ? AppTheme.brand(for: scheme) : Color(.tertiarySystemFill),
                             in: Capsule()

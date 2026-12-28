@@ -15,6 +15,7 @@ struct ProfileView: View {
     @State private var showWebDAVSheet = false
     @State private var showExportSheet = false
     @State private var includePrinterSecret = false
+    @State private var includeCustomBg = false
     @State private var showImporter = false
     @State private var importMode: ImportMode = .merge
     @State private var showImportModeDialog = false
@@ -430,10 +431,15 @@ struct ProfileView: View {
                         softDivider
                         menuRow(icon: "square.and.arrow.up", color: .blue, title: "导出 JSON 备份") {
                             includePrinterSecret = false
+                            includeCustomBg = false
                             showExportSheet = true
                         }
                         softDivider
                         menuRow(icon: "doc.badge.plus", color: .green, title: "增量导入数据") {
+                            if store.isCloudSignedIn && !store.isCloudOwner {
+                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                                return
+                            }
                             pendingImport = nil
                             pendingImportError = nil
                             showImportModeDialog = false
@@ -442,6 +448,10 @@ struct ProfileView: View {
                         }
                         softDivider
                         menuRow(icon: "square.and.arrow.down", color: .purple, title: "恢复数据备份（覆盖）") {
+                            if store.isCloudSignedIn && !store.isCloudOwner {
+                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                                return
+                            }
                             pendingImport = nil
                             pendingImportError = nil
                             showImportModeDialog = false
@@ -449,7 +459,11 @@ struct ProfileView: View {
                             showImporter = true
                         }
                         softDivider
-                        menuRow(icon: "arrow.counterclockwise", color: .red, title: "重置为默认示范数据", isDestructive: true) {
+                        menuRow(icon: "trash", color: .red, title: "清空所有数据", isDestructive: true) {
+                            if store.isCloudSignedIn && !store.isCloudOwner {
+                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                                return
+                            }
                             showResetConfirm = true
                         }
                     }
@@ -521,7 +535,10 @@ struct ProfileView: View {
                 .tint(AppTheme.brand(for: scheme))
         }
         .sheet(isPresented: $showExportSheet) {
-            ExportBackupSheet(includePrinterSecret: $includePrinterSecret)
+            ExportBackupSheet(
+                includePrinterSecret: $includePrinterSecret,
+                includeCustomBg: $includeCustomBg
+            )
                 .presentationDetents([.medium, .large])
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
@@ -586,13 +603,21 @@ struct ProfileView: View {
                 Text("已读取「\(file.name)」（\(file.formattedSize)）。将用备份文件内容覆盖当前数据，未导出的改动会被替换。")
             }
         }
-        .confirmationDialog("确定重置为默认示范数据？", isPresented: $showResetConfirm, titleVisibility: .visible) {
-            Button("重置为示范数据", role: .destructive) {
-                store.resetDemoData()
+        .confirmationDialog(
+            store.isCloudSignedIn && store.isCloudOwner ? "确认清空门店所有数据？" : "确认清空所有数据？",
+            isPresented: $showResetConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("清空所有数据", role: .destructive) {
+                store.clearAllData()
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("当前自定义配方、库存与效期记录将被示范数据覆盖。")
+            if store.isCloudSignedIn && store.isCloudOwner {
+                Text("清空后当前门店的配方、原料、效期批次与备料 SOP 将全部删除，并同步覆盖至云端（保留打印机配置）。此操作不可撤销。")
+            } else {
+                Text("当前本地的配方、原料、效期批次、备料 SOP 与盘点记录将被全部清空（保留打印机配置）。此操作不可撤销。")
+            }
         }
         .alert("Tea Space", isPresented: $showAbout) {
             Button("知道了", role: .cancel) {}

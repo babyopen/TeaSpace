@@ -55,6 +55,8 @@ struct Recipe: Identifiable, Codable, Equatable {
     var category: String
     var size: String
     var favorite: Bool
+    var isNew: Bool?
+    var newUntil: String?
     var ingredients: String
     var steps: String
     var variants: [CupVariant]
@@ -67,6 +69,8 @@ struct Recipe: Identifiable, Codable, Equatable {
         category: String,
         size: String = "中杯",
         favorite: Bool = false,
+        isNew: Bool? = nil,
+        newUntil: String? = nil,
         ingredients: String = "",
         steps: String = "",
         variants: [CupVariant] = [],
@@ -78,6 +82,8 @@ struct Recipe: Identifiable, Codable, Equatable {
         self.category = category
         self.size = size
         self.favorite = favorite
+        self.isNew = isNew
+        self.newUntil = newUntil
         self.ingredients = ingredients
         self.steps = steps
         self.variants = variants
@@ -89,8 +95,16 @@ struct Recipe: Identifiable, Codable, Equatable {
         max(1, version ?? 1)
     }
 
+    var isCurrentlyNew: Bool {
+        if category == "饮品上新" { return true }
+        guard isNew == true else { return false }
+        let until = (newUntil ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(10)
+        if until.isEmpty { return true }
+        return String(until) >= DateHelper.offsetDate(0)
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, category, size, favorite, ingredients, steps, variants, version, revisions
+        case id, name, category, size, favorite, isNew, newUntil, ingredients, steps, variants, version, revisions
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +114,8 @@ struct Recipe: Identifiable, Codable, Equatable {
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? "奶茶系列"
         size = try c.decodeIfPresent(String.self, forKey: .size) ?? "中杯"
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        isNew = try c.decodeIfPresent(Bool.self, forKey: .isNew)
+        newUntil = try c.decodeIfPresent(String.self, forKey: .newUntil)
         ingredients = try c.decodeIfPresent(String.self, forKey: .ingredients) ?? ""
         steps = try c.decodeIfPresent(String.self, forKey: .steps) ?? ""
         variants = try c.decodeIfPresent([CupVariant].self, forKey: .variants) ?? []
@@ -416,11 +432,11 @@ struct AccountInfo: Codable, Equatable {
     var avatar: String
 
     init(
-        loggedIn: Bool = true,
-        storeName: String = "南岸奶茶铺（示范店）",
-        userName: String = "小茶",
-        role: String = "店长",
-        phone: String = "138****6620",
+        loggedIn: Bool = false,
+        storeName: String = "",
+        userName: String = "",
+        role: String = "",
+        phone: String = "",
         avatar: String = ""
     ) {
         self.loggedIn = loggedIn
@@ -721,160 +737,11 @@ struct ShopState: Codable, Equatable {
 
     static var defaultState: ShopState {
         ShopState(
-            recipes: [
-                Recipe(
-                    id: "r1",
-                    name: "黑糖珍珠鲜奶",
-                    category: "鲜奶系列",
-                    size: "中杯",
-                    favorite: true,
-                    ingredients: "黑糖珍珠 60g\n黑糖浆 25g\n冰块 180g\n冷藏鲜牛奶 220ml",
-                    steps: "1. 杯壁挂黑糖浆装饰。\n2. 倒入温热黑糖珍珠。\n3. 加冰块至八分满，缓缓倒入鲜奶。",
-                    variants: [
-                        CupVariant(
-                            size: "中杯",
-                            ingredients: "黑糖珍珠 60g\n黑糖浆 25g\n冰块 180g\n冷藏鲜牛奶 220ml",
-                            steps: "1. 杯壁挂黑糖浆装饰。\n2. 倒入温热黑糖珍珠。\n3. 加冰块至八分满，缓缓倒入鲜奶。"
-                        ),
-                        CupVariant(
-                            size: "大杯",
-                            ingredients: "黑糖珍珠 80g\n黑糖浆 35g\n冰块 240g\n冷藏鲜牛奶 300ml",
-                            steps: "1. 大杯杯壁挂黑糖浆装饰。\n2. 倒入温热黑糖珍珠。\n3. 加冰块至八分满，缓缓倒入鲜奶。"
-                        ),
-                        CupVariant(
-                            size: "霸王杯",
-                            ingredients: "黑糖珍珠 110g\n黑糖浆 45g\n冰块 320g\n冷藏鲜牛奶 420ml",
-                            steps: "1. 霸王杯杯壁挂厚黑糖浆。\n2. 倒入温热黑糖珍珠。\n3. 加冰块至八分满，缓缓倒入鲜奶至满杯。"
-                        )
-                    ]
-                ),
-                Recipe(
-                    id: "r2",
-                    name: "杨枝甘露",
-                    category: "果茶系列",
-                    size: "大杯",
-                    favorite: false,
-                    ingredients: "芒果泥 80g\n西柚粒 35g\n西米 50g\n椰浆 60ml\n茉莉绿茶汤 120ml\n冰块 200g",
-                    steps: "1. 杯底放入西米与西柚粒。\n2. 芒果泥、椰浆、茶汤与冰块雪克均匀。\n3. 倒入杯中，顶部点缀少量西柚粒。",
-                    variants: [
-                        CupVariant(
-                            size: "中杯",
-                            ingredients: "芒果泥 60g\n西柚粒 25g\n西米 40g\n椰浆 45ml\n茉莉绿茶汤 90ml\n冰块 150g",
-                            steps: "1. 杯底放入西米与西柚粒。\n2. 芒果泥、椰浆、茶汤与冰块雪克均匀。\n3. 倒入中杯，顶部点缀少量西柚粒。"
-                        ),
-                        CupVariant(
-                            size: "大杯",
-                            ingredients: "芒果泥 80g\n西柚粒 35g\n西米 50g\n椰浆 60ml\n茉莉绿茶汤 120ml\n冰块 200g",
-                            steps: "1. 杯底放入西米与西柚粒。\n2. 芒果泥、椰浆、茶汤与冰块雪克均匀。\n3. 倒入杯中，顶部点缀少量西柚粒。"
-                        ),
-                        CupVariant(
-                            size: "霸王杯",
-                            ingredients: "芒果泥 115g\n西柚粒 50g\n西米 75g\n椰浆 85ml\n茉莉绿茶汤 170ml\n冰块 280g",
-                            steps: "1. 霸王杯底铺西米与西柚粒。\n2. 芒果泥、椰浆、茶汤与冰块分两次雪克均匀。\n3. 倒入霸王杯，顶部铺满西柚粒。"
-                        )
-                    ]
-                ),
-                Recipe(
-                    id: "r3",
-                    name: "芋泥波波奶茶",
-                    category: "奶茶系列",
-                    size: "中杯",
-                    favorite: false,
-                    ingredients: "绵密芋泥 70g\n原味波波 40g\n阿萨姆红茶汤 150ml\n植脂末/厚乳 50ml\n糖浆 15g",
-                    steps: "1. 杯底铺芋泥并略微压平挂壁。\n2. 加入波波。\n3. 红茶汤、厚乳与糖浆摇匀倒入。",
-                    variants: [
-                        CupVariant(
-                            size: "中杯",
-                            ingredients: "绵密芋泥 70g\n原味波波 40g\n阿萨姆红茶汤 150ml\n植脂末/厚乳 50ml\n糖浆 15g",
-                            steps: "1. 杯底铺芋泥并略微压平挂壁。\n2. 加入波波。\n3. 红茶汤、厚乳与糖浆摇匀倒入。"
-                        ),
-                        CupVariant(
-                            size: "大杯",
-                            ingredients: "绵密芋泥 95g\n原味波波 55g\n阿萨姆红茶汤 210ml\n植脂末/厚乳 70ml\n糖浆 22g",
-                            steps: "1. 大杯杯底铺芋泥并略微压平挂壁。\n2. 加入波波。\n3. 红茶汤、厚乳与糖浆摇匀倒入。"
-                        )
-                    ]
-                ),
-                Recipe(
-                    id: "r4",
-                    name: "四季春奶盖",
-                    category: "纯茶奶盖",
-                    size: "中杯",
-                    favorite: false,
-                    ingredients: "四季春茶汤 280ml\n糖浆 20g\n冰块 150g\n海盐奶盖 70ml",
-                    steps: "1. 四季春茶汤加糖浆与冰块雪克。\n2. 倒入出品杯至八分满。\n3. 顶层缓慢盖上厚海盐奶盖。",
-                    variants: [
-                        CupVariant(
-                            size: "中杯",
-                            ingredients: "四季春茶汤 280ml\n糖浆 20g\n冰块 150g\n海盐奶盖 70ml",
-                            steps: "1. 四季春茶汤加糖浆与冰块雪克。\n2. 倒入出品杯至八分满。\n3. 顶层缓慢盖上厚海盐奶盖。"
-                        ),
-                        CupVariant(
-                            size: "大杯",
-                            ingredients: "四季春茶汤 360ml\n糖浆 28g\n冰块 210g\n海盐奶盖 95ml",
-                            steps: "1. 四季春茶汤加糖浆与冰块雪克。\n2. 倒入大杯至八分满。\n3. 顶层缓慢盖上厚海盐奶盖。"
-                        )
-                    ]
-                )
-            ],
-            inventory: [
-                InventoryItem(id: "i1", name: "冷藏鲜牛奶", category: "乳制品", qty: 4, unit: "盒", minQty: 6),
-                InventoryItem(id: "i2", name: "阿萨姆红茶叶", category: "茶叶", qty: 8, unit: "包", minQty: 3),
-                InventoryItem(id: "i3", name: "黑糖珍珠", category: "小料", qty: 2, unit: "袋", minQty: 4),
-                InventoryItem(id: "i4", name: "芒果果酱", category: "果酱", qty: 5, unit: "罐", minQty: 2),
-                InventoryItem(id: "i5", name: "500ml 出品杯", category: "包材", qty: 120, unit: "个", minQty: 150),
-                InventoryItem(id: "i6", name: "厚芋泥酱", category: "小料", qty: 3, unit: "盒", minQty: 2)
-            ],
-            batches: [
-                ExpiryBatch(id: "b1", name: "已开封鲜牛奶（吧台）", storage: "冷藏", expiryDate: DateHelper.offsetDate(1), note: "今日需优先使用"),
-                ExpiryBatch(id: "b2", name: "现煮黑糖珍珠（A锅）", storage: "常温保温", expiryDate: DateHelper.offsetDate(0), note: "建议4小时内售完"),
-                ExpiryBatch(id: "b3", name: "开封海盐奶盖", storage: "冷藏", expiryDate: DateHelper.offsetDate(-1), note: "请立即报废处理"),
-                ExpiryBatch(id: "b4", name: "四季春冷萃茶汤", storage: "冷藏", expiryDate: DateHelper.offsetDate(2), note: "贴标日期需核对"),
-                ExpiryBatch(id: "b5", name: "芒果果酱（未开封）", storage: "常温", expiryDate: DateHelper.offsetDate(45), note: "仓库2号货架")
-            ],
-            sopDocs: [
-                SopDoc(
-                    id: "bl_demo_1",
-                    title: "示例茶汤（演示）",
-                    category: "茶汤与奶底",
-                    storage: "保温桶密封保存",
-                    shelfLife: "4小时",
-                    vessel: "保温桶",
-                    utensils: "电子秤、过滤网、量壶",
-                    summary: "演示多份量配比切换与参考出杯展示",
-                    content: "1. 将饮用水烧至标准温度后关火。\n2. 倒入示例茶叶轻搅匀，加盖焖泡定时。\n3. 时间到后过滤至空茶桶，按比例加入降温冰块拌匀贴标。",
-                    tips: "本条为演示示例数据，可点击「编辑」或直接「删除」并录入门店实际标准。",
-                    yieldInfo: "",
-                    variants: [
-                        PrepVariant(
-                            size: "1份",
-                            ingredients: "示例茶叶：50g\n热水：1500g\n降温冰块：800g",
-                            yieldInfo: "示例茶饮（中杯）：约 8 杯\n示例茶饮（大杯）：约 6 杯"
-                        ),
-                        PrepVariant(
-                            size: "2份",
-                            ingredients: "示例茶叶：100g\n热水：3000g\n降温冰块：1600g",
-                            yieldInfo: "示例茶饮（中杯）：约 16 杯\n示例茶饮（大杯）：约 12 杯"
-                        )
-                    ],
-                    updatedAt: "2026-12-24"
-                ),
-                SopDoc(
-                    id: "bl_demo_2",
-                    title: "示例果料切配（演示）",
-                    category: "备料制作表",
-                    storage: "冷藏保存",
-                    shelfLife: "24小时",
-                    vessel: "份数盒/保鲜盒",
-                    utensils: "0.5cm漏勺、水果刀",
-                    summary: "器皿：份数盒/保鲜盒 · 器具：0.5cm漏勺、水果刀",
-                    content: "1. 挑选新鲜示例水果清洗并沥干表面水分。\n2. 去皮去核后切丁至不堵吸管的尺寸。\n3. 装入份数盒加盖贴好效期贴，冷藏待用。",
-                    tips: "本条为演示示例数据，未处理与切配后的保存时长请以门店实际标准为准。",
-                    yieldInfo: "500g/盒 · 约 8 份",
-                    variants: [],
-                    updatedAt: "2026-12-24"
-                )
-            ],
+            recipes: [],
+            inventory: [],
+            batches: [],
+            sopDocs: [],
+            stocktakeLogs: [],
             account: AccountInfo(),
             settings: AppSettings()
         )

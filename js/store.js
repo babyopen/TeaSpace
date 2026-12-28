@@ -85,8 +85,8 @@ const __earlyBgPromise = (state.settings && state.settings.customBgCleared)
     });
 let activeTab = 'recipes';
 let lastMainTab = 'recipes';
-let expandedRecipeId = 'r1';
-let expandedKbId = 'bl_demo_1';
+let expandedRecipeId = null;
+let expandedKbId = null;
 let searchQuery = '';
 let selectedSizes = {}; // { [recipeId]: variant.size } 仅用于当前界面切换，不破坏旧备份结构
 let selectedPrepSizes = {}; // { [docId]: variant.size } 备料份量切换
@@ -188,6 +188,8 @@ function sanitizeState(parsed) {
         name: String(r.name || '').trim() || '未命名配方',
         category: String(r.category || '奶茶系列').trim() || '奶茶系列',
         favorite: Boolean(r.favorite),
+        isNew: typeof r.isNew === 'boolean' ? r.isNew : undefined,
+        newUntil: typeof r.newUntil === 'string' && r.newUntil.trim() ? r.newUntil.trim().slice(0, 10) : undefined,
         version: Number.isFinite(Number(r.version)) && Number(r.version) >= 1 ? Math.round(Number(r.version)) : undefined,
         revisions: Array.isArray(r.revisions) ? sanitizeRecipeRevisions(r.revisions) : undefined
       })),
@@ -280,9 +282,15 @@ function loadState(targetStoreId, allowLegacyFallback = true) {
   const scopedKey = getStoreStorageKey(sid);
   let loaded = null;
   try {
-    if (sid === getActiveStoreId() && typeof window !== 'undefined' && window.__initialParsedState) {
+    if (
+      sid === getActiveStoreId() &&
+      typeof window !== 'undefined' &&
+      window.__initialParsedState &&
+      window.__initialParsedStateKey === scopedKey
+    ) {
       const preParsed = window.__initialParsedState;
       window.__initialParsedState = null;
+      window.__initialParsedStateKey = null;
       const preClean = sanitizeState(preParsed);
       if (preClean) loaded = preClean;
     }
@@ -392,6 +400,71 @@ function saveState(targetStoreId) {
     }
     return false;
   }
+}
+
+function executeResetToSampleData() {
+  const sid = getActiveStoreId();
+  const isSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+  const prevAccount = isSigned && state && state.account ? { ...state.account } : null;
+
+  // 1. 清理未提交的盘点草稿与进行中盘点状态
+  if (typeof clearStocktakeDraft === 'function') {
+    clearStocktakeDraft();
+  } else if (typeof STOCKTAKE_DRAFT_KEY !== 'undefined') {
+    try { localStorage.removeItem(STOCKTAKE_DRAFT_KEY); } catch (e) {}
+  }
+  if (typeof __stocktakeState !== 'undefined') {
+    __stocktakeState = null;
+  }
+
+  // 2. 清理当前沙盒的 AI 对话记录（避免引用已删除的配方 ID）
+  if (typeof aiMessages !== 'undefined') aiMessages = [];
+  if (typeof aiLastRecipeId !== 'undefined') aiLastRecipeId = null;
+  try {
+    localStorage.removeItem(getStoreAiChatKey(sid));
+  } catch (e) {}
+  if (typeof saveAiMessages === 'function' && isSigned) {
+    // 已登录状态下同步清空该用户的云端 AI 记忆缓存
+    saveAiMessages(sid);
+  }
+
+  // 3. 仅在离线 guest 沙盒重置时清理旧版遗留全局键，避免影响其他门店与全局配置
+  if (sid === 'guest') {
+    const legacyKeys = [
+      typeof STORAGE_KEY !== 'undefined' ? STORAGE_KEY : 'teaspace_manager_v1',
+      ...((typeof LEGACY_STORAGE_KEYS !== 'undefined' && Array.isArray(LEGACY_STORAGE_KEYS)) ? LEGACY_STORAGE_KEYS : ['milktea_manager_v1']),
+      typeof BG_STORAGE_KEY !== 'undefined' ? BG_STORAGE_KEY : 'teaspace_manager_bg_v1',
+      ...((typeof LEGACY_BG_STORAGE_KEYS !== 'undefined' && Array.isArray(LEGACY_BG_STORAGE_KEYS)) ? LEGACY_BG_STORAGE_KEYS : ['milktea_manager_bg_v1']),
+      typeof AI_CHAT_STORAGE_KEY !== 'undefined' ? AI_CHAT_STORAGE_KEY : 'teaspace_ai_chat_v1'
+    ];
+    legacyKeys.forEach((k) => {
+      if (k) {
+        try { localStorage.removeItem(k); } catch (e) {}
+      }
+    });
+  }
+
+  // 4. 清空当前门店业务数据（已登录时保留门店账号显示信息）
+  state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+  if (prevAccount) {
+    state.account = { ...prevAccount, loggedIn: true };
+  }
+  selectedSizes = {};
+  selectedPrepSizes = {};
+  expandedRecipeId = null;
+  expandedKbId = null;
+  searchQuery = '';
+  filters = { recipes: '全部', inventory: '全部', expiry: '全部', kb: '全部' };
+  const searchEl = document.getElementById('search-input');
+  if (searchEl) searchEl.value = '';
+
+  // 5. 清理当前门店自定义背景图
+  window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
+  state.settings.customBg = '';
+  state.settings.customBgCleared = true;
+  if (typeof saveCustomBg === 'function') saveCustomBg('', sid);
+
+  saveState(sid);
 }
 
 function getWarnMinutes() {
@@ -559,28 +632,52 @@ function mergeImportState(current, incomingRaw) {
   if (!cleanIn) return null;
   const next = JSON.parse(JSON.stringify(current));
   const added = { recipes: 0, inventory: 0, batches: 0, sopDocs: 0 };
+  const updated = { recipes: 0, sopDocs: 0 };
+  const skipped = { recipes: 0, sopDocs: 0 };
+  const olderWarnings = { recipes: 0, sopDocs: 0 };
 
-  const recipeNames = new Set(next.recipes.map(r => r.name));
+  const recipeMap = new Map();
+  next.recipes.forEach(r => {
+    const key = normalizeEntityName(r && r.name);
+    if (key && !recipeMap.has(key)) recipeMap.set(key, r);
+  });
   cleanIn.recipes.forEach(r => {
-    if (!recipeNames.has(r.name)) {
+    const key = normalizeEntityName(r && r.name);
+    if (!key) return;
+    const existing = recipeMap.get(key);
+    if (!existing) {
       next.recipes.push(r);
-      recipeNames.add(r.name);
+      recipeMap.set(key, r);
       added.recipes += 1;
+    } else if (!isSameRecipeContent(existing, r)) {
+      if (typeof isIncomingLikelyOlder === 'function' && isIncomingLikelyOlder(existing, r)) {
+        olderWarnings.recipes += 1;
+      }
+      applyRecipeNewVersionToObject(existing, {
+        name: existing.name,
+        category: r.category,
+        favorite: Boolean(existing.favorite || r.favorite),
+        variants: getRecipeVariants(r).map(v => ({ size: v.size, ingredients: v.ingredients, steps: v.steps }))
+      }, '增量导入同名更新前自动备份', 'import');
+      updated.recipes += 1;
+    } else {
+      skipped.recipes += 1;
     }
   });
 
-  const invNames = new Set(next.inventory.map(i => i.name));
+  const invNames = new Set(next.inventory.map(i => normalizeEntityName(i && i.name)));
   cleanIn.inventory.forEach(i => {
-    if (!invNames.has(i.name)) {
+    const key = normalizeEntityName(i && i.name);
+    if (key && !invNames.has(key)) {
       next.inventory.push(i);
-      invNames.add(i.name);
+      invNames.add(key);
       added.inventory += 1;
     }
   });
 
-  const batchKeys = new Set(next.batches.map(b => `${b.name}|${b.expiryDate}`));
+  const batchKeys = new Set(next.batches.map(b => `${normalizeEntityName(b && b.name)}|${b.expiryDate}`));
   cleanIn.batches.forEach(b => {
-    const key = `${b.name}|${b.expiryDate}`;
+    const key = `${normalizeEntityName(b && b.name)}|${b.expiryDate}`;
     if (!batchKeys.has(key)) {
       next.batches.push(b);
       batchKeys.add(key);
@@ -589,14 +686,53 @@ function mergeImportState(current, incomingRaw) {
   });
 
   if (!Array.isArray(next.sopDocs)) next.sopDocs = [];
-  const sopTitles = new Set(next.sopDocs.map(d => d.title));
+  const sopMap = new Map();
+  next.sopDocs.forEach(d => {
+    const key = normalizeEntityName(d && d.title);
+    if (key && !sopMap.has(key)) sopMap.set(key, d);
+  });
   cleanIn.sopDocs.forEach(d => {
-    if (!sopTitles.has(d.title)) {
+    const key = normalizeEntityName(d && d.title);
+    if (!key) return;
+    const existing = sopMap.get(key);
+    if (!existing) {
       next.sopDocs.push(d);
-      sopTitles.add(d.title);
+      sopMap.set(key, d);
       added.sopDocs += 1;
+    } else if (!isSameSopContent(existing, d)) {
+      if (typeof isIncomingLikelyOlder === 'function' && isIncomingLikelyOlder(existing, d)) {
+        olderWarnings.sopDocs += 1;
+      }
+      applySopNewVersionToObject(existing, {
+        title: existing.title,
+        category: d.category,
+        storage: d.storage || '',
+        shelfLife: d.shelfLife || '',
+        vessel: d.vessel || '',
+        utensils: d.utensils || '',
+        summary: d.summary || '',
+        content: d.content || '',
+        yieldInfo: d.yieldInfo || '',
+        tips: d.tips || '',
+        variants: Array.isArray(d.variants) ? d.variants.map(v => ({ size: v.size, ingredients: v.ingredients, yieldInfo: v.yieldInfo })) : []
+      }, '增量导入同名更新前自动备份', 'import');
+      updated.sopDocs += 1;
+    } else {
+      skipped.sopDocs += 1;
     }
   });
+
+  if (Array.isArray(cleanIn.stocktakeLogs) && cleanIn.stocktakeLogs.length > 0) {
+    const curLogs = Array.isArray(next.stocktakeLogs) ? [...next.stocktakeLogs] : [];
+    const seenLogIds = new Set(curLogs.map(l => l && l.id).filter(Boolean));
+    cleanIn.stocktakeLogs.forEach(l => {
+      if (l && l.id && !seenLogIds.has(l.id)) {
+        curLogs.push(l);
+        seenLogIds.add(l.id);
+      }
+    });
+    next.stocktakeLogs = curLogs.slice(0, 30);
+  }
 
   const nextRecipeCats = sanitizeRecipeCategories(next.settings && next.settings.recipeCategories);
   cleanIn.settings.recipeCategories.forEach(c => {
@@ -628,7 +764,7 @@ function mergeImportState(current, incomingRaw) {
   });
   next.settings.stepSnippets = nextStepSnippets;
 
-  return { state: next, added };
+  return { state: next, added, updated, skipped, olderWarnings };
 }
 
 

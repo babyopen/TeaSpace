@@ -4,6 +4,8 @@
 
     let activeDraftVariantIndex = 0;
     let draftFavorite = false;
+    let draftIsNew = true;
+    let draftNewUntil = '';
     let showCustomSizeRow = false;
     let snippetInputTarget = null; // 'ingredient' | 'step' | null
 
@@ -184,6 +186,26 @@
       }).join('\n');
     }
 
+    function renderStructuredStepsHtml(rawSteps) {
+      const text = String(rawSteps || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if (!text) return '<div class="recipe-steps-card"><div class="recipe-step-row is-plain" style="color: var(--muted);">暂未填写</div></div>';
+
+      const allRules = [...RECIPE_LABEL_RULES, ...getCustomStepHighlightRules()];
+      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+      const rowsHtml = lines.map(line => {
+        for (let i = 0; i < allRules.length; i += 1) {
+          const { kw, cls } = allRules[i];
+          if (line.startsWith(kw + '：') || line.startsWith(kw + ':')) {
+            const after = line.slice(kw.length + 1).trim();
+            return `<div class="recipe-step-row"><span class="recipe-step-badge ${cls}">${escapeHtml(kw)}</span><div class="recipe-step-text">${escapeHtml(after)}</div></div>`;
+          }
+        }
+        return `<div class="recipe-step-row is-plain"><div class="recipe-step-text">${escapeHtml(line)}</div></div>`;
+      }).join('');
+
+      return `<div class="recipe-steps-card">${rowsHtml}</div>`;
+    }
+
     function renderRecipes() {
       const container = document.getElementById('view-recipes');
       if (state.recipes.length === 0) {
@@ -193,20 +215,31 @@
 
       const q = searchQuery.trim().toLowerCase();
       const cat = filters.recipes;
+      const todayStr = offsetDate(0);
       const filtered = state.recipes.filter(r => {
-        const matchCat = cat === '全部' || (cat === '仅看收藏' ? Boolean(r.favorite) : r.category === cat);
+        if (!q) {
+          if (cat === '全部') return true;
+          if (cat === '收藏') return Boolean(r.favorite);
+          if (cat === '上新') return isRecipeNew(r, todayStr);
+          return r.category === cat;
+        }
         const vList = getRecipeVariants(r);
-        const matchQ = !q || [r.name, r.category, r.size, ...vList.flatMap(v => [v.size, v.ingredients, v.steps])].some(v => String(v || '').toLowerCase().includes(q));
-        return matchCat && matchQ;
+        return [r.name, r.category, r.size, ...vList.flatMap(v => [v.size, v.ingredients, v.steps])].some(v => String(v || '').toLowerCase().includes(q));
       });
 
       if (filtered.length === 0) {
-        container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的配方，换个关键词或分类试试。</div>`;
+        const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', []) : '';
+        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的配方，换个关键词或分类试试。</div>`;
         return;
       }
 
-      container.innerHTML = filtered.map(r => {
-        const expanded = expandedRecipeId === r.id;
+      const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('recipes');
+      const visibleIds = filtered.map(r => r.id);
+      const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', visibleIds) : '';
+
+      container.innerHTML = batchHeaderHtml + filtered.map(r => {
+        const isSelected = batchOn && typeof isBatchItemSelected === 'function' && isBatchItemSelected('recipes', r.id);
+        const expanded = !batchOn && expandedRecipeId === r.id;
         const variants = getRecipeVariants(r);
         const activeVar = getActiveVariant(r);
         const pillsHtml = renderPillSelector({
@@ -218,8 +251,26 @@
           extraClass: 'cup-size-row',
           pillClass: 'cup-size-pill'
         });
+        if (batchOn) {
+          return `
+            <article class="card glass batch-card${isSelected ? ' is-selected' : ''}" data-recipe-id="${escapeHtml(r.id)}" data-action="batch-toggle-item" data-id="${escapeHtml(r.id)}">
+              <div class="p-4 flex items-center gap-3 relative z-10">
+                ${renderBatchCheckHtml('recipes', r.id)}
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(r.name)}</h3>
+                    <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(r.category)}</span>
+                    ${isRecipeNew(r, todayStr) ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">上新</span>` : ''}
+                    ${r.favorite ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已收藏</span>` : ''}
+                  </div>
+                  <p class="text-[12px] mt-1" style="color: var(--muted);">${variants.map(v => escapeHtml(v.size)).join(' · ')}</p>
+                </div>
+              </div>
+            </article>
+          `;
+        }
         return `
-          <article class="card glass" data-recipe-id="${escapeHtml(r.id)}">
+          <article class="card glass${expanded ? ' is-expanded' : ''}" data-recipe-id="${escapeHtml(r.id)}" data-batch-tab="recipes" data-batch-item="${escapeHtml(r.id)}">
             <div class="p-4 flex items-start justify-between gap-3 relative z-10">
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" class="w-full text-left flex items-center gap-2 flex-wrap">
@@ -238,25 +289,29 @@
               </div>
             </div>
             ${expanded ? `
-              <div class="px-4 pb-4 pt-3 border-t space-y-3 relative z-10" style="border-color: var(--divider);">
-                <div>
-                  <p class="prep-section-label mb-2"><i data-lucide="leaf" class="w-3.5 h-3.5"></i><span>原料配比（${escapeHtml(activeVar.size)}）</span></p>
-                  ${renderStructuredIngredientsHtml(activeVar.ingredients)}
+              <div class="recipe-card-body px-4 pb-4 pt-3.5 space-y-3.5 relative z-10">
+                <div class="recipe-detail-grid">
+                  <div>
+                    <p class="prep-section-label"><i data-lucide="leaf" class="w-3.5 h-3.5"></i><span>原料配比（${escapeHtml(activeVar.size)}）</span></p>
+                    ${renderStructuredIngredientsHtml(activeVar.ingredients)}
+                  </div>
+                  <div>
+                    <p class="prep-section-label"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>制作步骤</span></p>
+                    ${renderStructuredStepsHtml(activeVar.steps)}
+                  </div>
                 </div>
-                <div>
-                  <p class="prep-section-label mb-2"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>制作步骤</span></p>
-                  <div class="text-[13.5px] leading-relaxed whitespace-pre-line px-1">${renderHighlightedStepsHtml(activeVar.steps)}</div>
-                </div>
-                <div class="flex justify-end gap-2 pt-1 flex-wrap">
-                  <button type="button" data-action="recipe-history" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">
+                <div class="recipe-card-footer flex items-center justify-between gap-2 flex-wrap">
+                  <button type="button" data-action="recipe-history" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
                     <i data-lucide="history" class="w-3.5 h-3.5"></i> v${getItemVersion(r)} · 历史${Array.isArray(r.revisions) && r.revisions.length > 0 ? ` (${r.revisions.length})` : ''}
                   </button>
-                  <button type="button" data-action="edit-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
-                    <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑配方
-                  </button>
-                  <button type="button" data-action="delete-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
-                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除配方
-                  </button>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" data-action="edit-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
+                      <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑配方
+                    </button>
+                    <button type="button" data-action="delete-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除配方
+                    </button>
+                  </div>
                 </div>
               </div>
             ` : ''}
@@ -390,6 +445,16 @@
         : [{ size: '中杯', ingredients: '', steps: '' }];
       activeDraftVariantIndex = 0;
       draftFavorite = isEdit ? Boolean(recipe.favorite) : false;
+      const todayForModal = offsetDate(0);
+      if (isEdit) {
+        const storedUntil = String(recipe.newUntil || '').trim().slice(0, 10);
+        const activeNew = recipe.isNew === true && (!storedUntil || storedUntil >= todayForModal);
+        draftIsNew = activeNew;
+        draftNewUntil = activeNew ? (storedUntil || offsetDate(30)) : '';
+      } else {
+        draftIsNew = true;
+        draftNewUntil = offsetDate(30);
+      }
       showCustomSizeRow = false;
       snippetInputTarget = null;
 
@@ -421,6 +486,17 @@
             <span class="text-[13.5px] font-semibold">标为收藏</span>
             <input id="recipe-favorite-input" type="hidden" name="favorite" value="${draftFavorite ? '1' : '0'}" />
             <button id="recipe-favorite-switch" type="button" role="switch" aria-checked="${draftFavorite ? 'true' : 'false'}" data-action="toggle-recipe-favorite" class="ios-switch ${draftFavorite ? 'is-on' : ''}">
+              <span class="ios-switch-thumb"></span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
+            <div class="flex flex-col">
+              <span class="text-[13.5px] font-semibold">标为上新</span>
+              <span id="recipe-new-until-hint" class="text-[11px]" style="color: var(--muted);">${draftIsNew && draftNewUntil ? `展示至 ${escapeHtml(draftNewUntil)}` : '默认展示 30 天'}</span>
+            </div>
+            <input id="recipe-isnew-input" type="hidden" name="isNew" value="${draftIsNew ? '1' : '0'}" />
+            <input id="recipe-newuntil-input" type="hidden" name="newUntil" value="${escapeHtml(draftNewUntil)}" />
+            <button id="recipe-isnew-switch" type="button" role="switch" aria-checked="${draftIsNew ? 'true' : 'false'}" data-action="toggle-recipe-isnew" class="ios-switch ${draftIsNew ? 'is-on' : ''}">
               <span class="ios-switch-thumb"></span>
             </button>
           </div>
@@ -494,7 +570,7 @@
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-[14px] font-bold">v${rev.version}</span>
-                      <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${rev.source === 'restore' ? '回滚备份' : '手动保存'}</span>
+                      <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${typeof getRevisionSourceLabel === 'function' ? getRevisionSourceLabel(rev.source) : (rev.source === 'restore' ? '回滚备份' : '手动保存')}</span>
                     </div>
                     ${rev.note ? `<p class="text-[12.5px] mt-1">${escapeHtml(rev.note)}</p>` : ''}
                     <p class="text-[11px] mt-0.5" style="color: var(--muted);">${escapeHtml(rev.savedAt || '')}</p>

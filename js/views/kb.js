@@ -151,9 +151,9 @@
       const q = searchQuery.trim().toLowerCase();
       const cat = filters.kb || '全部';
       const filtered = docs.filter(doc => {
-        const matchCat = cat === '全部' || doc.category === cat;
-        if (!matchCat) return false;
-        if (!q) return true;
+        if (!q) {
+          return cat === '全部' || doc.category === cat;
+        }
         const vList = Array.isArray(doc.variants) ? doc.variants : [];
         const fields = [
           doc.title, doc.category, doc.summary, doc.storage, doc.shelfLife,
@@ -163,11 +163,17 @@
         return fields.some(v => String(v || '').toLowerCase().includes(q));
       });
       if (filtered.length === 0) {
-        container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的备料条目，换个关键词或分类试试。</div>`;
+        const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('kb', []) : '';
+        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的备料条目，换个关键词或分类试试。</div>`;
         return;
       }
-      container.innerHTML = filtered.map(doc => {
-        const expanded = expandedKbId === doc.id;
+      const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('kb');
+      const visibleIds = filtered.map(d => d.id);
+      const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('kb', visibleIds) : '';
+
+      container.innerHTML = batchHeaderHtml + filtered.map(doc => {
+        const isSelected = batchOn && typeof isBatchItemSelected === 'function' && isBatchItemSelected('kb', doc.id);
+        const expanded = !batchOn && expandedKbId === doc.id;
         const variants = Array.isArray(doc.variants) ? doc.variants : [];
         const activeVar = getActivePrepVariant(doc);
         const pillsHtml = variants.length > 0
@@ -189,12 +195,29 @@
           doc.utensils && doc.utensils !== '/' ? `器具：${doc.utensils}` : ''
         ].filter(Boolean).join(' · ');
         const yieldText = (activeVar && activeVar.yieldInfo) ? activeVar.yieldInfo : (doc.yieldInfo || '');
-        const stepsHtml = typeof renderHighlightedStepsHtml === 'function'
-          ? renderHighlightedStepsHtml(doc.content)
-          : escapeHtml(doc.content);
+        const stepsHtml = typeof renderStructuredStepsHtml === 'function'
+          ? renderStructuredStepsHtml(doc.content)
+          : `<div class="recipe-ingredients-box text-[13.5px] leading-[1.68] whitespace-pre-line rounded-[18px] p-3.5">${escapeHtml(doc.content)}</div>`;
+
+        if (batchOn) {
+          return `
+            <article class="card glass batch-card${isSelected ? ' is-selected' : ''}" data-kb-id="${escapeHtml(doc.id)}" data-action="batch-toggle-item" data-id="${escapeHtml(doc.id)}">
+              <div class="p-4 flex items-center gap-3 relative z-10">
+                ${renderBatchCheckHtml('kb', doc.id)}
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(doc.title)}</h3>
+                    <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(doc.category)}</span>
+                  </div>
+                  ${metaChips.length > 0 ? `<div class="flex items-center gap-1.5 flex-wrap mt-1.5">${metaChips.join('')}</div>` : ''}
+                </div>
+              </div>
+            </article>
+          `;
+        }
 
         return `
-          <article class="card glass" data-kb-id="${escapeHtml(doc.id)}">
+          <article class="card glass${expanded ? ' is-expanded' : ''}" data-kb-id="${escapeHtml(doc.id)}" data-batch-tab="kb" data-batch-item="${escapeHtml(doc.id)}">
             <div class="p-4 flex items-center justify-between gap-3 relative z-10">
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-kb" data-id="${escapeHtml(doc.id)}" class="w-full text-left">
@@ -212,41 +235,51 @@
               </button>
             </div>
             ${expanded ? `
-              <div class="px-4 pb-4 pt-3 border-t space-y-3 relative z-10" style="border-color: var(--divider);">
-                ${activeVar ? `
-                  <div>
-                    <p class="prep-section-label"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i><span>原料配比（${escapeHtml(activeVar.size)}）</span></p>
-                    <div class="recipe-ingredients-box text-[13.5px] leading-relaxed rounded-[18px] p-3.5 space-y-1.5">${renderPrepKeyValueLines(activeVar.ingredients)}</div>
-                  </div>
-                ` : ''}
-                ${utensilsLine ? `
-                  <div>
-                    <p class="prep-section-label"><i data-lucide="wrench" class="w-3.5 h-3.5"></i><span>器皿与器具</span></p>
-                    <div class="recipe-ingredients-box text-[13px] leading-relaxed rounded-[16px] px-3.5 py-2.5" style="color: var(--muted);">${escapeHtml(utensilsLine)}</div>
-                  </div>
-                ` : ''}
-                ${doc.content ? `
-                  <div>
-                    <p class="prep-section-label"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>${activeVar ? '制作步骤' : '备料与操作说明'}</span></p>
-                    <div class="recipe-ingredients-box text-[13.5px] leading-[1.68] whitespace-pre-line rounded-[18px] p-3.5">${stepsHtml}</div>
-                  </div>
-                ` : ''}
-                ${yieldText ? `
-                  <div>
-                    <p class="prep-section-label num-ok"><i data-lucide="cup-soda" class="w-3.5 h-3.5"></i><span>参考出杯 / 份量</span></p>
-                    <div class="kb-yield-box text-[13px] leading-relaxed rounded-[16px] p-3 space-y-1">${renderPrepKeyValueLines(yieldText)}</div>
-                  </div>
-                ` : ''}
-                ${doc.tips ? `
-                  <div>
-                    <p class="prep-section-label num-warning"><i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i><span>注意事项</span></p>
-                    <div class="kb-tips-box text-[13px] leading-relaxed whitespace-pre-line rounded-[16px] p-3">${escapeHtml(doc.tips)}</div>
-                  </div>
-                ` : ''}
-                <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
+              <div class="recipe-card-body px-4 pb-4 pt-3.5 space-y-3.5 relative z-10">
+                <div class="recipe-detail-grid${(activeVar || utensilsLine) && doc.content ? '' : ' is-single'}">
+                  ${(activeVar || utensilsLine) ? `
+                    <div class="space-y-3.5">
+                      ${activeVar ? `
+                        <div>
+                          <p class="prep-section-label"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i><span>原料配比（${escapeHtml(activeVar.size)}）</span></p>
+                          <div class="recipe-ingredients-box prep-kv-card">${renderPrepKeyValueLines(activeVar.ingredients)}</div>
+                        </div>
+                      ` : ''}
+                      ${utensilsLine ? `
+                        <div>
+                          <p class="prep-section-label"><i data-lucide="wrench" class="w-3.5 h-3.5"></i><span>器皿与器具</span></p>
+                          <div class="recipe-ingredients-box text-[13px] leading-relaxed rounded-[16px] px-3.5 py-2.5" style="color: var(--muted);">${escapeHtml(utensilsLine)}</div>
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                  ${(doc.content || yieldText || doc.tips) ? `
+                    <div class="space-y-3.5">
+                      ${doc.content ? `
+                        <div>
+                          <p class="prep-section-label"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>${activeVar ? '制作步骤' : '备料与操作说明'}</span></p>
+                          ${stepsHtml}
+                        </div>
+                      ` : ''}
+                      ${yieldText ? `
+                        <div>
+                          <p class="prep-section-label num-ok"><i data-lucide="cup-soda" class="w-3.5 h-3.5"></i><span>参考出杯 / 份量</span></p>
+                          <div class="kb-yield-box prep-kv-card">${renderPrepKeyValueLines(yieldText)}</div>
+                        </div>
+                      ` : ''}
+                      ${doc.tips ? `
+                        <div>
+                          <p class="prep-section-label num-warning"><i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i><span>注意事项</span></p>
+                          <div class="kb-tips-box text-[13px] leading-relaxed whitespace-pre-line rounded-[16px] px-3.5 py-3">${escapeHtml(doc.tips)}</div>
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+                <div class="recipe-card-footer flex items-center justify-between gap-2 flex-wrap">
                   <span class="text-[11.5px]" style="color: var(--muted);">更新于 ${escapeHtml(doc.updatedAt || offsetDate(0))}</span>
                   <div class="flex items-center gap-2 flex-wrap">
-                    <button type="button" data-action="kb-history" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">
+                    <button type="button" data-action="kb-history" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
                       <i data-lucide="history" class="w-3.5 h-3.5"></i> v${getItemVersion(doc)} · 历史${Array.isArray(doc.revisions) && doc.revisions.length > 0 ? ` (${doc.revisions.length})` : ''}
                     </button>
                     <button type="button" data-action="edit-kb" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
@@ -403,7 +436,7 @@
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-[14px] font-bold">v${rev.version}</span>
-                      <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${rev.source === 'restore' ? '回滚备份' : '手动保存'}</span>
+                      <span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full" style="color: var(--muted);">${typeof getRevisionSourceLabel === 'function' ? getRevisionSourceLabel(rev.source) : (rev.source === 'restore' ? '回滚备份' : '手动保存')}</span>
                     </div>
                     ${rev.note ? `<p class="text-[12.5px] mt-1">${escapeHtml(rev.note)}</p>` : ''}
                     <p class="text-[11px] mt-0.5" style="color: var(--muted);">${escapeHtml(rev.savedAt || '')}</p>

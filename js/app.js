@@ -17,6 +17,300 @@
       }
     }
 
+    const __batchState = { active: false, tab: null, selected: new Set(), visibleIds: [] };
+    const __BATCH_TABS = new Set(['recipes', 'inventory', 'kb', 'expiry']);
+    let __batchPrinting = false;
+    let __suppressNextMainClick = false;
+    let __suppressClickResetTimer = null;
+
+    function isBatchActiveFor(tab) {
+      if (!__batchState.active || __batchState.tab !== tab) return false;
+      if (tab === 'inventory' && typeof __stocktakeState !== 'undefined' && __stocktakeState) return false;
+      return true;
+    }
+
+    function isBatchItemSelected(tab, id) {
+      return isBatchActiveFor(tab) && __batchState.selected.has(String(id));
+    }
+
+    function renderBatchCheckHtml(tab, id) {
+      const checked = isBatchItemSelected(tab, id);
+      return `<span class="batch-check-circle${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}</span>`;
+    }
+
+    function renderBatchHeaderHtml(tab, visibleIds) {
+      if (!__BATCH_TABS.has(tab)) return '';
+      const ids = Array.isArray(visibleIds) ? visibleIds.map(String) : [];
+      if (!isBatchActiveFor(tab)) return '';
+      __batchState.visibleIds = ids;
+      const allSelected = ids.length > 0 && ids.every(id => __batchState.selected.has(id));
+      const count = __batchState.selected.size;
+      return `
+        <div class="batch-toolbar glass-strong">
+          <div class="flex items-center gap-2 min-w-0">
+            <button type="button" data-action="batch-select-all" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">${allSelected ? '取消全选' : '全选当前'}</button>
+            <span class="text-[12.5px] font-semibold truncate" style="color: var(--muted);">已选 ${count} 项</span>
+          </div>
+          <button type="button" data-action="exit-batch-mode" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--muted);">取消</button>
+        </div>
+      `;
+    }
+
+    function enterBatchMode(tab, initialId) {
+      if (!__BATCH_TABS.has(tab)) return;
+      if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据')) return;
+      if (tab === 'inventory' && typeof __stocktakeState !== 'undefined' && __stocktakeState) return;
+      __batchState.active = true;
+      __batchState.tab = tab;
+      __batchState.selected.clear();
+      if (initialId) __batchState.selected.add(String(initialId));
+      render();
+    }
+
+    function exitBatchMode(shouldRender = true) {
+      if (__suppressClickResetTimer !== null) {
+        clearTimeout(__suppressClickResetTimer);
+        __suppressClickResetTimer = null;
+      }
+      __suppressNextMainClick = false;
+      if (!__batchState.active && __batchState.selected.size === 0) return;
+      __batchState.active = false;
+      __batchState.tab = null;
+      __batchState.selected.clear();
+      __batchState.visibleIds = [];
+      if (shouldRender) render();
+      else syncBatchChrome();
+    }
+
+    function toggleBatchItem(id) {
+      if (!__batchState.active) return;
+      const key = String(id || '');
+      if (!key) return;
+      if (__batchState.selected.has(key)) __batchState.selected.delete(key);
+      else __batchState.selected.add(key);
+      render();
+    }
+
+    function selectAllBatchVisible() {
+      if (!__batchState.active) return;
+      const ids = __batchState.visibleIds || [];
+      if (ids.length === 0) return;
+      const allSelected = ids.every(id => __batchState.selected.has(id));
+      if (allSelected) {
+        ids.forEach(id => __batchState.selected.delete(id));
+      } else {
+        ids.forEach(id => __batchState.selected.add(id));
+      }
+      render();
+    }
+
+    function getBatchCategoriesForTab(tab) {
+      if (tab === 'recipes') return getRecipeCategories();
+      if (tab === 'inventory') return getInventoryCategories();
+      if (tab === 'kb') return getPrepCategories();
+      return [];
+    }
+
+    function syncBatchChrome() {
+      const navWrap = document.getElementById('bottom-nav-wrap');
+      const bar = document.getElementById('batch-action-bar');
+      const active = isBatchActiveFor(activeTab);
+      if (document.body) document.body.classList.toggle('is-batch-mode', active);
+      if (navWrap) navWrap.classList.toggle('is-batch-mode', active);
+      if (!bar) return;
+      if (!active) {
+        bar.innerHTML = '';
+        return;
+      }
+      const count = __batchState.selected.size;
+      const disabledAttr = count === 0 ? 'disabled' : '';
+      let buttons = [];
+      if (activeTab === 'recipes') {
+        const todayStr = offsetDate(0);
+        const selectedRecipes = state.recipes.filter(r => __batchState.selected.has(r.id));
+        const allNew = selectedRecipes.length > 0 && selectedRecipes.every(r => isRecipeNew(r, todayStr));
+        const allFav = selectedRecipes.length > 0 && selectedRecipes.every(r => Boolean(r.favorite));
+        buttons = [
+          { action: 'batch-open-move', icon: 'folder-input', label: '移动', cls: 'is-accent' },
+          { action: 'batch-recipe-new', icon: 'sparkles', label: allNew ? '取消上新' : '上新', cls: 'is-accent' },
+          { action: 'batch-recipe-fav', icon: 'heart', label: allFav ? '取消收藏' : '收藏', cls: 'is-accent' },
+          { action: 'batch-delete', icon: 'trash-2', label: '删除', cls: 'is-danger' }
+        ];
+      } else if (activeTab === 'inventory' || activeTab === 'kb') {
+        buttons = [
+          { action: 'batch-open-move', icon: 'folder-input', label: '移动分类', cls: 'is-accent' },
+          { action: 'batch-delete', icon: 'trash-2', label: '删除', cls: 'is-danger' }
+        ];
+      } else if (activeTab === 'expiry') {
+        buttons = [
+          { action: 'batch-expiry-print', icon: 'printer', label: '批量打印', cls: 'is-accent' },
+          { action: 'batch-delete', icon: 'trash-2', label: '已消耗', cls: 'is-danger' }
+        ];
+      }
+      bar.innerHTML = buttons.map(b => `
+        <button type="button" data-action="${b.action}" ${disabledAttr} class="batch-action-btn btn-tap ${b.cls}">
+          <i data-lucide="${b.icon}" class="w-[18px] h-[18px]"></i>
+          <span>${escapeHtml(b.label)}</span>
+        </button>
+      `).join('');
+    }
+
+    function openBatchMoveCategoryModal() {
+      if (!__batchState.active || __batchState.selected.size === 0) return;
+      const tab = __batchState.tab;
+      const cats = getBatchCategoriesForTab(tab);
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      const tabLabel = tab === 'recipes' ? '配方' : (tab === 'inventory' ? '原料' : '备料');
+      form.dataset.mode = 'batch-move-category';
+      delete form.dataset.editId;
+      title.textContent = `移动分类（${__batchState.selected.size} 项${tabLabel}）`;
+      const chipsHtml = cats.map(c => `
+        <button type="button" data-action="batch-pick-cat-chip" data-cat="${escapeHtml(c)}" class="cup-size-pill btn-tap">${escapeHtml(c)}</button>
+      `).join('');
+      form.innerHTML = `
+        <p class="text-[13px] leading-relaxed" style="color: var(--muted);">将选中的 <strong style="color: var(--ink);">${__batchState.selected.size}</strong> 项${tabLabel}移动到以下分类：</p>
+        <input id="batch-pick-cat-hidden" type="hidden" name="category" value="" />
+        <div class="flex flex-wrap gap-2">${chipsHtml}</div>
+        <div>
+          <label class="field-label">或输入自定义新分类（选填）</label>
+          <input id="batch-pick-cat-custom" name="customCategory" type="text" placeholder="例如：季节限定" class="glass-input w-full" />
+        </div>
+        <button id="batch-pick-cat-submit" type="submit" disabled style="opacity: 0.45;" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">确认移动</button>
+      `;
+      showModal();
+      refreshIcons();
+    }
+
+    function commitBatchMove(targetCategory) {
+      const cleanCat = String(targetCategory || '').trim();
+      if (!cleanCat || !__batchState.active || __batchState.selected.size === 0) return;
+      const tab = __batchState.tab;
+      const ids = __batchState.selected;
+      let moved = 0;
+      if (tab === 'recipes') {
+        const cats = getRecipeCategories();
+        if (!cats.includes(cleanCat)) state.settings.recipeCategories = [...cats, cleanCat];
+        state.recipes.forEach(r => { if (ids.has(r.id) && r.category !== cleanCat) { r.category = cleanCat; moved++; } });
+      } else if (tab === 'inventory') {
+        const cats = getInventoryCategories();
+        if (!cats.includes(cleanCat)) state.settings.inventoryCategories = [...cats, cleanCat];
+        state.inventory.forEach(i => { if (ids.has(i.id) && i.category !== cleanCat) { i.category = cleanCat; moved++; } });
+      } else if (tab === 'kb') {
+        const cats = getPrepCategories();
+        if (!cats.includes(cleanCat)) state.settings.prepCategories = [...cats, cleanCat];
+        const todayStr = offsetDate(0);
+        getSopDocs().forEach(d => { if (ids.has(d.id) && d.category !== cleanCat) { d.category = cleanCat; d.updatedAt = todayStr; moved++; } });
+      }
+      if (moved > 0) saveState();
+      exitBatchMode(false);
+      render();
+      showToast(moved > 0 ? `已将 ${moved} 项移动到「${cleanCat}」` : `所选项已在「${cleanCat}」中`);
+    }
+
+    function commitBatchRecipeNew() {
+      if (!isBatchActiveFor('recipes') || __batchState.selected.size === 0) return;
+      const todayStr = offsetDate(0);
+      const selectedRecipes = state.recipes.filter(r => __batchState.selected.has(r.id));
+      const allNew = selectedRecipes.length > 0 && selectedRecipes.every(r => isRecipeNew(r, todayStr));
+      const nextNew = !allNew;
+      const until = nextNew ? offsetDate(30) : '';
+      selectedRecipes.forEach(r => {
+        r.isNew = nextNew;
+        r.newUntil = until;
+      });
+      saveState();
+      exitBatchMode(false);
+      render();
+      showToast(nextNew ? `已将 ${selectedRecipes.length} 款配方设为上新（30天）` : `已取消 ${selectedRecipes.length} 款配方的上新标记`);
+    }
+
+    function commitBatchRecipeFavorite() {
+      if (!isBatchActiveFor('recipes') || __batchState.selected.size === 0) return;
+      const selectedRecipes = state.recipes.filter(r => __batchState.selected.has(r.id));
+      const allFav = selectedRecipes.length > 0 && selectedRecipes.every(r => Boolean(r.favorite));
+      const nextFav = !allFav;
+      selectedRecipes.forEach(r => { r.favorite = nextFav; });
+      saveState();
+      exitBatchMode(false);
+      render();
+      showToast(nextFav ? `已收藏 ${selectedRecipes.length} 款配方` : `已取消收藏 ${selectedRecipes.length} 款配方`);
+    }
+
+    function commitBatchDelete() {
+      if (!__batchState.active || __batchState.selected.size === 0) return;
+      const tab = __batchState.tab;
+      const ids = new Set(__batchState.selected);
+      const count = ids.size;
+      const tabLabel = tab === 'recipes' ? '款配方' : (tab === 'inventory' ? '项原料' : (tab === 'kb' ? '项备料' : '条效期记录'));
+      const titleText = tab === 'expiry' ? '批量移除效期批次' : '批量删除';
+      const msgText = tab === 'expiry'
+        ? `确认选中的 ${count} 条效期批次已消耗或废弃并移除吗？`
+        : `确定删除选中的 ${count} ${tabLabel}吗？删除后无法恢复。`;
+      openConfirmDialog({
+        title: titleText,
+        message: msgText,
+        confirmText: tab === 'expiry' ? '确认移除' : '确认删除',
+        icon: tab === 'expiry' ? 'check-circle-2' : 'trash-2',
+        onConfirm: () => {
+          if (tab === 'recipes') {
+            state.recipes = state.recipes.filter(r => !ids.has(r.id));
+            ids.forEach(id => { delete selectedSizes[id]; });
+            if (ids.has(expandedRecipeId)) expandedRecipeId = null;
+          } else if (tab === 'inventory') {
+            state.inventory = state.inventory.filter(i => !ids.has(i.id));
+          } else if (tab === 'kb') {
+            state.sopDocs = getSopDocs().filter(d => !ids.has(d.id));
+            ids.forEach(id => { delete selectedPrepSizes[id]; });
+            if (ids.has(expandedKbId)) expandedKbId = null;
+          } else if (tab === 'expiry') {
+            state.batches = state.batches.filter(b => !ids.has(b.id));
+          }
+          saveState();
+          exitBatchMode(false);
+          render();
+          showToast(tab === 'expiry' ? `已移除 ${count} 条效期记录` : `已删除 ${count} ${tabLabel}`);
+        }
+      });
+    }
+
+    async function runBatchExpiryPrint() {
+      if (__batchPrinting || !isBatchActiveFor('expiry') || __batchState.selected.size === 0) return;
+      const cfg = getPrinterSettings();
+      if (!cfg || !cfg.sn) {
+        showToast('请先绑定飞鹅打印机');
+        openPrinterSettingsModal();
+        return;
+      }
+      const targets = state.batches.filter(b => __batchState.selected.has(b.id));
+      if (targets.length === 0) return;
+      __batchPrinting = true;
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        showToast(`正在逐条打印 ${targets.length} 条标签…`);
+        for (let i = 0; i < targets.length; i += 1) {
+          try {
+            const res = await printExpiryLabel(targets[i], cfg, 1);
+            if (res && res.ok) okCount++;
+            else failCount++;
+          } catch (err) {
+            failCount++;
+          }
+        }
+      } finally {
+        __batchPrinting = false;
+      }
+      exitBatchMode(false);
+      render();
+      if (failCount === 0) {
+        showToast(`批量打印完成：成功 ${okCount} 条`);
+      } else {
+        showToast(`批量打印完成：成功 ${okCount} 条，失败 ${failCount} 条`, true);
+      }
+    }
+
     function commitAiRecipeDraft(card, chosenCategory) {
       if (!card || card.done) return;
       const variants = Array.isArray(card.variants) && card.variants.length > 0
@@ -27,9 +321,59 @@
           }))
         : [{ size: '中杯', ingredients: '', steps: '' }];
       const first = variants[0];
-      const id = createId('r');
       const cats = getRecipeCategories();
-      const finalCat = String(chosenCategory || card.category || '').trim() || cats[0] || '奶茶系列';
+      const finalCat = String(chosenCategory || card.category || '').trim();
+      if (!finalCat) {
+        showToast('请选择配方分类');
+        return;
+      }
+      const draftName = String(card.name || '未命名配方').trim() || '未命名配方';
+      const existing = typeof findRecipeByName === 'function' ? findRecipeByName(state.recipes, draftName) : null;
+
+      if (existing) {
+        const candidate = { category: finalCat, variants };
+        if (typeof isSameRecipeContent === 'function' && isSameRecipeContent(existing, candidate)) {
+          card.category = existing.category;
+          card.categoryNeedsPick = false;
+          card.done = true;
+          saveAiMessages();
+          render();
+          showToast(`配方「${existing.name}」与现有内容完全一致，无需更新`);
+          return;
+        }
+        const curVer = getItemVersion(existing);
+        openConfirmDialog({
+          title: '已存在同名配方',
+          message: `配方库中已有「${existing.name}」（当前 v${curVer}），是否更新为新版本 v${curVer + 1}？旧版本将自动存入历史配方。`,
+          confirmText: '更新为新版本',
+          cancelText: '取消',
+          icon: 'clock',
+          danger: false,
+          onConfirm: () => {
+            if (!cats.includes(finalCat)) {
+              state.settings.recipeCategories = [...cats, finalCat];
+            }
+            const nextVer = saveRecipeNewVersion(existing.id, {
+              name: existing.name,
+              category: finalCat,
+              favorite: Boolean(existing.favorite),
+              variants
+            }, 'AI 录入同名更新前自动备份', 'ai');
+            selectedSizes[existing.id] = first.size;
+            expandedRecipeId = existing.id;
+            card.category = finalCat;
+            card.categoryNeedsPick = false;
+            card.done = true;
+            saveState();
+            saveAiMessages();
+            render();
+            showToast(`已更新「${existing.name}」为 v${nextVer}（旧版已存入历史）`);
+          }
+        });
+        return;
+      }
+
+      const id = createId('r');
       if (!cats.includes(finalCat)) {
         state.settings.recipeCategories = [...cats, finalCat];
       }
@@ -37,9 +381,11 @@
       card.categoryNeedsPick = false;
       state.recipes.unshift({
         id,
-        name: card.name || '未命名配方',
+        name: draftName,
         category: finalCat,
         favorite: false,
+        isNew: true,
+        newUntil: offsetDate(30),
         size: first.size,
         ingredients: first.ingredients,
         steps: first.steps,
@@ -51,7 +397,7 @@
       saveState();
       saveAiMessages();
       render();
-      showToast(`已添加配方「${card.name}」到「${finalCat}」`);
+      showToast(`已添加配方「${draftName}」到「${finalCat}」`);
     }
 
     function openAiRecipeCategoryPickerModal(mIdx, cIdx) {
@@ -61,24 +407,23 @@
       const form = document.getElementById('modal-form');
       if (!title || !form) return;
       const cats = getRecipeCategories();
-      const defaultCat = cats[0] || '';
       form.dataset.mode = 'ai-pick-recipe-category';
       form.dataset.msg = String(mIdx);
       form.dataset.card = String(cIdx);
       delete form.dataset.editId;
       title.textContent = '选择配方分类';
       const chipsHtml = cats.map(c => `
-        <button type="button" data-action="ai-pick-cat-chip" data-cat="${escapeHtml(c)}" class="cup-size-pill btn-tap ${c === defaultCat ? 'is-active' : ''}">${escapeHtml(c)}</button>
+        <button type="button" data-action="ai-pick-cat-chip" data-cat="${escapeHtml(c)}" class="cup-size-pill btn-tap">${escapeHtml(c)}</button>
       `).join('');
       form.innerHTML = `
-        <p class="text-[13px] leading-relaxed" style="color: var(--muted);">未能从文本中确认「<strong style="color: var(--ink);">${escapeHtml(card.name || '未命名配方')}</strong>」所属分类，请点选现有分类或输入新分类：</p>
-        <input id="ai-pick-cat-hidden" type="hidden" name="category" value="${escapeHtml(defaultCat)}" />
+        <p class="text-[13px] leading-relaxed" style="color: var(--muted);">未能确认「<strong style="color: var(--ink);">${escapeHtml(card.name || '未命名配方')}</strong>」所属分类，请手动点选现有分类或输入新分类：</p>
+        <input id="ai-pick-cat-hidden" type="hidden" name="category" value="" />
         <div class="flex flex-wrap gap-2">${chipsHtml}</div>
         <div>
           <label class="field-label">或输入自定义新分类（选填）</label>
           <input id="ai-pick-cat-custom" name="customCategory" type="text" placeholder="例如：黑芝麻系列 / 鲜作糖水" class="glass-input w-full" />
         </div>
-        <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">确认并添加配方</button>
+        <button id="ai-pick-cat-submit" type="submit" disabled style="opacity: 0.45;" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">确认并添加配方</button>
       `;
       showModal();
       refreshIcons();
@@ -144,6 +489,7 @@
           renderRecipes();
           break;
       }
+      syncBatchChrome();
       updateBadgesAndHeader();
       if (typeof applyReadOnlyChrome === 'function') applyReadOnlyChrome();
       refreshIcons();
@@ -153,6 +499,7 @@
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         cancelPendingSearchRender();
+        exitBatchMode(false);
         activeTab = btn.dataset.tab;
         lastMainTab = activeTab;
         render();
@@ -164,10 +511,26 @@
     if (__kbEntryBtn) {
       __kbEntryBtn.addEventListener('click', () => {
         cancelPendingSearchRender();
+        exitBatchMode(false);
         lastMainTab = activeTab !== 'ai' && activeTab !== 'kb' ? activeTab : lastMainTab;
         activeTab = 'kb';
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    const __batchActionBar = document.getElementById('batch-action-bar');
+    if (__batchActionBar) {
+      __batchActionBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn || btn.disabled) return;
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量修改门店数据')) return;
+        const act = btn.dataset.action;
+        if (act === 'batch-open-move') openBatchMoveCategoryModal();
+        else if (act === 'batch-recipe-new') commitBatchRecipeNew();
+        else if (act === 'batch-recipe-fav') commitBatchRecipeFavorite();
+        else if (act === 'batch-expiry-print') runBatchExpiryPrint();
+        else if (act === 'batch-delete') commitBatchDelete();
       });
     }
 
@@ -344,7 +707,78 @@
     });
 
 
-    document.querySelector('main').addEventListener('click', (e) => {
+    // 长按卡片进入批量选择模式（桌面鼠标 & 移动触屏通用）
+    let __longPressTimer = null;
+    let __longPressStartX = 0;
+    let __longPressStartY = 0;
+    const __mainEl = document.querySelector('main');
+    const __LONG_PRESS_IGNORE_SELECTOR = 'input, textarea, select, a, [data-action="toggle-favorite"], [data-action="switch-cup-size"], [data-action="switch-prep-size"], [data-action="dec-stock"], [data-action="inc-stock"], [data-action="edit-stock-qty"], [data-action="edit-inventory"], [data-action="edit-recipe"], [data-action="delete-recipe"], [data-action="recipe-history"], [data-action="edit-kb"], [data-action="delete-kb"], [data-action="kb-history"], [data-action="print-expiry"], [data-action="edit-expiry"], [data-action="remove-batch"]';
+    const clearLongPressTimer = () => {
+      if (__longPressTimer !== null) {
+        clearTimeout(__longPressTimer);
+        __longPressTimer = null;
+      }
+    };
+    const scheduleSuppressReset = () => {
+      if (!__suppressNextMainClick) return;
+      if (__suppressClickResetTimer !== null) clearTimeout(__suppressClickResetTimer);
+      __suppressClickResetTimer = setTimeout(() => {
+        __suppressClickResetTimer = null;
+        __suppressNextMainClick = false;
+      }, 120);
+    };
+    __mainEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (__batchState.active) return;
+      if (e.target.closest(__LONG_PRESS_IGNORE_SELECTOR)) return;
+      const card = e.target.closest('[data-batch-item][data-batch-tab]');
+      if (!card) return;
+      const tab = card.dataset.batchTab;
+      const itemId = card.dataset.batchItem;
+      if (!__BATCH_TABS.has(tab) || !itemId) return;
+      if (tab === 'inventory' && typeof __stocktakeState !== 'undefined' && __stocktakeState) return;
+      __longPressStartX = e.clientX;
+      __longPressStartY = e.clientY;
+      clearLongPressTimer();
+      __longPressTimer = setTimeout(() => {
+        __longPressTimer = null;
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据')) return;
+        __suppressNextMainClick = true;
+        if (navigator && typeof navigator.vibrate === 'function') {
+          try { navigator.vibrate(10); } catch (err) {}
+        }
+        enterBatchMode(tab, itemId);
+      }, 450);
+    });
+    __mainEl.addEventListener('pointermove', (e) => {
+      if (__longPressTimer === null) return;
+      if (Math.hypot(e.clientX - __longPressStartX, e.clientY - __longPressStartY) > 8) {
+        clearLongPressTimer();
+      }
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(evtName => {
+      __mainEl.addEventListener(evtName, () => {
+        clearLongPressTimer();
+        scheduleSuppressReset();
+      });
+    });
+    __mainEl.addEventListener('contextmenu', (e) => {
+      if (__suppressNextMainClick || (__longPressTimer !== null && e.target.closest('[data-batch-item]'))) {
+        e.preventDefault();
+      }
+    });
+
+    __mainEl.addEventListener('click', (e) => {
+      if (__suppressNextMainClick) {
+        if (__suppressClickResetTimer !== null) {
+          clearTimeout(__suppressClickResetTimer);
+          __suppressClickResetTimer = null;
+        }
+        __suppressNextMainClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -355,13 +789,20 @@
         'dec-stock', 'inc-stock', 'start-stocktake', 'resume-stocktake-draft',
         'discard-stocktake-draft', 'stocktake-submit', 'remove-batch',
         'ai-confirm-expiry-draft', 'ai-confirm-stock-draft', 'ai-confirm-recipe-draft',
-        'import-merge-data', 'import-data', 'confirm-reset'
+        'import-merge-data', 'import-data', 'confirm-reset',
+        'batch-open-move', 'batch-recipe-new', 'batch-recipe-fav', 'batch-delete'
       ]);
       if (__writeActions.has(action) && typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) {
         return;
       }
 
-      if (action === 'switch-cup-size') {
+      if (action === 'exit-batch-mode') {
+        exitBatchMode(true);
+      } else if (action === 'batch-select-all') {
+        selectAllBatchVisible();
+      } else if (action === 'batch-toggle-item') {
+        toggleBatchItem(id);
+      } else if (action === 'switch-cup-size') {
         const size = btn.dataset.size;
         if (id && size) {
           selectedSizes[id] = size;
@@ -371,9 +812,19 @@
       } else if (action === 'toggle-favorite') {
         const target = state.recipes.find(r => r.id === id);
         if (target) {
+          const hadFav = state.recipes.some(r => Boolean(r.favorite));
           target.favorite = !Boolean(target.favorite);
+          const hasFavNow = state.recipes.some(r => Boolean(r.favorite));
           saveState();
-          render();
+          if (filters.recipes === '收藏' && !searchQuery.trim()) {
+            render();
+          } else {
+            btn.classList.toggle('is-fav', target.favorite);
+            btn.setAttribute('aria-label', target.favorite ? '取消收藏' : '收藏配方');
+            if (hadFav !== hasFavNow) {
+              renderFilterBar();
+            }
+          }
           showToast(target.favorite ? `已收藏「${target.name}」` : `已取消收藏「${target.name}」`);
         }
       } else if (action === 'switch-prep-size') {
@@ -442,7 +893,54 @@
       } else if (action === 'ai-copy-msg') {
         const idx = Number(btn.dataset.msg);
         const msg = aiMessages[idx];
-        if (msg && msg.text) {
+        if (!msg) return;
+        const recipeTexts = [];
+        const recipeNames = [];
+        const recipeSizes = [];
+        if (Array.isArray(msg.cards)) {
+          msg.cards.forEach(card => {
+            if (!card) return;
+            if (card.type === 'recipe') {
+              const recipe = state.recipes.find(r => r.id === card.recipeId);
+              if (!recipe) return;
+              const variants = getRecipeVariants(recipe);
+              const activeSize = card.size || getActiveVariant(recipe).size;
+              const activeVar = variants.find(v => v.size === activeSize) || variants[0];
+              const name = String(recipe.name || '未命名配方').trim();
+              const cat = String(recipe.category || '').trim();
+              const lines = [
+                `【${name}】${cat ? ' · ' + cat : ''}（${activeVar.size}）`,
+                activeVar.ingredients || '暂未填写原料'
+              ];
+              if (activeVar.steps) lines.push('', '制作步骤：', activeVar.steps);
+              recipeTexts.push(lines.join('\n'));
+              recipeNames.push(name);
+              recipeSizes.push(activeVar.size);
+            } else if (card.type === 'recipeDraft') {
+              const variants = Array.isArray(card.variants) && card.variants.length > 0
+                ? card.variants
+                : [{ size: '中杯', ingredients: '', steps: '' }];
+              const activeSize = card.activeSize || variants[0].size;
+              const activeVar = variants.find(v => v.size === activeSize) || variants[0];
+              const name = String(card.name || '未命名配方').trim();
+              const cat = String(card.category || '').trim();
+              const lines = [
+                `【${name}】${cat ? ' · ' + cat : ''}（${activeVar.size}）`,
+                activeVar.ingredients || '暂未填写原料'
+              ];
+              if (activeVar.steps) lines.push('', '制作步骤：', activeVar.steps);
+              recipeTexts.push(lines.join('\n'));
+              recipeNames.push(name);
+              recipeSizes.push(activeVar.size);
+            }
+          });
+        }
+        if (recipeTexts.length > 0) {
+          const toastMsg = recipeTexts.length === 1
+            ? `已复制配方「${recipeNames[0]}」（${recipeSizes[0]}）`
+            : `已复制 ${recipeTexts.length} 款配方`;
+          copyTextToClipboard(recipeTexts.join('\n\n')).then(() => showToast(toastMsg));
+        } else if (msg.text) {
           copyTextToClipboard(msg.text).then(() => showToast('已复制回答'));
         }
       } else if (action === 'ai-copy-restock') {
@@ -1022,14 +1520,37 @@
             const partial = applyPartialWebDavRestore(state, parsed, isMerge);
             if (partial) {
               const labelText = partial.restoredLabels.length > 0 ? partial.restoredLabels.join('、') : '指定模块';
+              const upd = partial.updated || { recipes: 0, sopDocs: 0 };
+              const skp = partial.skipped || { recipes: 0, sopDocs: 0 };
+              const older = partial.olderWarnings || { recipes: 0, sopDocs: 0 };
+              const updHint = isMerge && (upd.recipes > 0 || upd.sopDocs > 0)
+                ? `；同名更新版本（旧版入历史）：配方 ${upd.recipes} 款、备料 ${upd.sopDocs} 项`
+                : '';
+              const skpHint = isMerge && (skp.recipes > 0 || skp.sopDocs > 0)
+                ? `；跳过相同：配方 ${skp.recipes} 款、备料 ${skp.sopDocs} 项`
+                : '';
+              const olderHint = isMerge && (older.recipes > 0 || older.sopDocs > 0)
+                ? `；注意：含疑似较旧版本 ${older.recipes + older.sopDocs} 项（覆盖前旧版会存入历史）`
+                : '';
               openConfirmDialog({
                 title: isMerge ? '按模块合并备份' : '按模块覆盖备份',
-                message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}。未包含的本地模块保持不变。`,
+                message: `检测到分模块备份「${file.name}」，仅${isMerge ? '合并' : '覆盖'}：${labelText}${updHint}${skpHint}${olderHint}。未包含的本地模块保持不变。`,
                 confirmText: isMerge ? '确认合并' : '确认覆盖',
                 icon: isMerge ? 'file-plus-2' : 'upload',
                 onConfirm: () => {
                   const prevState = state;
-                  state = partial.state;
+                  const sanitizedPartial = sanitizeState(partial.state);
+                  if (!sanitizedPartial) {
+                    showToast('分模块备份内容格式异常，已取消恢复');
+                    return;
+                  }
+                  if (prevState.settings && prevState.settings.printer && prevState.settings.printer.ukey && sanitizedPartial.settings && sanitizedPartial.settings.printer && !sanitizedPartial.settings.printer.ukey) {
+                    sanitizedPartial.settings.printer.ukey = prevState.settings.printer.ukey;
+                  }
+                  if (prevState.settings && prevState.settings.ai && prevState.settings.ai.apiKey && sanitizedPartial.settings && sanitizedPartial.settings.ai && !sanitizedPartial.settings.ai.apiKey) {
+                    sanitizedPartial.settings.ai.apiKey = prevState.settings.ai.apiKey;
+                  }
+                  state = sanitizedPartial;
                   if (!saveState()) {
                     state = prevState;
                     return;
@@ -1049,7 +1570,11 @@
                     });
                   }
                   render();
-                  showToast(`已按模块${isMerge ? '合并' : '覆盖'}：${labelText}`);
+                  const pExtra = [
+                    (upd.recipes + upd.sopDocs) > 0 ? `更新 ${upd.recipes + upd.sopDocs} 项` : '',
+                    (skp.recipes + skp.sopDocs) > 0 ? `跳过相同 ${skp.recipes + skp.sopDocs} 项` : ''
+                  ].filter(Boolean).join('，');
+                  showToast(`已按模块${isMerge ? '合并' : '覆盖'}：${labelText}${isMerge && pExtra ? `（${pExtra}）` : ''}`);
                 }
               });
               return;
@@ -1061,10 +1586,19 @@
               showToast('文件格式不对，请选择有效的备份文件');
               return;
             }
-            const { state: nextState, added } = merged;
+            const { state: nextState, added, updated = { recipes: 0, sopDocs: 0 }, skipped = { recipes: 0, sopDocs: 0 }, olderWarnings = { recipes: 0, sopDocs: 0 } } = merged;
+            const updText = (updated.recipes > 0 || updated.sopDocs > 0)
+              ? `；更新版本（旧版入历史）：配方 ${updated.recipes} 款、备料 ${updated.sopDocs} 项`
+              : '';
+            const skpText = (skipped.recipes > 0 || skipped.sopDocs > 0)
+              ? `；跳过相同：配方 ${skipped.recipes} 款、备料 ${skipped.sopDocs} 项`
+              : '';
+            const olderText = (olderWarnings.recipes > 0 || olderWarnings.sopDocs > 0)
+              ? `；注意：含疑似较旧版本 ${olderWarnings.recipes + olderWarnings.sopDocs} 项（覆盖前旧版会存入历史）`
+              : '';
             openConfirmDialog({
               title: '增量合并数据',
-              message: `将保留现有数据并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项。`,
+              message: `将保留现有数据并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项${updText}${skpText}${olderText}。`,
               confirmText: '确认合并',
               icon: 'file-plus-2',
               onConfirm: () => {
@@ -1075,7 +1609,11 @@
                   return;
                 }
                 render();
-                showToast(`已合并新增 ${added.recipes} 配方 / ${added.inventory} 原料`);
+                const extraToast = [
+                  (updated.recipes + updated.sopDocs) > 0 ? `更新版本 ${updated.recipes + updated.sopDocs} 项` : '',
+                  (skipped.recipes + skipped.sopDocs) > 0 ? `跳过相同 ${skipped.recipes + skipped.sopDocs} 项` : ''
+                ].filter(Boolean).join('，');
+                showToast(`已合并新增 ${added.recipes} 配方 / ${added.inventory} 原料${extraToast ? `，${extraToast}` : ''}`);
               }
             });
           } else {
@@ -1094,8 +1632,16 @@
                 const prevSizes = selectedSizes;
                 const prevBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
                 const prevBgCleared = Boolean(state.settings && state.settings.customBgCleared);
+                const prevUkey = (state.settings && state.settings.printer && state.settings.printer.ukey) || '';
+                const prevAiKey = (state.settings && state.settings.ai && state.settings.ai.apiKey) || '';
                 state = clean;
                 selectedSizes = {};
+                if (prevUkey && state.settings && state.settings.printer && !state.settings.printer.ukey) {
+                  state.settings.printer.ukey = prevUkey;
+                }
+                if (prevAiKey && state.settings && state.settings.ai && !state.settings.ai.apiKey) {
+                  state.settings.ai.apiKey = prevAiKey;
+                }
                 if (clean.settings.customBg) {
                   state.settings.customBgCleared = false;
                 } else {

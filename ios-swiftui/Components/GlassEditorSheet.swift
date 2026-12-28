@@ -57,16 +57,15 @@ struct GlassEditorSheet<Content: View>: View {
                     }
                 }
             }
-            .confirmationDialog(
+            .alert(
                 deleteConfirmTitle ?? "确认删除？",
-                isPresented: $showDeleteConfirm,
-                titleVisibility: .visible
+                isPresented: $showDeleteConfirm
             ) {
+                Button("取消", role: .cancel) {}
                 Button(deleteTitle ?? "删除", role: .destructive) {
                     onDelete?()
                     dismiss()
                 }
-                Button("取消", role: .cancel) {}
             } message: {
                 if let deleteMessage, !deleteMessage.isEmpty {
                     Text(deleteMessage)

@@ -626,6 +626,282 @@ final class ShopStore: ObservableObject {
 
     var expiryAlertCount: Int { cachedExpiryAlertCounts.expired + cachedExpiryAlertCounts.soon }
 
+    // MARK: - 全局去重与内容比对辅助
+
+    func normalizeEntityName(_ raw: String) -> String {
+        let nfkc = raw.precomposedStringWithCompatibilityMapping
+        let stripped = nfkc.replacingOccurrences(
+            of: "[\u{200B}-\u{200D}\u{FEFF}]",
+            with: "",
+            options: .regularExpression
+        )
+        let collapsed = stripped.replacingOccurrences(
+            of: "\\s+",
+            with: " ",
+            options: .regularExpression
+        )
+        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func normalizeMultiline(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func isIncomingLikelyOlder(existingVersion: Int, incomingVersion: Int, existingUpdatedAt: String? = nil, incomingUpdatedAt: String? = nil) -> Bool {
+        if incomingVersion < existingVersion { return true }
+        if let eDate = existingUpdatedAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let iDate = incomingUpdatedAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !eDate.isEmpty, !iDate.isEmpty, iDate < eDate {
+            return true
+        }
+        return false
+    }
+
+    func findRecipeByName(_ rawName: String, excludingId: String? = nil) -> Recipe? {
+        let key = normalizeEntityName(rawName)
+        guard !key.isEmpty else { return nil }
+        return state.recipes.first { r in
+            if let excludingId, r.id == excludingId { return false }
+            return normalizeEntityName(r.name) == key
+        }
+    }
+
+    func findSopByTitle(_ rawTitle: String, excludingId: String? = nil) -> SopDoc? {
+        let key = normalizeEntityName(rawTitle)
+        guard !key.isEmpty else { return nil }
+        return state.sopDocs.first { d in
+            if let excludingId, d.id == excludingId { return false }
+            return normalizeEntityName(d.title) == key
+        }
+    }
+
+    func isSameRecipeContent(_ a: Recipe, _ b: Recipe) -> Bool {
+        if a.category.trimmingCharacters(in: .whitespacesAndNewlines) != b.category.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return false
+        }
+        func normVars(_ r: Recipe) -> [(String, String, String)] {
+            let list = r.variants.isEmpty
+                ? [CupVariant(size: r.size, ingredients: r.ingredients, steps: r.steps)]
+                : r.variants
+            return list.map {
+                (
+                    normalizeEntityName($0.size),
+                    normalizeMultiline($0.ingredients),
+                    normalizeMultiline($0.steps)
+                )
+            }
+            .sorted {
+                if $0.0 != $1.0 { return $0.0 < $1.0 }
+                if $0.1 != $1.1 { return $0.1 < $1.1 }
+                return $0.2 < $1.2
+            }
+        }
+        let va = normVars(a)
+        let vb = normVars(b)
+        guard va.count == vb.count else { return false }
+        return zip(va, vb).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2 }
+    }
+
+    func isSameSopContent(_ a: SopDoc, _ b: SopDoc) -> Bool {
+        func t(_ s: String) -> String { normalizeMultiline(s) }
+        guard t(a.category) == t(b.category),
+              t(a.storage) == t(b.storage),
+              t(a.shelfLife) == t(b.shelfLife),
+              t(a.vessel) == t(b.vessel),
+              t(a.utensils) == t(b.utensils),
+              t(a.summary) == t(b.summary),
+              t(a.content) == t(b.content),
+              t(a.tips) == t(b.tips),
+              t(a.yieldInfo) == t(b.yieldInfo),
+              a.variants.count == b.variants.count else {
+            return false
+        }
+        func normSopVars(_ d: SopDoc) -> [(String, String, String)] {
+            d.variants.map { (normalizeEntityName($0.size), t($0.ingredients), t($0.yieldInfo)) }
+                .sorted {
+                    if $0.0 != $1.0 { return $0.0 < $1.0 }
+                    if $0.1 != $1.1 { return $0.1 < $1.1 }
+                    return $0.2 < $1.2
+                }
+        }
+        return zip(normSopVars(a), normSopVars(b)).allSatisfy {
+            $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2
+        }
+    }
+
+    private func mergeIncomingRecipes(_ inRecipes: [Recipe]) -> (added: Int, updated: Int, skipped: Int, olderCount: Int) {
+        var recipesCopy = state.recipes
+        var indexByKey: [String: Int] = [:]
+        for (idx, r) in recipesCopy.enumerated() {
+            let key = normalizeEntityName(r.name)
+            if !key.isEmpty && indexByKey[key] == nil {
+                indexByKey[key] = idx
+            }
+        }
+        var added = 0
+        var updated = 0
+        var skipped = 0
+        var olderCount = 0
+        let nowStr = DateHelper.formatDateTime(Date())
+
+        for item in inRecipes {
+            let key = normalizeEntityName(item.name)
+            guard !key.isEmpty else { continue }
+            if let existingIdx = indexByKey[key] {
+                let existing = recipesCopy[existingIdx]
+                if isSameRecipeContent(existing, item) {
+                    skipped += 1
+                    continue
+                }
+                if isIncomingLikelyOlder(existingVersion: existing.currentVersion, incomingVersion: item.currentVersion) {
+                    olderCount += 1
+                }
+                let curVer = existing.currentVersion
+                let snap = RecipeRevision(
+                    version: curVer,
+                    savedAt: nowStr,
+                    note: "增量导入同名更新前自动备份",
+                    source: "import",
+                    name: existing.name,
+                    category: existing.category,
+                    size: existing.size,
+                    ingredients: existing.ingredients,
+                    steps: existing.steps,
+                    variants: existing.variants
+                )
+                var history = existing.revisions ?? []
+                history.insert(snap, at: 0)
+                if history.count > Self.maxRevisions {
+                    history = Array(history.prefix(Self.maxRevisions))
+                }
+                var next = item
+                next.id = existing.id
+                next.name = existing.name
+                next.favorite = existing.favorite || item.favorite
+                next.version = curVer + 1
+                next.revisions = history
+                recipesCopy[existingIdx] = next
+                updated += 1
+            } else {
+                indexByKey[key] = recipesCopy.count
+                recipesCopy.append(item)
+                added += 1
+            }
+        }
+        if added > 0 || updated > 0 {
+            state.recipes = recipesCopy
+        }
+        return (added, updated, skipped, olderCount)
+    }
+
+    private func mergeIncomingSops(_ inSops: [SopDoc]) -> (added: Int, updated: Int, skipped: Int, olderCount: Int) {
+        var sopsCopy = state.sopDocs
+        var indexByKey: [String: Int] = [:]
+        for (idx, d) in sopsCopy.enumerated() {
+            let key = normalizeEntityName(d.title)
+            if !key.isEmpty && indexByKey[key] == nil {
+                indexByKey[key] = idx
+            }
+        }
+        var added = 0
+        var updated = 0
+        var skipped = 0
+        var olderCount = 0
+        let nowStr = DateHelper.formatDateTime(Date())
+        let todayStr = DateHelper.offsetDate(0)
+
+        for item in inSops {
+            let key = normalizeEntityName(item.title)
+            guard !key.isEmpty else { continue }
+            if let existingIdx = indexByKey[key] {
+                let existing = sopsCopy[existingIdx]
+                if isSameSopContent(existing, item) {
+                    skipped += 1
+                    continue
+                }
+                if isIncomingLikelyOlder(
+                    existingVersion: existing.currentVersion,
+                    incomingVersion: item.currentVersion,
+                    existingUpdatedAt: existing.updatedAt,
+                    incomingUpdatedAt: item.updatedAt
+                ) {
+                    olderCount += 1
+                }
+                let curVer = existing.currentVersion
+                let snap = SopRevision(
+                    version: curVer,
+                    savedAt: nowStr,
+                    note: "增量导入同名更新前自动备份",
+                    source: "import",
+                    title: existing.title,
+                    category: existing.category,
+                    storage: existing.storage,
+                    shelfLife: existing.shelfLife,
+                    vessel: existing.vessel,
+                    utensils: existing.utensils,
+                    summary: existing.summary,
+                    content: existing.content,
+                    tips: existing.tips,
+                    yieldInfo: existing.yieldInfo,
+                    variants: existing.variants
+                )
+                var history = existing.revisions ?? []
+                history.insert(snap, at: 0)
+                if history.count > Self.maxRevisions {
+                    history = Array(history.prefix(Self.maxRevisions))
+                }
+                var next = item
+                next.id = existing.id
+                next.title = existing.title
+                next.updatedAt = todayStr
+                next.version = curVer + 1
+                next.revisions = history
+                sopsCopy[existingIdx] = next
+                updated += 1
+            } else {
+                indexByKey[key] = sopsCopy.count
+                sopsCopy.append(item)
+                added += 1
+            }
+        }
+        if added > 0 || updated > 0 {
+            state.sopDocs = sopsCopy
+        }
+        return (added, updated, skipped, olderCount)
+    }
+
+    private func mergeIncomingInventory(_ inInv: [InventoryItem]) -> Int {
+        var existingIds = Set(state.inventory.map(\.id))
+        var existingNames = Set(state.inventory.map { normalizeEntityName($0.name) }.filter { !$0.isEmpty })
+        var added = 0
+        for item in inInv {
+            let key = normalizeEntityName(item.name)
+            if existingIds.contains(item.id) || (!key.isEmpty && existingNames.contains(key)) { continue }
+            state.inventory.append(item)
+            existingIds.insert(item.id)
+            if !key.isEmpty { existingNames.insert(key) }
+            added += 1
+        }
+        return added
+    }
+
+    private func mergeIncomingBatches(_ inBatches: [ExpiryBatch]) -> Int {
+        var existingIds = Set(state.batches.map(\.id))
+        var existingKeys = Set(state.batches.map { "\(normalizeEntityName($0.name))|\($0.expiryDate)" })
+        var added = 0
+        for batch in inBatches {
+            let key = "\(normalizeEntityName(batch.name))|\(batch.expiryDate)"
+            if existingIds.contains(batch.id) || existingKeys.contains(key) { continue }
+            state.batches.append(batch)
+            existingIds.insert(batch.id)
+            existingKeys.insert(key)
+            added += 1
+        }
+        return added
+    }
+
     // MARK: - 配方 CRUD
 
     static let maxRevisions = 20
@@ -643,7 +919,7 @@ final class ShopStore: ObservableObject {
         }
     }
 
-    func saveRecipeNewVersion(_ updated: Recipe, note: String) {
+    func saveRecipeNewVersion(_ updated: Recipe, note: String, source: String = "manual") {
         guard let idx = state.recipes.firstIndex(where: { $0.id == updated.id }) else {
             var fresh = updated
             fresh.version = 1
@@ -657,7 +933,7 @@ final class ShopStore: ObservableObject {
             version: curVer,
             savedAt: DateHelper.formatDateTime(Date()),
             note: trimmedNote.isEmpty ? "保存 v\(curVer + 1) 前快照" : trimmedNote,
-            source: "manual",
+            source: source,
             name: current.name,
             category: current.category,
             size: current.size,
@@ -874,7 +1150,7 @@ final class ShopStore: ObservableObject {
         }
     }
 
-    func saveSopNewVersion(_ updated: SopDoc, note: String) {
+    func saveSopNewVersion(_ updated: SopDoc, note: String, source: String = "manual") {
         guard let idx = state.sopDocs.firstIndex(where: { $0.id == updated.id }) else {
             var fresh = updated
             fresh.version = 1
@@ -888,7 +1164,7 @@ final class ShopStore: ObservableObject {
             version: curVer,
             savedAt: DateHelper.formatDateTime(Date()),
             note: trimmedNote.isEmpty ? "保存 v\(curVer + 1) 前快照" : trimmedNote,
-            source: "manual",
+            source: source,
             title: current.title,
             category: current.category,
             storage: current.storage,
@@ -963,6 +1239,130 @@ final class ShopStore: ObservableObject {
     func deleteSop(_ id: String) {
         state.sopDocs.removeAll { $0.id == id }
         showToast("已删除备料项")
+    }
+
+    // MARK: - 批量操作（单次写入，触发一次防抖保存与云同步）
+
+    func batchMoveRecipes(ids: Set<String>, to rawCategory: String) {
+        let cat = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ids.isEmpty, !cat.isEmpty else { return }
+        if !state.settings.recipeCategories.contains(cat) {
+            state.settings.recipeCategories.append(cat)
+        }
+        var copy = state.recipes
+        var moved = 0
+        for i in copy.indices where ids.contains(copy[i].id) {
+            if copy[i].category != cat {
+                copy[i].category = cat
+                moved += 1
+            }
+        }
+        if moved > 0 { state.recipes = copy }
+        showToast(moved > 0 ? "已将 \(moved) 个配方移至「\(cat)」" : "所选项已在「\(cat)」中")
+    }
+
+    func batchDeleteRecipes(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let before = state.recipes.count
+        var copy = state.recipes
+        copy.removeAll { ids.contains($0.id) }
+        let removed = before - copy.count
+        if removed > 0 { state.recipes = copy }
+        showToast("已删除 \(removed) 个配方")
+    }
+
+    func batchSetRecipesNew(ids: Set<String>, isNew: Bool) {
+        guard !ids.isEmpty else { return }
+        let until = isNew ? DateHelper.offsetDate(30) : nil
+        var copy = state.recipes
+        var changed = 0
+        for i in copy.indices where ids.contains(copy[i].id) {
+            copy[i].isNew = isNew
+            copy[i].newUntil = until
+            changed += 1
+        }
+        if changed > 0 { state.recipes = copy }
+        showToast(isNew ? "已将 \(changed) 个配方标为上新（30天）" : "已取消 \(changed) 个配方的上新标记")
+    }
+
+    func batchSetRecipesFavorite(ids: Set<String>, favorite: Bool) {
+        guard !ids.isEmpty else { return }
+        var copy = state.recipes
+        var changed = 0
+        for i in copy.indices where ids.contains(copy[i].id) {
+            copy[i].favorite = favorite
+            changed += 1
+        }
+        if changed > 0 { state.recipes = copy }
+        showToast(favorite ? "已收藏 \(changed) 个配方" : "已取消收藏 \(changed) 个配方")
+    }
+
+    func batchMoveInventory(ids: Set<String>, to rawCategory: String) {
+        let cat = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ids.isEmpty, !cat.isEmpty else { return }
+        if !state.settings.inventoryCategories.contains(cat) {
+            state.settings.inventoryCategories.append(cat)
+        }
+        var copy = state.inventory
+        var moved = 0
+        for i in copy.indices where ids.contains(copy[i].id) {
+            if copy[i].category != cat {
+                copy[i].category = cat
+                moved += 1
+            }
+        }
+        if moved > 0 { state.inventory = copy }
+        showToast(moved > 0 ? "已将 \(moved) 项原料移至「\(cat)」" : "所选项已在「\(cat)」中")
+    }
+
+    func batchDeleteInventory(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let before = state.inventory.count
+        var copy = state.inventory
+        copy.removeAll { ids.contains($0.id) }
+        let removed = before - copy.count
+        if removed > 0 { state.inventory = copy }
+        showToast("已删除 \(removed) 项原料")
+    }
+
+    func batchMoveSop(ids: Set<String>, to rawCategory: String) {
+        let cat = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ids.isEmpty, !cat.isEmpty else { return }
+        if !state.settings.prepCategories.contains(cat) {
+            state.settings.prepCategories.append(cat)
+        }
+        var copy = state.sopDocs
+        var moved = 0
+        let today = DateHelper.offsetDate(0)
+        for i in copy.indices where ids.contains(copy[i].id) {
+            if copy[i].category != cat {
+                copy[i].category = cat
+                copy[i].updatedAt = today
+                moved += 1
+            }
+        }
+        if moved > 0 { state.sopDocs = copy }
+        showToast(moved > 0 ? "已将 \(moved) 项备料移至「\(cat)」" : "所选项已在「\(cat)」中")
+    }
+
+    func batchDeleteSop(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let before = state.sopDocs.count
+        var copy = state.sopDocs
+        copy.removeAll { ids.contains($0.id) }
+        let removed = before - copy.count
+        if removed > 0 { state.sopDocs = copy }
+        showToast("已删除 \(removed) 项备料")
+    }
+
+    func batchDeleteBatches(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let before = state.batches.count
+        var copy = state.batches
+        copy.removeAll { ids.contains($0.id) }
+        let removed = before - copy.count
+        if removed > 0 { state.batches = copy }
+        showToast("已核销/移除 \(removed) 个批次")
     }
 
     // MARK: - 分类管理（增删改、重排、同步引用项）
@@ -1108,12 +1508,25 @@ final class ShopStore: ObservableObject {
         if let partialSet {
             let inSettings = (rootDict["settings"] as? [String: Any]) ?? [:]
             var restoredLabels: [String] = []
+            var addedRecipes = 0
+            var updatedRecipes = 0
+            var skippedRecipes = 0
+            var olderRecipes = 0
+            var addedInventory = 0
+            var addedBatches = 0
+            var addedSops = 0
+            var updatedSops = 0
+            var skippedSops = 0
+            var olderSops = 0
 
             if partialSet.contains("recipes") {
                 if let inRecipes = decodeValue(rootDict["recipes"], as: [Recipe].self) {
                     if merge {
-                        let existingIds = Set(state.recipes.map(\.id))
-                        state.recipes.append(contentsOf: inRecipes.filter { !existingIds.contains($0.id) })
+                        let res = mergeIncomingRecipes(inRecipes)
+                        addedRecipes = res.added
+                        updatedRecipes = res.updated
+                        skippedRecipes = res.skipped
+                        olderRecipes = res.olderCount
                     } else {
                         state.recipes = inRecipes
                     }
@@ -1153,8 +1566,7 @@ final class ShopStore: ObservableObject {
             if partialSet.contains("inventory") {
                 if let inInv = decodeValue(rootDict["inventory"], as: [InventoryItem].self) {
                     if merge {
-                        let existingIds = Set(state.inventory.map(\.id))
-                        state.inventory.append(contentsOf: inInv.filter { !existingIds.contains($0.id) })
+                        addedInventory = mergeIncomingInventory(inInv)
                     } else {
                         state.inventory = inInv
                     }
@@ -1184,8 +1596,7 @@ final class ShopStore: ObservableObject {
             if partialSet.contains("batches") {
                 if let inBatches = decodeValue(rootDict["batches"], as: [ExpiryBatch].self) {
                     if merge {
-                        let existingIds = Set(state.batches.map(\.id))
-                        state.batches.append(contentsOf: inBatches.filter { !existingIds.contains($0.id) })
+                        addedBatches = mergeIncomingBatches(inBatches)
                     } else {
                         state.batches = inBatches
                     }
@@ -1196,8 +1607,11 @@ final class ShopStore: ObservableObject {
             if partialSet.contains("sopDocs") {
                 if let inSops = decodeValue(rootDict["sopDocs"], as: [SopDoc].self) {
                     if merge {
-                        let existingIds = Set(state.sopDocs.map(\.id))
-                        state.sopDocs.append(contentsOf: inSops.filter { !existingIds.contains($0.id) })
+                        let res = mergeIncomingSops(inSops)
+                        addedSops = res.added
+                        updatedSops = res.updated
+                        skippedSops = res.skipped
+                        olderSops = res.olderCount
                     } else {
                         state.sopDocs = inSops
                     }
@@ -1221,13 +1635,24 @@ final class ShopStore: ObservableObject {
 
             if partialSet.contains("customBg") {
                 let rawBg = (inSettings["customBg"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanBg = (!rawBg.isEmpty && rawBg.hasPrefix("data:image/")) ? rawBg : ""
-                state.settings.customBg = cleanBg
-                refreshCustomBgImage(from: cleanBg)
+                if !rawBg.isEmpty && rawBg.hasPrefix("data:image/"),
+                   let img = Base64ImageHelper.decode(rawBg),
+                   let jpg = img.jpegData(compressionQuality: 0.80) {
+                    Self.writeBgData(jpg, storeId: activeStoreId)
+                    state.settings.customBg = Self.bgFileSentinel
+                    refreshCustomBgImage(from: Self.bgFileSentinel)
+                } else {
+                    Self.writeBgData(nil, storeId: activeStoreId)
+                    state.settings.customBg = ""
+                    refreshCustomBgImage(from: "")
+                }
                 restoredLabels.append("背景图")
             }
 
-            if partialSet.contains("aiConfig"), let inAI = decodeValue(inSettings["ai"], as: AISettings.self) {
+            if partialSet.contains("aiConfig"), var inAI = decodeValue(inSettings["ai"], as: AISettings.self) {
+                if inAI.apiKey.isEmpty {
+                    inAI.apiKey = state.settings.ai.apiKey
+                }
                 state.settings.ai = inAI
                 restoredLabels.append("AI 模型账号")
             }
@@ -1259,7 +1684,21 @@ final class ShopStore: ObservableObject {
 
             saveNow()
             let suffix = restoredLabels.isEmpty ? "" : "：\(restoredLabels.joined(separator: "、"))"
-            showToast("已按模块\(merge ? "合并" : "覆盖")恢复\(suffix)")
+            if merge {
+                var detail: [String] = []
+                let addedTotal = addedRecipes + addedInventory + addedBatches + addedSops
+                let updatedTotal = updatedRecipes + updatedSops
+                let skippedTotal = skippedRecipes + skippedSops
+                let olderTotal = olderRecipes + olderSops
+                if addedTotal > 0 { detail.append("新增 \(addedTotal) 项") }
+                if updatedTotal > 0 { detail.append("更新版本 \(updatedTotal) 项（旧版入历史）") }
+                if skippedTotal > 0 { detail.append("跳过相同 \(skippedTotal) 项") }
+                if olderTotal > 0 { detail.append("疑似旧版本 \(olderTotal) 项") }
+                let detailText = detail.isEmpty ? "" : "（\(detail.joined(separator: "，"))）"
+                showToast("已按模块合并恢复\(suffix)\(detailText)")
+            } else {
+                showToast("已按模块覆盖恢复\(suffix)")
+            }
             return true
         }
 
@@ -1283,17 +1722,29 @@ final class ShopStore: ObservableObject {
         if incoming.settings.printer.ukey.isEmpty {
             incoming.settings.printer.ukey = state.settings.printer.ukey
         }
+        if incoming.settings.ai.apiKey.isEmpty {
+            incoming.settings.ai.apiKey = state.settings.ai.apiKey
+        }
 
         if !merge {
+            let bgToApply: String
+            if !trimmedBg.isEmpty && trimmedBg.hasPrefix("data:image/"),
+               let img = Base64ImageHelper.decode(trimmedBg),
+               let jpg = img.jpegData(compressionQuality: 0.80) {
+                Self.writeBgData(jpg, storeId: activeStoreId)
+                bgToApply = Self.bgFileSentinel
+            } else {
+                bgToApply = state.settings.customBg
+            }
+            incoming.settings.customBg = bgToApply
             state = incoming
-            refreshCustomBgImage(from: incoming.settings.customBg)
+            refreshCustomBgImage(from: bgToApply)
             saveNow()
             showToast("已覆盖恢复备份数据")
             return true
         }
 
-        let existingRecipeIds = Set(state.recipes.map(\.id))
-        state.recipes.append(contentsOf: incoming.recipes.filter { !existingRecipeIds.contains($0.id) })
+        let recipeRes = mergeIncomingRecipes(incoming.recipes)
         for cat in incoming.settings.recipeCategories where !state.settings.recipeCategories.contains(cat) {
             state.settings.recipeCategories.append(cat)
         }
@@ -1304,8 +1755,7 @@ final class ShopStore: ObservableObject {
             state.settings.stepSnippets.append(tag)
         }
 
-        let existingInvIds = Set(state.inventory.map(\.id))
-        state.inventory.append(contentsOf: incoming.inventory.filter { !existingInvIds.contains($0.id) })
+        let addedInv = mergeIncomingInventory(incoming.inventory)
         for cat in incoming.settings.inventoryCategories where !state.settings.inventoryCategories.contains(cat) {
             state.settings.inventoryCategories.append(cat)
         }
@@ -1316,27 +1766,32 @@ final class ShopStore: ObservableObject {
             state.stocktakeLogs = Array(merged.prefix(Self.maxStocktakeLogs))
         }
 
-        let existingBatchIds = Set(state.batches.map(\.id))
-        state.batches.append(contentsOf: incoming.batches.filter { !existingBatchIds.contains($0.id) })
+        _ = mergeIncomingBatches(incoming.batches)
 
-        let existingSopIds = Set(state.sopDocs.map(\.id))
-        state.sopDocs.append(contentsOf: incoming.sopDocs.filter { !existingSopIds.contains($0.id) })
+        let sopRes = mergeIncomingSops(incoming.sopDocs)
         for cat in incoming.settings.prepCategories where !state.settings.prepCategories.contains(cat) {
             state.settings.prepCategories.append(cat)
         }
 
         saveNow()
-        showToast("已合并导入备份数据")
+        let updatedTotal = recipeRes.updated + sopRes.updated
+        let skippedTotal = recipeRes.skipped + sopRes.skipped
+        let olderTotal = recipeRes.olderCount + sopRes.olderCount
+        var parts: [String] = ["新增 \(recipeRes.added) 配方 / \(addedInv) 原料"]
+        if updatedTotal > 0 { parts.append("更新版本 \(updatedTotal) 项（旧版入历史）") }
+        if skippedTotal > 0 { parts.append("跳过相同 \(skippedTotal) 项") }
+        if olderTotal > 0 { parts.append("疑似旧版本 \(olderTotal) 项") }
+        showToast("已合并导入：\(parts.joined(separator: "，"))")
         return true
     }
 
-    func resetDemoData() {
+    func clearAllData() {
         var next = ShopState.defaultState
         next.settings.printer = state.settings.printer
         state = next
         refreshCustomBgImage(from: next.settings.customBg)
         saveNow()
-        showToast("已重置为默认示范数据（保留打印机配置）")
+        showToast("已清空所有数据（保留打印机配置）")
     }
 
     // MARK: - 飞鹅云标签打印（SHA-1 签名 + 严格表单编码）
@@ -1383,11 +1838,11 @@ final class ShopStore: ObservableObject {
     }
 
     @discardableResult
-    func printLabel(_ payload: LabelPrintPayload, copies: Int? = nil) async -> (ok: Bool, message: String) {
+    func printLabel(_ payload: LabelPrintPayload, copies: Int? = nil, showToast shouldShowToast: Bool = true) async -> (ok: Bool, message: String) {
         let printer = trimmedPrinter(state.settings.printer)
         guard printer.isConfigured else {
             let msg = "请先在「我的 → 飞鹅云标签打印」绑定打印机 SN"
-            showToast(msg, isError: true)
+            if shouldShowToast { showToast(msg, isError: true) }
             return (false, msg)
         }
         let safeTitle = xmlEscape(payload.title)
@@ -1412,19 +1867,21 @@ final class ShopStore: ObservableObject {
             times: times,
             printer: printer
         )
-        showToast(result.ok ? "已发送打印任务（\(times) 份）" : result.message, isError: !result.ok)
+        if shouldShowToast {
+            showToast(result.ok ? "已发送打印任务（\(times) 份）" : result.message, isError: !result.ok)
+        }
         return result
     }
 
     @discardableResult
-    func printBatchLabel(_ batch: ExpiryBatch, copiesOverride: Int? = nil) async -> (ok: Bool, message: String) {
+    func printBatchLabel(_ batch: ExpiryBatch, copiesOverride: Int? = nil, showToast shouldShowToast: Bool = true) async -> (ok: Bool, message: String) {
         let payload = LabelPrintPayload.from(
             batch: batch,
             warnMinutes: state.settings.expiryWarningMinutes,
             storeName: state.account.storeName,
             copies: copiesOverride ?? state.settings.printer.copies
         )
-        return await printLabel(payload, copies: copiesOverride)
+        return await printLabel(payload, copies: copiesOverride, showToast: shouldShowToast)
     }
 
     @discardableResult

@@ -361,7 +361,9 @@
       const viewFilter = __stocktakeState.filter || 'all';
       const q = String(__stocktakeState.query || '').trim().toLowerCase();
       const itemMap = new Map(state.inventory.map(i => [i.id, i]));
-      const visibleItems = getStocktakeScopedIds()
+      const allIds = Array.isArray(__stocktakeState.allIds) ? __stocktakeState.allIds : __stocktakeState.ids;
+      const baseIds = q ? allIds : getStocktakeScopedIds();
+      const visibleItems = baseIds
         .map(id => itemMap.get(id))
         .filter(Boolean)
         .filter(item => {
@@ -439,10 +441,11 @@
       const q = searchQuery.trim().toLowerCase();
       const cat = filters.inventory;
       const filteredInv = state.inventory.filter(item => {
-        const isLow = Number(item.qty) <= Number(item.minQty);
-        const matchCat = cat === '全部' || (cat === '仅看缺货' ? isLow : item.category === cat);
-        const matchQ = !q || [item.name, item.category, item.unit].some(v => String(v || '').toLowerCase().includes(q));
-        return matchCat && matchQ;
+        if (!q) {
+          const isLow = Number(item.qty) <= Number(item.minQty);
+          return cat === '全部' || (cat === '仅看缺货' ? isLow : item.category === cat);
+        }
+        return [item.name, item.category, item.unit].some(v => String(v || '').toLowerCase().includes(q));
       });
 
       const scopeText = cat === '全部' && !q
@@ -490,12 +493,32 @@
         </div>
       `;
 
+      const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('inventory');
+      const visibleIds = filteredInv.map(i => i.id);
+      const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('inventory', visibleIds) : '';
+
       const listHtml = filteredInv.length === 0
         ? `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的原料，换个关键词或筛选试试。</div>`
         : filteredInv.map(item => {
         const isLow = Number(item.qty) <= Number(item.minQty);
+        if (batchOn) {
+          const isSelected = typeof isBatchItemSelected === 'function' && isBatchItemSelected('inventory', item.id);
+          return `
+            <article class="card glass batch-card${isSelected ? ' is-selected' : ''} p-4 flex items-center gap-3" data-action="batch-toggle-item" data-id="${escapeHtml(item.id)}">
+              ${renderBatchCheckHtml('inventory', item.id)}
+              <div class="min-w-0 flex-1 relative z-10">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <h3 class="text-[15px] font-bold truncate">${escapeHtml(item.name)}</h3>
+                  <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);">${escapeHtml(item.category)}</span>
+                  ${isLow ? `<span class="status-badge status-danger text-[11px] px-2 py-0.5 font-semibold">需补货</span>` : ''}
+                </div>
+                <p class="text-[12px] mt-1" style="color: var(--muted);">当前库存：${escapeHtml(item.qty)} ${escapeHtml(item.unit)} · 警戒值：≤ ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}</p>
+              </div>
+            </article>
+          `;
+        }
         return `
-          <article class="card glass p-4 flex items-center justify-between gap-3">
+          <article class="card glass p-4 flex items-center justify-between gap-3" data-batch-tab="inventory" data-batch-item="${escapeHtml(item.id)}">
             <div class="min-w-0 flex-1 relative z-10">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <h3 class="text-[15px] font-bold truncate">${escapeHtml(item.name)}</h3>
@@ -521,7 +544,7 @@
         `;
       }).join('');
 
-      container.innerHTML = summaryHtml + listHtml;
+      container.innerHTML = batchOn ? (batchHeaderHtml + listHtml) : (summaryHtml + batchHeaderHtml + listHtml);
     }
 
 

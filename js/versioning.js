@@ -20,6 +20,20 @@ function getItemVersion(item) {
   return Number.isFinite(v) && v >= 1 ? Math.round(v) : 1;
 }
 
+function normalizeRevisionSource(raw) {
+  if (raw === 'restore' || raw === 'import' || raw === 'ai') return raw;
+  return 'manual';
+}
+
+function getRevisionSourceLabel(src) {
+  switch (src) {
+    case 'restore': return '回滚备份';
+    case 'import': return '导入更新';
+    case 'ai': return 'AI 录入';
+    default: return '手动保存';
+  }
+}
+
 function sanitizeRecipeRevisions(list) {
   if (!Array.isArray(list)) return [];
   return list
@@ -30,7 +44,7 @@ function sanitizeRecipeRevisions(list) {
       version: Number.isFinite(Number(r.version)) && Number(r.version) >= 1 ? Math.round(Number(r.version)) : 1,
       savedAt: String(r.savedAt || '').trim(),
       note: String(r.note || '').trim(),
-      source: r.source === 'restore' ? 'restore' : 'manual',
+      source: normalizeRevisionSource(r.source),
       name: String(r.name || '').trim(),
       category: String(r.category || '').trim(),
       size: String(r.size || '中杯').trim(),
@@ -58,7 +72,7 @@ function sanitizeSopRevisions(list) {
       version: Number.isFinite(Number(r.version)) && Number(r.version) >= 1 ? Math.round(Number(r.version)) : 1,
       savedAt: String(r.savedAt || '').trim(),
       note: String(r.note || '').trim(),
-      source: r.source === 'restore' ? 'restore' : 'manual',
+      source: normalizeRevisionSource(r.source),
       title: String(r.title || '').trim(),
       category: String(r.category || '').trim(),
       storage: String(r.storage || '').trim(),
@@ -81,8 +95,84 @@ function sanitizeSopRevisions(list) {
     }));
 }
 
-function saveRecipeNewVersion(recipeId, payload, note) {
-  const target = state.recipes.find(r => r.id === recipeId);
+function normalizeEntityName(raw) {
+  let s = String(raw || '');
+  if (typeof s.normalize === 'function') {
+    s = s.normalize('NFKC');
+  }
+  return s
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeMultilineText(raw) {
+  return String(raw || '').replace(/\r\n?/g, '\n').trim();
+}
+
+function isIncomingLikelyOlder(existing, incoming) {
+  if (!existing || !incoming) return false;
+  const exVer = Number(existing.version);
+  const inVer = Number(incoming.version);
+  if (Number.isFinite(exVer) && Number.isFinite(inVer) && exVer >= 1 && inVer >= 1 && inVer < exVer) {
+    return true;
+  }
+  const exDate = String(existing.updatedAt || '').trim();
+  const inDate = String(incoming.updatedAt || '').trim();
+  if (exDate && inDate && inDate < exDate) {
+    return true;
+  }
+  return false;
+}
+
+function findRecipeByName(recipes, rawName, excludeId) {
+  const key = normalizeEntityName(rawName);
+  if (!key || !Array.isArray(recipes)) return null;
+  return recipes.find(r => r && r.id !== excludeId && normalizeEntityName(r.name) === key) || null;
+}
+
+function findSopByTitle(docs, rawTitle, excludeId) {
+  const key = normalizeEntityName(rawTitle);
+  if (!key || !Array.isArray(docs)) return null;
+  return docs.find(d => d && d.id !== excludeId && normalizeEntityName(d.title) === key) || null;
+}
+
+function isSameRecipeContent(a, b) {
+  if (!a || !b) return false;
+  if (normalizeEntityName(a.category) !== normalizeEntityName(b.category)) return false;
+  const normVars = (item) => getRecipeVariants(item)
+    .map(v => ({
+      size: normalizeMultilineText(v.size),
+      sizeKey: normalizeEntityName(v.size),
+      ingredients: normalizeMultilineText(v.ingredients),
+      steps: normalizeMultilineText(v.steps)
+    }))
+    .sort((x, y) => x.sizeKey.localeCompare(y.sizeKey) || x.ingredients.localeCompare(y.ingredients))
+    .map(({ size, ingredients, steps }) => ({ size, ingredients, steps }));
+  return JSON.stringify(normVars(a)) === JSON.stringify(normVars(b));
+}
+
+function isSameSopContent(a, b) {
+  if (!a || !b) return false;
+  if (normalizeEntityName(a.category) !== normalizeEntityName(b.category)) return false;
+  const fields = ['storage', 'shelfLife', 'vessel', 'utensils', 'summary', 'content', 'tips', 'yieldInfo'];
+  for (const f of fields) {
+    if (normalizeMultilineText(a[f]) !== normalizeMultilineText(b[f])) return false;
+  }
+  const normVars = (item) => (Array.isArray(item.variants) ? item.variants : [])
+    .map(v => ({
+      size: normalizeMultilineText(v.size),
+      sizeKey: normalizeEntityName(v.size),
+      ingredients: normalizeMultilineText(v.ingredients),
+      yieldInfo: normalizeMultilineText(v.yieldInfo)
+    }))
+    .sort((x, y) => x.sizeKey.localeCompare(y.sizeKey) || x.ingredients.localeCompare(y.ingredients))
+    .map(({ size, ingredients, yieldInfo }) => ({ size, ingredients, yieldInfo }));
+  return JSON.stringify(normVars(a)) === JSON.stringify(normVars(b));
+}
+
+function applyRecipeNewVersionToObject(target, payload, note, source) {
   if (!target) return null;
   const curVer = getItemVersion(target);
   const trimmedNote = String(note || '').trim();
@@ -91,7 +181,7 @@ function saveRecipeNewVersion(recipeId, payload, note) {
     version: curVer,
     savedAt: formatRevisionTime(),
     note: trimmedNote || `保存 v${curVer + 1} 前快照`,
-    source: 'manual',
+    source: normalizeRevisionSource(source),
     name: target.name,
     category: target.category,
     size: target.size,
@@ -100,16 +190,37 @@ function saveRecipeNewVersion(recipeId, payload, note) {
     variants: getRecipeVariants(target).map(v => ({ size: v.size, ingredients: v.ingredients, steps: v.steps }))
   };
   const history = [snap, ...(Array.isArray(target.revisions) ? target.revisions : [])].slice(0, MAX_REVISIONS);
-  target.name = payload.name;
-  target.category = payload.category;
+  const nextVars = (Array.isArray(payload.variants) && payload.variants.length > 0)
+    ? payload.variants.map(v => ({
+        size: String(v.size || '').trim() || '中杯',
+        ingredients: String(v.ingredients || ''),
+        steps: String(v.steps || '')
+      }))
+    : getRecipeVariants(payload).map(v => ({ size: v.size, ingredients: v.ingredients, steps: v.steps }));
+  target.name = String(payload.name || target.name).trim() || target.name;
+  target.category = String(payload.category || target.category).trim() || target.category;
   target.favorite = Boolean(payload.favorite);
-  target.size = payload.variants[0].size;
-  target.ingredients = payload.variants[0].ingredients;
-  target.steps = payload.variants[0].steps;
-  target.variants = payload.variants;
+  if (typeof payload.isNew === 'boolean') {
+    target.isNew = payload.isNew;
+    if (payload.isNew) {
+      const rawUntil = String(payload.newUntil || '').trim().slice(0, 10);
+      target.newUntil = (rawUntil && rawUntil >= offsetDate(0)) ? rawUntil : offsetDate(30);
+    } else {
+      target.newUntil = '';
+    }
+  }
+  target.size = nextVars[0].size;
+  target.ingredients = nextVars[0].ingredients;
+  target.steps = nextVars[0].steps;
+  target.variants = nextVars;
   target.version = curVer + 1;
   target.revisions = history;
   return curVer + 1;
+}
+
+function saveRecipeNewVersion(recipeId, payload, note, source) {
+  const target = state.recipes.find(r => r.id === recipeId);
+  return applyRecipeNewVersionToObject(target, payload, note, source);
 }
 
 function restoreRecipeRevision(recipeId, revId) {
@@ -145,8 +256,7 @@ function restoreRecipeRevision(recipeId, revId) {
   return { restoredFrom: rev.version, nextVersion: curVer + 1 };
 }
 
-function saveSopNewVersion(docId, payload, note) {
-  const target = getSopDocs().find(d => d.id === docId);
+function applySopNewVersionToObject(target, payload, note, source) {
   if (!target) return null;
   const curVer = getItemVersion(target);
   const trimmedNote = String(note || '').trim();
@@ -155,7 +265,7 @@ function saveSopNewVersion(docId, payload, note) {
     version: curVer,
     savedAt: formatRevisionTime(),
     note: trimmedNote || `保存 v${curVer + 1} 前快照`,
-    source: 'manual',
+    source: normalizeRevisionSource(source),
     title: target.title,
     category: target.category,
     storage: target.storage || '',
@@ -169,12 +279,36 @@ function saveSopNewVersion(docId, payload, note) {
     variants: Array.isArray(target.variants) ? target.variants.map(v => ({ size: v.size, ingredients: v.ingredients, yieldInfo: v.yieldInfo })) : []
   };
   const history = [snap, ...(Array.isArray(target.revisions) ? target.revisions : [])].slice(0, MAX_REVISIONS);
-  Object.assign(target, payload, {
-    updatedAt: offsetDate(0),
-    version: curVer + 1,
-    revisions: history
-  });
+  const nextVars = Array.isArray(payload.variants)
+    ? payload.variants
+        .filter(v => v && String(v.size || '').trim())
+        .map(v => ({
+          size: String(v.size || '').trim(),
+          ingredients: String(v.ingredients || '').trim(),
+          yieldInfo: String(v.yieldInfo || '').trim()
+        }))
+    : [];
+  // 白名单字段赋值，严禁覆盖 target.id 或外部注入 version/revisions
+  target.title = String(payload.title || target.title).trim() || target.title;
+  target.category = String(payload.category || target.category).trim() || target.category;
+  target.storage = String(payload.storage || '').trim();
+  target.shelfLife = String(payload.shelfLife || '').trim();
+  target.vessel = String(payload.vessel || '').trim();
+  target.utensils = String(payload.utensils || '').trim();
+  target.summary = String(payload.summary || '').trim();
+  target.content = String(payload.content || '').trim();
+  target.tips = String(payload.tips || '').trim();
+  target.yieldInfo = String(payload.yieldInfo || '').trim();
+  target.variants = nextVars;
+  target.updatedAt = offsetDate(0);
+  target.version = curVer + 1;
+  target.revisions = history;
   return curVer + 1;
+}
+
+function saveSopNewVersion(docId, payload, note, source) {
+  const target = getSopDocs().find(d => d.id === docId);
+  return applySopNewVersionToObject(target, payload, note, source);
 }
 
 function restoreSopRevision(docId, revId) {

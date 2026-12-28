@@ -213,7 +213,7 @@ extension ShopStore {
         saveAIMessages()
     }
 
-    func confirmRecipeDraft(messageId: UUID, cardId: UUID, categoryOverride: String? = nil) {
+    func confirmRecipeDraft(messageId: UUID, cardId: UUID, categoryOverride: String? = nil, replaceExistingId: String? = nil) {
         guard let mIdx = messages.firstIndex(where: { $0.id == messageId }),
               let cIdx = messages[mIdx].cards.firstIndex(where: { $0.id == cardId }) else { return }
         let card = messages[mIdx].cards[cIdx]
@@ -225,18 +225,48 @@ extension ShopStore {
             return
         }
         let chosen = (categoryOverride ?? card.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultCat = state.settings.recipeCategories.first ?? "经典奶茶"
-        let category = chosen.isEmpty ? defaultCat : chosen
+        guard !chosen.isEmpty else {
+            showToast("请选择配方分类", isError: true)
+            return
+        }
+        let category = chosen
         if !state.settings.recipeCategories.contains(category) {
             state.settings.recipeCategories.append(category)
         }
         let primary = variants[0]
+
+        if let targetId = replaceExistingId,
+           let existing = state.recipes.first(where: { $0.id == targetId }) {
+            let updated = Recipe(
+                id: existing.id,
+                name: existing.name,
+                category: category,
+                size: primary.size,
+                favorite: existing.favorite,
+                ingredients: primary.ingredients,
+                steps: primary.steps,
+                variants: variants,
+                version: existing.version,
+                revisions: existing.revisions
+            )
+            saveRecipeNewVersion(updated, note: "AI 录入同名更新前自动备份", source: "ai")
+            selectedSizes[existing.id] = primary.size
+            messages[mIdx].cards[cIdx].done = true
+            messages[mIdx].cards[cIdx].category = category
+            messages[mIdx].cards[cIdx].categoryNeedsPick = false
+            messages[mIdx].cards[cIdx].recipeId = existing.id
+            saveAIMessages()
+            return
+        }
+
         let recipe = Recipe(
             id: "r_\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 100...999))",
             name: name,
             category: category,
             size: primary.size,
             favorite: false,
+            isNew: true,
+            newUntil: DateHelper.offsetDate(30),
             ingredients: primary.ingredients,
             steps: primary.steps,
             variants: variants
@@ -262,14 +292,9 @@ extension ShopStore {
             var newNames: [String] = []
             var existingNames: [String] = []
             for draft in recipeDrafts {
-                let draftName = (draft.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !draftName.isEmpty,
-                   let existing = state.recipes.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == draftName }) {
-                    let variants = resolvedVariants(for: existing)
-                    let chosen = variants.first { $0.size == draft.size }?.size ?? activeVariant(for: existing).size
-                    aiLastRecipeId = existing.id
+                if let existing = findRecipeByName(draft.name ?? "") {
                     existingNames.append(existing.name)
-                    outCards.append(AIChatCard(type: "recipe", recipeId: existing.id, size: chosen))
+                    outCards.append(draft)
                 } else {
                     newNames.append(draft.name ?? "新配方")
                     outCards.append(draft)
@@ -277,13 +302,13 @@ extension ShopStore {
             }
             if recipeDrafts.count == 1 {
                 if let existingName = existingNames.first {
-                    return ("配方库中已存在【\(existingName)】，为你展示当前配方（如需另存请修改名称）：", outCards, true)
+                    return ("配方库中已存在【\(existingName)】，点击下方「确认添加配方」可将其更新为新版本（旧版自动入历史）：", outCards, true)
                 }
                 return ("配方库暂未收录【\(newNames.first ?? "新配方")】，已解析草稿，确认无误后点击「确认添加配方」入库：", outCards, true)
             }
             var summaryParts: [String] = ["已识别 \(recipeDrafts.count) 款配方"]
-            if !newNames.isEmpty { summaryParts.append("可新增 \(newNames.count) 款（点击下方「确认添加配方」入库）") }
-            if !existingNames.isEmpty { summaryParts.append("库内已有 \(existingNames.count) 款（\(existingNames.joined(separator: "、"))）") }
+            if !newNames.isEmpty { summaryParts.append("可新增 \(newNames.count) 款") }
+            if !existingNames.isEmpty { summaryParts.append("同名可更新 \(existingNames.count) 款（\(existingNames.joined(separator: "、"))）") }
             return (summaryParts.joined(separator: "，") + "：", outCards, true)
         }
         if let expDraft = parseNaturalExpiryDraft(q) {
@@ -716,13 +741,13 @@ extension ShopStore {
             return []
         }
 
-        let defaultCat = state.settings.recipeCategories.first ?? "经典奶茶"
+        let knownCategories = state.settings.recipeCategories
         var cards: [AIChatCard] = []
         for item in arr {
             let name = ((item["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
             let rawCat = ((item["category"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let category = rawCat.isEmpty ? defaultCat : rawCat
+            let categoryMatched = !rawCat.isEmpty && knownCategories.contains(rawCat)
             var variants: [CupVariant] = []
             if let vArr = item["variants"] as? [[String: Any]] {
                 for v in vArr {
@@ -747,7 +772,8 @@ extension ShopStore {
                 type: "recipeDraft",
                 size: variants[0].size,
                 name: name,
-                category: category,
+                category: categoryMatched ? rawCat : "",
+                categoryNeedsPick: !categoryMatched,
                 variants: variants,
                 done: false
             ))
@@ -759,7 +785,7 @@ extension ShopStore {
         let cats = state.settings.recipeCategories.joined(separator: "、")
         let instruction = """
         你是奶茶店配方录入助手。请从用户提供的图片、PDF 或文本中提取所有饮品配方，并严格只返回如下 JSON（不要附加 Markdown 解释）：
-        {"recipes":[{"name":"饮品名","category":"分类（优先从：\(cats) 中选择）","variants":[{"size":"中杯/大杯/霸王杯等","ingredients":"每行一项原料及用量，用\\n分隔","steps":"每行一步制作步骤，用\\n分隔"}]}]}
+        {"recipes":[{"name":"饮品名","category":"仅在能明确匹配[\(cats)]中的分类时填写该分类名，无法分辨或不确定时留空字符串\\"\\"","variants":[{"size":"中杯/大杯/霸王杯等","ingredients":"每行一项原料及用量，用\\n分隔","steps":"每行一步制作步骤，用\\n分隔"}]}]}
         要求：保留准确数字与单位（ml/g/泵/勺等）；若只有一种杯型则 variants 仅含 1 项；未提及步骤时 steps 留空字符串。若附件中完全没有饮品配方，返回 {"recipes":[]}。
         \(prompt.isEmpty ? "" : "\n用户补充说明：\(prompt)")
         """

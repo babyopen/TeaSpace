@@ -48,18 +48,20 @@
         `;
 
       const statsCard = `
-        <div class="grid grid-cols-3 gap-2.5">
-          <div class="card glass p-3.5 text-center">
+        <div class="card glass profile-stats-card">
+          <div class="profile-stat-col">
             <p class="text-[11px] font-medium" style="color: var(--muted);">配方数</p>
-            <p class="text-[20px] font-bold mt-0.5">${state.recipes.length}</p>
+            <p class="text-[22px] font-bold mt-0.5">${state.recipes.length}</p>
           </div>
-          <div class="card glass p-3.5 text-center">
+          <span class="profile-stat-divider" aria-hidden="true"></span>
+          <div class="profile-stat-col">
             <p class="text-[11px] font-medium" style="color: var(--muted);">原料种数</p>
-            <p class="text-[20px] font-bold mt-0.5">${state.inventory.length}</p>
+            <p class="text-[22px] font-bold mt-0.5">${state.inventory.length}</p>
           </div>
-          <div class="card glass p-3.5 text-center">
+          <span class="profile-stat-divider" aria-hidden="true"></span>
+          <div class="profile-stat-col">
             <p class="text-[11px] font-medium" style="color: var(--muted);">效期批次</p>
-            <p class="text-[20px] font-bold mt-0.5">${state.batches.length}</p>
+            <p class="text-[22px] font-bold mt-0.5">${state.batches.length}</p>
           </div>
         </div>
       `;
@@ -77,16 +79,16 @@
                   <p class="text-[14px] font-semibold">外观主题</p>
                 </div>
               </div>
-              ${renderSelectShell({
-                id: 'setting-theme-mode',
-                compact: true,
-                selected: getThemeMode(),
-                options: [
-                  { value: 'auto', label: '跟随系统' },
+              <div class="theme-segmented" role="group" aria-label="外观主题">
+                ${[
+                  { value: 'auto', label: '自动' },
                   { value: 'light', label: '浅色' },
                   { value: 'dark', label: '深色' }
-                ]
-              })}
+                ].map(opt => {
+                  const active = getThemeMode() === opt.value;
+                  return `<button type="button" data-theme-mode="${opt.value}" class="theme-seg-btn btn-tap ${active ? 'is-active' : ''}" aria-pressed="${active ? 'true' : 'false'}">${opt.label}</button>`;
+                }).join('')}
+              </div>
             </div>
 
             <div class="settings-row relative z-10">
@@ -344,10 +346,10 @@
             <button type="button" data-action="confirm-reset" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="red">
-                  <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+                  <i data-lucide="trash-2" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold num-danger">重置为示例数据</p>
+                  <p class="text-[14px] font-semibold num-danger">清空所有数据</p>
                 </div>
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
@@ -453,11 +455,12 @@
         });
       }
 
-      const themeSelect = document.getElementById('setting-theme-mode');
-      if (themeSelect) {
-        themeSelect.addEventListener('change', (e) => {
-          const mode = e.target.value;
-          state.settings.themeMode = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+      container.querySelectorAll('[data-theme-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-theme-mode');
+          const nextMode = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+          if (state.settings.themeMode === nextMode) return;
+          state.settings.themeMode = nextMode;
           saveState();
           applyTheme();
           render();
@@ -467,7 +470,7 @@
           const label = state.settings.themeMode === 'auto' ? '跟随系统' : (state.settings.themeMode === 'dark' ? '深色模式' : '浅色模式');
           showToast(`外观已切换为：${label}`);
         });
-      }
+      });
 
       const warnSelect = document.getElementById('setting-warn-minutes');
       if (warnSelect) {
@@ -686,27 +689,47 @@
 
 
     function openResetConfirmModal() {
+      const isSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const cloudCfg = isSigned && typeof loadCloudConfig === 'function' ? loadCloudConfig() : null;
+      const storeName = (cloudCfg && cloudCfg.store && cloudCfg.store.name) || '当前门店';
+      const isOwner = isSigned && typeof isCloudOwner === 'function' && isCloudOwner();
+
+      if (isOwner) {
+        openConfirmDialog({
+          title: '确认清空门店所有数据',
+          message: `当前已登录云端门店「${storeName}」。此操作将清空所有配方、仓库、效期、备料、盘点草稿、背景图和 AI 对话记录，改动会自动同步覆盖云端所有设备。建议先导出备份。`,
+          confirmText: '确认清空并同步',
+          cancelText: '取消',
+          icon: 'alert-triangle',
+          input: {
+            value: '',
+            placeholder: '请输入「清空」确认',
+            maxLength: 10,
+            hint: '此操作会影响云端门店数据，输入 清空 后继续'
+          },
+          onConfirm: (rawInput) => {
+            if (String(rawInput || '').trim() !== '清空') {
+              showToast('未输入「清空」，已取消操作');
+              return;
+            }
+            executeResetToSampleData();
+            render();
+            showToast('已清空所有数据（正在同步至云端）');
+          }
+        });
+        return;
+      }
+
       openConfirmDialog({
-        title: '确认重置数据',
-        message: '重置后，你新增或修改的配方、仓库数量和效期记录都会恢复为初始示例数据，建议先导出备份。',
-        confirmText: '确认重置',
+        title: '确认清空所有数据',
+        message: '将清空本机离线模式的配方、仓库、效期、备料、盘点草稿、AI 对话与旧版遗留缓存。其他已登录门店与 WebDAV 备份配置不受影响。',
+        confirmText: '确认清空',
         cancelText: '取消',
-        icon: 'rotate-ccw',
+        icon: 'trash-2',
         onConfirm: () => {
-          state = JSON.parse(JSON.stringify(DEFAULT_STATE));
-          selectedSizes = {};
-          selectedPrepSizes = {};
-          expandedRecipeId = 'r1';
-          expandedKbId = 'bl_demo_1';
-          searchQuery = '';
-          filters = { recipes: '全部', inventory: '全部', expiry: '全部', kb: '全部' };
-          document.getElementById('search-input').value = '';
-          state.settings.customBg = '';
-          state.settings.customBgCleared = true;
-          saveCustomBg('');
-          saveState();
+          executeResetToSampleData();
           render();
-          showToast('已恢复初始示例数据');
+          showToast('已清空所有数据并清理离线缓存');
         }
       });
     }
@@ -1232,8 +1255,8 @@
       const outSettings = {};
       if (sel.recipes) {
         if (Array.isArray(srcSettings.recipeCategories)) outSettings.recipeCategories = srcSettings.recipeCategories;
-        if (Array.isArray(srcSettings.recipeSnippets)) outSettings.recipeSnippets = srcSettings.recipeSnippets;
-        if (Array.isArray(srcSettings.recipeStepSnippets)) outSettings.recipeStepSnippets = srcSettings.recipeStepSnippets;
+        if (Array.isArray(srcSettings.ingredientSnippets)) outSettings.ingredientSnippets = srcSettings.ingredientSnippets;
+        if (Array.isArray(srcSettings.stepSnippets)) outSettings.stepSnippets = srcSettings.stepSnippets;
       }
       if (sel.inventory) {
         if (Array.isArray(srcSettings.inventoryCategories)) outSettings.inventoryCategories = srcSettings.inventoryCategories;
@@ -1279,7 +1302,11 @@
       if (!next.settings) next.settings = {};
       const inSettings = (incomingData.settings && typeof incomingData.settings === 'object') ? incomingData.settings : {};
       const added = { recipes: 0, inventory: 0, batches: 0, sopDocs: 0 };
+      const updated = { recipes: 0, sopDocs: 0 };
+      const skipped = { recipes: 0, sopDocs: 0 };
+      const olderWarnings = { recipes: 0, sopDocs: 0 };
       const restoredLabels = [];
+      const normKey = (raw) => typeof normalizeEntityName === 'function' ? normalizeEntityName(raw) : String(raw || '').trim().toLowerCase();
 
       const mergeByIdOrName = (localArr, inArr, keyFn) => {
         const res = Array.isArray(localArr) ? [...localArr] : [];
@@ -1314,9 +1341,43 @@
       if (modSet.has('recipes')) {
         if (Array.isArray(incomingData.recipes)) {
           if (merge) {
-            const m = mergeByIdOrName(next.recipes, incomingData.recipes, x => String(x.name || '').trim().toLowerCase());
-            next.recipes = m.list;
-            added.recipes = m.count;
+            const list = Array.isArray(next.recipes) ? [...next.recipes] : [];
+            const recipeMap = new Map();
+            list.forEach(x => {
+              const k = normKey(x && x.name);
+              if (k && !recipeMap.has(k)) recipeMap.set(k, x);
+            });
+            incomingData.recipes.forEach((item) => {
+              if (!item || typeof item !== 'object') return;
+              const k = normKey(item.name);
+              if (!k) return;
+              const existing = recipeMap.get(k);
+              if (existing) {
+                if (typeof isSameRecipeContent === 'function' && isSameRecipeContent(existing, item)) {
+                  skipped.recipes += 1;
+                  return;
+                }
+                if (typeof isIncomingLikelyOlder === 'function' && isIncomingLikelyOlder(existing, item)) {
+                  olderWarnings.recipes += 1;
+                }
+                if (typeof applyRecipeNewVersionToObject === 'function') {
+                  applyRecipeNewVersionToObject(existing, {
+                    name: existing.name,
+                    category: item.category || existing.category,
+                    favorite: Boolean(existing.favorite || item.favorite),
+                    variants: Array.isArray(item.variants) && item.variants.length > 0
+                      ? item.variants.map(v => ({ size: v.size, ingredients: v.ingredients, steps: v.steps }))
+                      : [{ size: item.size || '中杯', ingredients: item.ingredients || '', steps: item.steps || '' }]
+                  }, '增量导入同名更新前自动备份', 'import');
+                  updated.recipes += 1;
+                }
+              } else {
+                list.push(item);
+                recipeMap.set(k, item);
+                added.recipes += 1;
+              }
+            });
+            next.recipes = list;
           } else {
             next.recipes = incomingData.recipes;
             added.recipes = incomingData.recipes.length;
@@ -1327,20 +1388,20 @@
             ? mergeStrings(next.settings.recipeCategories, inSettings.recipeCategories)
             : inSettings.recipeCategories;
         }
-        const inIngSnips = Array.isArray(inSettings.recipeSnippets)
-          ? inSettings.recipeSnippets
-          : (Array.isArray(inSettings.ingredientSnippets) ? inSettings.ingredientSnippets : null);
+        const inIngSnips = Array.isArray(inSettings.ingredientSnippets)
+          ? inSettings.ingredientSnippets
+          : (Array.isArray(inSettings.recipeSnippets) ? inSettings.recipeSnippets : null);
         if (inIngSnips) {
-          next.settings.recipeSnippets = merge
-            ? mergeStrings(next.settings.recipeSnippets, inIngSnips)
+          next.settings.ingredientSnippets = merge
+            ? mergeStrings(next.settings.ingredientSnippets, inIngSnips)
             : inIngSnips;
         }
-        const inStepSnips = Array.isArray(inSettings.recipeStepSnippets)
-          ? inSettings.recipeStepSnippets
-          : (Array.isArray(inSettings.stepSnippets) ? inSettings.stepSnippets : null);
+        const inStepSnips = Array.isArray(inSettings.stepSnippets)
+          ? inSettings.stepSnippets
+          : (Array.isArray(inSettings.recipeStepSnippets) ? inSettings.recipeStepSnippets : null);
         if (inStepSnips) {
-          next.settings.recipeStepSnippets = merge
-            ? mergeStrings(next.settings.recipeStepSnippets, inStepSnips)
+          next.settings.stepSnippets = merge
+            ? mergeStrings(next.settings.stepSnippets, inStepSnips)
             : inStepSnips;
         }
         restoredLabels.push('配方');
@@ -1349,7 +1410,7 @@
       if (modSet.has('inventory')) {
         if (Array.isArray(incomingData.inventory)) {
           if (merge) {
-            const m = mergeByIdOrName(next.inventory, incomingData.inventory, x => String(x.name || '').trim().toLowerCase());
+            const m = mergeByIdOrName(next.inventory, incomingData.inventory, x => normKey(x && x.name));
             next.inventory = m.list;
             added.inventory = m.count;
           } else {
@@ -1373,7 +1434,7 @@
       if (modSet.has('batches')) {
         if (Array.isArray(incomingData.batches)) {
           if (merge) {
-            const m = mergeByIdOrName(next.batches, incomingData.batches, x => `${x.name || ''}_${x.expiryDate || ''}`);
+            const m = mergeByIdOrName(next.batches, incomingData.batches, x => `${normKey(x && x.name)}|${String((x && x.expiryDate) || '').trim()}`);
             next.batches = m.list;
             added.batches = m.count;
           } else {
@@ -1387,9 +1448,50 @@
       if (modSet.has('sopDocs')) {
         if (Array.isArray(incomingData.sopDocs)) {
           if (merge) {
-            const m = mergeByIdOrName(next.sopDocs, incomingData.sopDocs, x => String(x.title || '').trim().toLowerCase());
-            next.sopDocs = m.list;
-            added.sopDocs = m.count;
+            const list = Array.isArray(next.sopDocs) ? [...next.sopDocs] : [];
+            const sopMap = new Map();
+            list.forEach(x => {
+              const k = normKey(x && x.title);
+              if (k && !sopMap.has(k)) sopMap.set(k, x);
+            });
+            incomingData.sopDocs.forEach((item) => {
+              if (!item || typeof item !== 'object') return;
+              const k = normKey(item.title);
+              if (!k) return;
+              const existing = sopMap.get(k);
+              if (existing) {
+                if (typeof isSameSopContent === 'function' && isSameSopContent(existing, item)) {
+                  skipped.sopDocs += 1;
+                  return;
+                }
+                if (typeof isIncomingLikelyOlder === 'function' && isIncomingLikelyOlder(existing, item)) {
+                  olderWarnings.sopDocs += 1;
+                }
+                if (typeof applySopNewVersionToObject === 'function') {
+                  applySopNewVersionToObject(existing, {
+                    title: existing.title,
+                    category: item.category || existing.category,
+                    storage: item.storage || '',
+                    shelfLife: item.shelfLife || '',
+                    vessel: item.vessel || '',
+                    utensils: item.utensils || '',
+                    summary: item.summary || '',
+                    content: item.content || '',
+                    yieldInfo: item.yieldInfo || '',
+                    tips: item.tips || '',
+                    variants: Array.isArray(item.variants)
+                      ? item.variants.map(v => ({ size: v.size, ingredients: v.ingredients, yieldInfo: v.yieldInfo }))
+                      : []
+                  }, '增量导入同名更新前自动备份', 'import');
+                  updated.sopDocs += 1;
+                }
+              } else {
+                list.push(item);
+                sopMap.set(k, item);
+                added.sopDocs += 1;
+              }
+            });
+            next.sopDocs = list;
           } else {
             next.sopDocs = incomingData.sopDocs;
             added.sopDocs = incomingData.sopDocs.length;
@@ -1432,7 +1534,7 @@
         restoredLabels.push('WebDAV 账号');
       }
 
-      return { state: next, added, restoredLabels, customBgChanged, webdavAccount };
+      return { state: next, added, updated, skipped, olderWarnings, restoredLabels, customBgChanged, webdavAccount };
     }
 
     async function ensureWebDavFolder(cfg) {

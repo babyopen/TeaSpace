@@ -49,22 +49,44 @@
       const statusFilter = filters.expiry;
       const filteredBatches = sorted.filter(b => {
         const info = getExpiryInfo(b, warnMins);
-        const matchStatus =
-          statusFilter === '全部' ||
-          (statusFilter === '已过期' && info.status === 'expired') ||
-          (statusFilter === '临期' && info.status === 'soon') ||
-          (statusFilter === '正常' && info.status === 'ok');
-        const matchQ = !q || [b.name, b.storage, b.note, b.expiryDate, info.displayExpiry].some(v => String(v || '').toLowerCase().includes(q));
-        return matchStatus && matchQ;
+        if (!q) {
+          return (
+            statusFilter === '全部' ||
+            (statusFilter === '已过期' && info.status === 'expired') ||
+            (statusFilter === '临期' && info.status === 'soon') ||
+            (statusFilter === '正常' && info.status === 'ok')
+          );
+        }
+        return [b.name, b.storage, b.note, b.expiryDate, info.displayExpiry].some(v => String(v || '').toLowerCase().includes(q));
       });
+
+      const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('expiry');
+      const visibleIds = filteredBatches.map(b => b.id);
+      const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('expiry', visibleIds) : '';
 
       const listHtml = filteredBatches.length === 0
         ? `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的效期批次。</div>`
         : filteredBatches.map(b => {
         const info = getExpiryInfo(b, warnMins);
 
+        if (batchOn) {
+          const isSelected = typeof isBatchItemSelected === 'function' && isBatchItemSelected('expiry', b.id);
+          return `
+            <article class="card glass batch-card${isSelected ? ' is-selected' : ''} p-4 flex items-center gap-3" data-action="batch-toggle-item" data-id="${escapeHtml(b.id)}">
+              ${renderBatchCheckHtml('expiry', b.id)}
+              <div class="min-w-0 flex-1 relative z-10">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-[15px] font-bold truncate">${escapeHtml(b.name)}</h3>
+                  <span class="status-badge ${info.badgeCls} shrink-0 text-[11px] font-semibold px-2 py-0.5">${escapeHtml(info.badgeText)}</span>
+                </div>
+                <p class="text-[12px] mt-1" style="color: var(--muted);">到期：${escapeHtml(info.displayExpiry)} · ${escapeHtml(b.storage)}</p>
+              </div>
+            </article>
+          `;
+        }
+
         return `
-          <article class="card glass p-4 space-y-2.5">
+          <article class="card glass p-4 space-y-2.5" data-batch-tab="expiry" data-batch-item="${escapeHtml(b.id)}">
             <div class="flex items-start justify-between gap-2.5 relative z-10">
               <div class="min-w-0 flex-1">
                 <h3 class="text-[15px] font-bold truncate">${escapeHtml(b.name)}</h3>
@@ -88,7 +110,7 @@
         `;
       }).join('');
 
-      container.innerHTML = summaryHtml + listHtml;
+      container.innerHTML = batchOn ? (batchHeaderHtml + listHtml) : (summaryHtml + batchHeaderHtml + listHtml);
     }
 
     function updateExpiryPreview() {

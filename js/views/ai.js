@@ -385,8 +385,11 @@
         });
         const needsCat = Boolean(card.categoryNeedsPick || !card.category);
         const catSubHtml = needsCat
-          ? `<span style="color: var(--accent-deep); font-weight: 600;">待选择分类</span> · ${variants.length} 种规格`
+          ? `<span style="color: #D97706; font-weight: 600;">待选择分类</span> · ${variants.length} 种规格`
           : `${escapeHtml(card.category)} · ${variants.length} 种规格`;
+        const badgeText = needsCat ? '待选分类' : '待确认';
+        const badgeColor = needsCat ? '#D97706' : 'var(--accent-deep)';
+        const confirmBtnText = needsCat ? '选择分类并添加' : '确认添加配方';
         return `
           <div class="variant-editor-card mt-2 space-y-2.5">
             <div class="flex items-center justify-between gap-2">
@@ -394,13 +397,13 @@
                 <p class="text-[14px] font-bold truncate">${escapeHtml(card.name)}</p>
                 <p class="text-[11px]" style="color: var(--muted);">${catSubHtml}</p>
               </div>
-              <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold" style="color: var(--accent-deep);">待确认</span>
+              <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold" style="color: ${badgeColor};">${badgeText}</span>
             </div>
             ${sizePills}
             <div class="rounded-xl p-2.5 text-[12.5px] whitespace-pre-line leading-relaxed" style="background: rgba(120,120,128,0.10);">${escapeHtml(activeVar.ingredients || '暂未识别到原料配比')}</div>
             ${activeVar.steps ? `<div class="text-[12.5px] whitespace-pre-line leading-relaxed px-0.5">${escapeHtml(activeVar.steps)}</div>` : ''}
             <div class="flex gap-2 pt-0.5">
-              <button type="button" data-action="ai-confirm-recipe-draft" data-msg="${msgIdx}" data-card="${cardIdx}" class="btn-tap glass-pill-btn flex-1 py-1.5 rounded-full text-[12px] font-bold text-white">确认添加配方</button>
+              <button type="button" data-action="ai-confirm-recipe-draft" data-msg="${msgIdx}" data-card="${cardIdx}" class="btn-tap glass-pill-btn flex-1 py-1.5 rounded-full text-[12px] font-bold text-white">${confirmBtnText}</button>
               <button type="button" data-action="ai-dismiss-card" data-msg="${msgIdx}" data-card="${cardIdx}" class="btn-tap glass-chip px-3 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">取消</button>
             </div>
           </div>

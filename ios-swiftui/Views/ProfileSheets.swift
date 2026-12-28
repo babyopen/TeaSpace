@@ -46,20 +46,27 @@ struct ExportBackupSheet: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.dismiss) private var dismiss
     @Binding var includePrinterSecret: Bool
+    @Binding var includeCustomBg: Bool
 
-    private var jsonText: String {
-        store.exportJSONString(includePrinterSecret: includePrinterSecret) ?? ""
-    }
+    @State private var cachedJson: String = ""
+    @State private var cachedPreview: String = ""
+    @State private var cachedFileURL: URL?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                Toggle("包含自定义背景图（Base64）", isOn: $includeCustomBg)
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 6)
+
                 Toggle("包含飞鹅云打印机密钥（UKEY）", isOn: $includePrinterSecret)
                     .font(.subheadline)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 6)
 
-                Text("备份已包含账号头像与自定义背景图数据（Base64），默认不包含飞鹅云 UKEY。")
+                Text("默认不包含背景图、AI Key 与飞鹅云 UKEY，避免导出文件过大或泄露密钥。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -69,7 +76,7 @@ struct ExportBackupSheet: View {
                 Divider()
 
                 ScrollView {
-                    Text(jsonText)
+                    Text(cachedPreview)
                         .font(.system(.caption, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
@@ -84,16 +91,75 @@ struct ExportBackupSheet: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("复制") {
-                        UIPasteboard.general.string = jsonText
+                        UIPasteboard.general.string = cachedJson
                         store.showToast("已复制 JSON 备份")
                     }
-                    ShareLink(
-                        item: jsonText,
-                        preview: SharePreview("teaspace-backup.json")
-                    ) {
-                        Image(systemName: "square.and.arrow.up")
+                    if let fileURL = cachedFileURL {
+                        ShareLink(
+                            item: fileURL,
+                            preview: SharePreview(fileURL.lastPathComponent)
+                        ) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    } else {
+                        ShareLink(
+                            item: cachedJson,
+                            preview: SharePreview("teaspace-backup.json")
+                        ) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
                     }
                 }
+            }
+            .onAppear {
+                rebuildExportCache()
+            }
+            .onChange(of: includePrinterSecret) { _, _ in
+                rebuildExportCache()
+            }
+            .onChange(of: includeCustomBg) { _, _ in
+                rebuildExportCache()
+            }
+            .onDisappear {
+                if let url = cachedFileURL {
+                    try? FileManager.default.removeItem(at: url)
+                    cachedFileURL = nil
+                }
+            }
+        }
+    }
+
+    private func rebuildExportCache() {
+        let json = store.exportJSONString(
+            includePrinterSecret: includePrinterSecret,
+            includeCustomBg: includeCustomBg
+        ) ?? ""
+        cachedJson = json
+        if json.count > 6000 {
+            cachedPreview = String(json.prefix(6000)) + "\n\n...（内容较长，预览已截断；复制与分享仍为完整 .json 文件）"
+        } else {
+            cachedPreview = json
+        }
+
+        let prevURL = cachedFileURL
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let name = "tea_shop_backup_\(formatter.string(from: Date())).json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        Task.detached(priority: .userInitiated) {
+            let writtenURL: URL? = {
+                do {
+                    try json.write(to: url, atomically: true, encoding: .utf8)
+                    return url
+                } catch {
+                    return nil
+                }
+            }()
+            await MainActor.run {
+                if let prevURL, prevURL != writtenURL {
+                    try? FileManager.default.removeItem(at: prevURL)
+                }
+                cachedFileURL = writtenURL
             }
         }
     }

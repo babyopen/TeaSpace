@@ -145,6 +145,7 @@
 
     test('mergeImportState merges only new items and categories without overwriting existing', () => {
       const base = sanitizeState(JSON.parse(JSON.stringify(DEFAULT_STATE)));
+      base.recipes.push({ id: 'r1', name: '黑糖珍珠鲜奶', category: '鲜奶系列' });
       const incoming = {
         recipes: [
           { id: 'r1', name: '黑糖珍珠鲜奶', category: '鲜奶系列' },
