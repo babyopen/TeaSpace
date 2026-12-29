@@ -19,6 +19,20 @@ data class CupVariant(
     val steps: String
 )
 
+data class RecipeRevision(
+    val id: String,
+    val version: Int,
+    val savedAt: String,
+    val note: String = "",
+    val source: String? = "manual",
+    val name: String,
+    val category: String,
+    val size: String,
+    val ingredients: String,
+    val steps: String,
+    val variants: List<CupVariant> = emptyList()
+)
+
 data class Recipe(
     val id: String,
     val name: String,
@@ -27,7 +41,11 @@ data class Recipe(
     val ingredients: String,
     val steps: String,
     val variants: List<CupVariant>? = null, // 中杯 / 大杯 / 霸王杯 / 自定义，兼容旧版备份
-    val favorite: Boolean? = null // 收藏标记，兼容旧版备份
+    val favorite: Boolean? = null, // 收藏标记，兼容旧版备份
+    val isNew: Boolean? = null, // 饮品上新标记，与 Web / iOS 对齐
+    val newUntil: String? = null, // 上新截止日期 YYYY-MM-DD
+    val version: Int? = null, // 当前版本号
+    val revisions: List<RecipeRevision>? = null // 历史版本列表
 ) {
     val resolvedVariants: List<CupVariant>
         get() = if (!variants.isNullOrEmpty()) variants else listOf(CupVariant(size, ingredients, steps))
@@ -95,6 +113,7 @@ data class AppSettings(
     val themeMode: String = "auto", // "auto" | "light" | "dark"
     val accentColor: String? = null, // 自定义主题色 #RRGGBB，兼容旧版备份
     val customBg: String? = null, // 自定义全局背景图 Data URL，兼容旧版备份
+    val customBgCleared: Boolean = false, // 显式清除背景标记，防止旧图复活
     val printer: PrinterSettings? = null, // 飞鹅云标签打印机配置，兼容旧版备份
     val recipeCategories: List<String>? = null, // 自定义配方分类（默认分类也可改名）
     val inventoryCategories: List<String>? = null, // 自定义仓库原料分类（默认分类也可改名）
@@ -142,6 +161,7 @@ data class AppSettings(
 /** 飞鹅云标签打印机配置 */
 data class PrinterSettings(
     val enabled: Boolean,
+    val region: String? = "cn", // "cn" | "intl"
     val apiUrl: String,
     val user: String,
     val ukey: String,
@@ -155,6 +175,7 @@ data class PrinterSettings(
 /** AI 助手配置 */
 data class AISettings(
     val enabled: Boolean = false,
+    val replyMode: String = "auto", // "auto" | "local" | "cloud"
     val provider: String = "gemini", // "gemini" | "openai"
     val apiUrl: String = "https://generativelanguage.googleapis.com/v1beta/models",
     val apiKey: String = "",

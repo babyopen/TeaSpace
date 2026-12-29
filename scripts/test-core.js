@@ -51,6 +51,7 @@
     loadSource('js/bg-storage.js'),
     loadSource('js/versioning.js'),
     loadSource('js/store.js'),
+    loadSource('js/cloud-sync.js'),
     loadSource('js/ota.js'),
     `
     let passed = 0;
@@ -296,6 +297,139 @@
       assertEq(validEmail('bad@a.c'), false, '1-char TLD rejected');
       assertEq(validEmail('missing-at.com'), false, 'missing @ rejected');
       assertEq(validEmail('a'.repeat(115) + '@qq.com'), false, 'over 120 chars rejected');
+    });
+
+    test('sanitizeAiSettings preserves valid replyMode and enforces HTTPS defaults', () => {
+      const a1 = sanitizeAiSettings({ enabled: true, replyMode: 'local', provider: 'openai', apiUrl: 'http:' + '//evil.example.com/v1', apiKey: '  sk-test  ' });
+      assertEq(a1.replyMode, 'local', 'local replyMode preserved');
+      assertEq(a1.provider, 'openai', 'openai provider preserved');
+      assertEq(a1.apiUrl, 'https:' + '//api.openai.com/v1/chat/completions', 'non-https apiUrl falls back to default');
+      assertEq(a1.apiKey, 'sk-test', 'apiKey trimmed');
+
+      const a2 = sanitizeAiSettings({ replyMode: 'invalid-mode', provider: 'unknown' });
+      assertEq(a2.replyMode, 'auto', 'invalid replyMode falls back to auto');
+      assertEq(a2.provider, 'gemini', 'unknown provider falls back to gemini');
+    });
+
+    test('loadAiMessages falls back to legacy AI_CHAT_STORAGE_KEY without deleting it', () => {
+      const storeId = 'store_test_fallback';
+      const scopedKey = getStoreAiChatStorageKey(storeId);
+      const legacyPayload = JSON.stringify([
+        { role: 'user', text: '旧对话测试' },
+        { role: 'ai', text: '已保留' }
+      ]);
+      const prevScoped = localStorage.getItem(scopedKey);
+      const prevLegacy = localStorage.getItem(AI_CHAT_STORAGE_KEY);
+      try {
+        localStorage.removeItem(scopedKey);
+        localStorage.setItem(AI_CHAT_STORAGE_KEY, legacyPayload);
+        const loaded = loadAiMessages(storeId);
+        assertEq(loaded.length, 2, 'loaded legacy messages count');
+        assertEq(loaded[0].text, '旧对话测试', 'legacy message text intact');
+        assertEq(localStorage.getItem(AI_CHAT_STORAGE_KEY), legacyPayload, 'legacy key preserved non-destructively');
+        assertTrue(Boolean(localStorage.getItem(scopedKey)), 'migrated copy written to scoped key');
+      } finally {
+        if (prevScoped === null) localStorage.removeItem(scopedKey);
+        else localStorage.setItem(scopedKey, prevScoped);
+        if (prevLegacy === null) localStorage.removeItem(AI_CHAT_STORAGE_KEY);
+        else localStorage.setItem(AI_CHAT_STORAGE_KEY, prevLegacy);
+      }
+    });
+
+    test('parseNaturalExpiryDraft extracts closing and duration expiry drafts', () => {
+      const closing = parseNaturalExpiryDraft('开封珍珠，今晚打烊过期');
+      assertTrue(closing !== null, 'closing draft parsed');
+      assertEq(closing.expiryMode, 'closing', 'closing mode');
+      assertEq(closing.type, 'expiryDraft', 'draft type');
+
+      const duration = parseNaturalExpiryDraft('开封鲜牛奶 4小时 冷藏');
+      assertTrue(duration !== null, 'duration draft parsed');
+      assertEq(duration.shelfLifeValue, 4, 'duration value');
+      assertEq(duration.shelfLifeUnit, 'hour', 'duration unit');
+      assertEq(duration.storage, '冷藏', 'storage detected');
+    });
+
+    test('sanitizeState round-trips cross-platform contract fields', () => {
+      const s = sanitizeState({
+        recipes: [{ id: 'r_c', name: '契约测试', category: '奶茶系列', isNew: true, newUntil: '2027-01-10', version: 3 }],
+        inventory: [],
+        batches: [],
+        settings: {
+          customBgCleared: true,
+          printer: { region: 'intl', enabled: true },
+          ai: { enabled: true, replyMode: 'cloud', provider: 'gemini' }
+        }
+      });
+      assertEq(s.recipes[0].isNew, true, 'isNew preserved');
+      assertEq(s.recipes[0].version, 3, 'version preserved');
+      assertEq(s.settings.customBgCleared, true, 'customBgCleared preserved');
+      assertEq(s.settings.printer.region, 'intl', 'printer region preserved');
+      assertEq(s.settings.ai.replyMode, 'cloud', 'ai replyMode preserved');
+    });
+
+    test('cloud-sync computeCloudSyncChanges handles >500 items, deletes, and baseRev', () => {
+      assertEq(CLOUD_SYNC_BATCH_SIZE, 500, 'batch size matches backend limit');
+      const base = createEmptyCloudBaselinePayload();
+      base.recipes.push({ id: 'r_del', name: '待删配方', category: '奶茶系列' });
+      base.recipes.push({ id: 'r_upd', name: '旧名', category: '奶茶系列' });
+      const cur = createEmptyCloudBaselinePayload();
+      cur.recipes.push({ id: 'r_upd', name: '新名', category: '奶茶系列' });
+      for (let i = 0; i < 505; i++) {
+        cur.recipes.push({ id: 'r_' + i, name: '批量' + i, category: '奶茶系列' });
+      }
+      const revs = { 'recipe:r_del': 4, 'recipe:r_upd': 7 };
+      const changes = computeCloudSyncChanges(base, cur, revs);
+      assertEq(changes.length, 507, '505 new + 1 update + 1 delete');
+      const delCh = changes.find(c => c.itemId === 'r_del');
+      const updCh = changes.find(c => c.itemId === 'r_upd');
+      assertEq(delCh.deleted, true, 'delete flag set');
+      assertEq(delCh.baseRev, 4, 'delete carries baseRev');
+      assertEq(updCh.baseRev, 7, 'update carries baseRev');
+      assertEq(Math.ceil(changes.length / CLOUD_SYNC_BATCH_SIZE), 2, 'splits into 2 batches');
+    });
+
+    test('cloud-sync applyCloudIncrementalItems skips dirty local items and advances only applied', () => {
+      const prevState = state;
+      const prevSkip = __skipCloudAutoPush;
+      try {
+        state = sanitizeState({
+          recipes: [
+            { id: 'r_dirty', name: '本地未推送修改', category: '奶茶系列' },
+            { id: 'r_clean', name: '旧云端名', category: '奶茶系列' }
+          ],
+          inventory: [],
+          batches: []
+        });
+        const items = [
+          { entityType: 'recipe', itemId: 'r_dirty', rev: 9, deleted: false, data: { id: 'r_dirty', name: '云端旧值', category: '奶茶系列' } },
+          { entityType: 'recipe', itemId: 'r_clean', rev: 10, deleted: false, data: { id: 'r_clean', name: '新云端名', category: '奶茶系列' } }
+        ];
+        const dirtyKeys = new Set(['recipe:r_dirty']);
+        const res = applyCloudIncrementalItems(items, { 'recipe:r_dirty': 2, 'recipe:r_clean': 3 }, createEmptyCloudBaselinePayload(), dirtyKeys);
+        assertEq(res.skippedDirtyCount, 1, 'dirty item skipped');
+        assertEq(res.itemRevs['recipe:r_dirty'], 2, 'dirty item rev preserved');
+        assertEq(res.itemRevs['recipe:r_clean'], 10, 'clean item rev advanced');
+        const localDirty = state.recipes.find(r => r.id === 'r_dirty');
+        const localClean = state.recipes.find(r => r.id === 'r_clean');
+        assertEq(localDirty.name, '本地未推送修改', 'dirty local edit not overwritten');
+        assertEq(localClean.name, '新云端名', 'clean item updated from cloud');
+      } finally {
+        state = prevState;
+        __skipCloudAutoPush = prevSkip;
+      }
+    });
+
+    test('cloud-sync applyItemToCloudBaseline handles upsert, delete, and settings merge', () => {
+      const base = createEmptyCloudBaselinePayload();
+      applyItemToCloudBaseline(base, 'recipe', 'r_1', false, { id: 'r_1', name: 'A', category: '奶茶系列' });
+      assertEq(base.recipes.length, 1, 'inserted');
+      applyItemToCloudBaseline(base, 'recipe', 'r_1', false, { id: 'r_1', name: 'B', category: '奶茶系列' });
+      assertEq(base.recipes.length, 1, 'updated in place');
+      assertEq(base.recipes[0].name, 'B', 'updated value');
+      applyItemToCloudBaseline(base, 'recipe', 'r_1', true, null);
+      assertEq(base.recipes.length, 0, 'deleted');
+      applyItemToCloudBaseline(base, 'settings', 'store_settings', false, { expiryWarningMinutes: 90 });
+      assertEq(base.settings.expiryWarningMinutes, 90, 'settings merged');
     });
 
     console.log('\\nSummary: ' + passed + ' passed, ' + failed + ' failed');

@@ -264,29 +264,85 @@ struct AmbientBackgroundView: View {
 
 // MARK: - HIG + Liquid Glass 分层修饰器（玻璃仅用于控件层）
 
+struct GlassControlGroup<Content: View>: View {
+    let spacing: CGFloat?
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
+    }
+}
+
 struct GlassControlModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
     let interactive: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content.glassEffect(
-                interactive ? .regular.interactive() : .regular,
-                in: shape
-            )
+        if reduceTransparency || contrast == .increased {
+            let strokeColor: Color = contrast == .increased
+                ? Color(.separator)
+                : Color.primary.opacity(scheme == .dark ? 0.14 : 0.08)
+            let strokeWidth: CGFloat = contrast == .increased ? 1 : 0.5
+            content
+                .background(Color(.secondarySystemGroupedBackground), in: shape)
+                .overlay(
+                    shape.stroke(strokeColor, lineWidth: strokeWidth)
+                )
         } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.glassEffect(
+                    interactive ? .regular.interactive() : .regular,
+                    in: shape
+                )
+            } else {
+                fallbackGlass(content)
+            }
+            #else
             fallbackGlass(content)
+            #endif
         }
-        #else
-        fallbackGlass(content)
-        #endif
     }
 
     private func fallbackGlass(_ content: Content) -> some View {
         content
             .background(.ultraThinMaterial, in: shape)
             .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 3)
+    }
+}
+
+struct SoftActionPillModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let tint: Color?
+    let shape: S
+
+    func body(content: Content) -> some View {
+        if let tint {
+            content
+                .background(tint.opacity(scheme == .dark ? 0.22 : 0.12), in: shape)
+        } else {
+            content
+                .background(Color(.tertiarySystemFill), in: shape)
+        }
     }
 }
 
@@ -338,6 +394,10 @@ extension View {
         modifier(GlassControlModifier(shape: shape, interactive: interactive))
     }
 
+    func softActionPill<S: Shape>(tint: Color? = nil, in shape: S = Capsule()) -> some View {
+        modifier(SoftActionPillModifier(tint: tint, shape: shape))
+    }
+
     func conditionalGlassPill(_ enabled: Bool) -> some View {
         modifier(ConditionalGlassPill(enabled: enabled))
     }
@@ -363,11 +423,13 @@ extension View {
 
 struct UnifiedCardBackground: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let hasCustomBg: Bool
     var cornerRadius: CGFloat = 22
 
     var body: some View {
-        if hasCustomBg {
+        if hasCustomBg && !reduceTransparency && contrast != .increased {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay(
@@ -377,6 +439,14 @@ struct UnifiedCardBackground: View {
         } else {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(AppTheme.surfaceCard(for: scheme))
+                .overlay(
+                    Group {
+                        if contrast == .increased {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .strokeBorder(Color(.separator), lineWidth: 0.75)
+                        }
+                    }
+                )
         }
     }
 }
@@ -397,10 +467,12 @@ struct SoftCardDivider: View {
 
 struct AdaptiveRowBackground: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let hasCustomBg: Bool
 
     var body: some View {
-        if hasCustomBg {
+        if hasCustomBg && !reduceTransparency && contrast != .increased {
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .overlay(

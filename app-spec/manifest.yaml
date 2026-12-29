@@ -1,0 +1,333 @@
+# TeaSpace App Spec Manifest (AI App Development Skill V4.0)
+project:
+  name: "TeaSpace"
+  version: "3.25.0"
+  app_version_display: "3.25"
+  build_date: "2026-12-29"
+  platforms:
+    - ios
+    - web
+    - android-capacitor
+  source_of_truth: "app-spec/"
+  existing_constraints:
+    - "PROJECT_RULES.md"
+    - "DESIGN_GUIDELINES.md"
+
+requirements:
+  - id: "REQ-001"
+    title: "配方管理与多规格展示"
+    priority: "P0"
+    status: "implemented"
+    user_stories: ["US-001", "US-002"]
+    acceptance:
+      - "支持配方 CRUD、收藏、上新、版本历史查看与恢复"
+      - "支持分类/标签/关键词筛选、多杯型切换及批量操作"
+  - id: "REQ-002"
+    title: "仓库库存与盘点流程"
+    priority: "P0"
+    status: "implemented"
+    user_stories: ["US-003", "US-004"]
+    acceptance:
+      - "支持库存快捷增减、内联编辑、低库存筛选"
+      - "支持盘点草稿按门店隔离、对齐账面、提交盘点报告与历史查询"
+  - id: "REQ-003"
+    title: "效期预警与飞鹅标签打印"
+    priority: "P0"
+    status: "implemented"
+    user_stories: ["US-005"]
+    acceptance:
+      - "支持批次登记、保质期计算、临期/过期预警角标与核销"
+      - "飞鹅云标签打印仅允许店长（owner）角色调用"
+  - id: "REQ-004"
+    title: "备料 / SOP 文档与分类一致性"
+    priority: "P0"
+    status: "implemented"
+    user_stories: ["US-006"]
+    acceptance:
+      - "支持备料/SOP CRUD、分类管理与版本历史恢复"
+      - "「我的 -> 分类管理」与实际使用分类双向合并一致"
+  - id: "REQ-005"
+    title: "多门店云同步、权限与数据安全"
+    priority: "P0"
+    status: "needs_verification"
+    user_stories: ["US-007"]
+    acceptance:
+      - "大批量（>500 条）分批推送与复合游标分页不丢数据、不触发 HTTP 400"
+      - "增量拉取不静默覆盖本地未推送改动；冲突项保留旧基线与待推送状态"
+      - "严格校验 storeId 隔离、customBgFileId 归属与 AI apiKey 加密存储"
+  - id: "REQ-006"
+    title: "AI 门店助手与草稿入库"
+    priority: "P0"
+    status: "implemented"
+    user_stories: ["US-008", "US-009"]
+    acceptance:
+      - "支持离线本地秒回与云端大模型混合模式"
+      - "支持图片/PDF 导入识别生成配方草稿卡片，重复配方提示更新版本"
+  - id: "REQ-007"
+    title: "本地备份、WebDAV 与个性化设置"
+    priority: "P1"
+    status: "implemented"
+    user_stories: ["US-010"]
+    acceptance:
+      - "支持 JSON 导出/导入且兼容旧版备份格式"
+      - "支持 WebDAV 分模块上传/恢复且凭证仅存 Keychain 并校验主机来源"
+  - id: "REQ-008"
+    title: "iOS 原生 Liquid Glass 分层与无障碍降级"
+    priority: "P1"
+    status: "in_review"
+    user_stories: ["US-011"]
+    acceptance:
+      - "Liquid Glass 仅用于浮动导航与控件层，表单/卡片/列表按钮统一使用柔和系统填充"
+      - "开启「降低透明度」或「增强对比度」时自动退回纯色高对比度表面"
+  - id: "REQ-009"
+    title: "Android 平台规范对齐与路线决策"
+    priority: "P2"
+    status: "specified"
+    user_stories: ["US-012"]
+    acceptance:
+      - "明确继续使用 Capacitor 打包或启动 Kotlin + Jetpack Compose + Material 3 迁移"
+      - "保持业务规则与跨端模型字段契约一致或明确冻结说明"
+
+user_stories:
+  - id: "US-001"
+    requirement: "REQ-001"
+    title: "吧台员工按分类和规格快速查配方"
+    flows: ["FLOW-001"]
+  - id: "US-002"
+    requirement: "REQ-001"
+    title: "店长维护配方并恢复历史版本"
+    flows: ["FLOW-001"]
+  - id: "US-003"
+    requirement: "REQ-002"
+    title: "员工快速增减库存并查看补货预警"
+    flows: ["FLOW-002"]
+  - id: "US-004"
+    requirement: "REQ-002"
+    title: "店长执行盘点并生成差异报告"
+    flows: ["FLOW-002"]
+  - id: "US-005"
+    requirement: "REQ-003"
+    title: "员工登记效期批次、核销过期物料并打印标签"
+    flows: ["FLOW-003"]
+  - id: "US-006"
+    requirement: "REQ-004"
+    title: "店长维护备料 SOP 与统一分类体系"
+    flows: ["FLOW-001"]
+  - id: "US-007"
+    requirement: "REQ-005"
+    title: "多成员在门店间安全同步数据且不丢失改动"
+    flows: ["FLOW-005"]
+  - id: "US-008"
+    requirement: "REQ-006"
+    title: "店员通过自然语言查询效期、库存与配方"
+    flows: ["FLOW-004"]
+  - id: "US-009"
+    requirement: "REQ-006"
+    title: "店长上传图片/PDF 自动提取配方草稿并确认入库"
+    flows: ["FLOW-004"]
+  - id: "US-010"
+    requirement: "REQ-007"
+    title: "店长通过 JSON 或 WebDAV 备份恢复门店数据"
+    flows: ["FLOW-005"]
+  - id: "US-011"
+    requirement: "REQ-008"
+    title: "不同辅助功能偏好的 iOS 用户均能清晰阅读与操作"
+    flows: ["FLOW-001", "FLOW-004"]
+  - id: "US-012"
+    requirement: "REQ-009"
+    title: "Android 用户获得一致的业务功能与平台交互"
+    flows: ["FLOW-001", "FLOW-002", "FLOW-003"]
+
+flows:
+  - id: "FLOW-001"
+    title: "配方与备料查询编辑"
+    screens: ["SCR-001", "SCR-002", "SCR-006"]
+  - id: "FLOW-002"
+    title: "库存调整与盘点闭环"
+    screens: ["SCR-003", "SCR-004"]
+  - id: "FLOW-003"
+    title: "效期登记预警与标签打印"
+    screens: ["SCR-005"]
+  - id: "FLOW-004"
+    title: "AI 门店助手问答与草稿入库"
+    screens: ["SCR-009"]
+  - id: "FLOW-005"
+    title: "云同步、成员权限与备份恢复"
+    screens: ["SCR-007", "SCR-008"]
+
+screens:
+  - id: "SCR-001"
+    name: "配方列表与筛选"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/RecipesView.swift"
+    web_file: "js/views/recipes.js"
+    components: ["CMP-001", "CMP-002", "CMP-004"]
+    states: ["normal", "empty", "search", "batch", "error"]
+  - id: "SCR-002"
+    name: "配方编辑与版本历史"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/RecipesView.swift"
+    web_file: "js/views/recipes.js"
+    components: ["CMP-004", "CMP-005"]
+    states: ["create", "edit", "history", "validating"]
+  - id: "SCR-003"
+    name: "仓库列表与快捷调库存"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/InventoryView.swift"
+    web_file: "js/views/inventory.js"
+    components: ["CMP-001", "CMP-004"]
+    states: ["normal", "empty", "lowStock", "inlineEdit"]
+  - id: "SCR-004"
+    name: "盘点模式与历史报告"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/InventoryView.swift"
+    web_file: "js/views/inventory.js"
+    components: ["CMP-004"]
+    states: ["drafting", "submitted", "empty", "confirm"]
+  - id: "SCR-005"
+    name: "效期预警与批次管理"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/ExpiryView.swift"
+    web_file: "js/views/expiry.js"
+    components: ["CMP-001", "CMP-006"]
+    states: ["normal", "expired", "soon", "empty", "printing"]
+  - id: "SCR-006"
+    name: "备料 / SOP 列表与编辑"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/PrepView.swift"
+    web_file: "js/views/kb.js"
+    components: ["CMP-001", "CMP-004", "CMP-005"]
+    states: ["normal", "empty", "edit", "history"]
+  - id: "SCR-007"
+    name: "我的（账号/分类/主题/备份）"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/ProfileView.swift"
+    web_file: "js/views/profile.js"
+    components: ["CMP-002", "CMP-004"]
+    states: ["guest", "signedIn", "offline", "viewer", "owner"]
+  - id: "SCR-008"
+    name: "云同步与 WebDAV 设置"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/ProfileCloudSheets.swift"
+    web_file: "js/cloud-sync.js"
+    components: ["CMP-004"]
+    states: ["idle", "testing", "uploading", "restoring", "error"]
+  - id: "SCR-009"
+    name: "AI 门店助手与草稿确认"
+    platforms: ["ios", "web"]
+    ios_file: "ios-swiftui/Views/AIAssistantView.swift"
+    web_file: "js/views/ai.js"
+    components: ["CMP-003", "CMP-004"]
+    states: ["empty", "thinking", "draft", "duplicate"]
+
+components:
+  - id: "CMP-001"
+    name: "FilterBarView"
+    ios_file: "ios-swiftui/Components/FilterBarView.swift"
+    layer: "floating_control"
+  - id: "CMP-002"
+    name: "SlidingGlassTabBar"
+    ios_file: "ios-swiftui/ContentView.swift"
+    layer: "navigation"
+  - id: "CMP-003"
+    name: "GlassControlGroup"
+    ios_file: "ios-swiftui/Theme.swift"
+    layer: "floating_control"
+  - id: "CMP-004"
+    name: "SoftActionPill"
+    ios_file: "ios-swiftui/Theme.swift"
+    layer: "content_action"
+  - id: "CMP-005"
+    name: "HistoryRecordSheet"
+    ios_file: "ios-swiftui/Components/HistoryRecordSheet.swift"
+    layer: "sheet"
+  - id: "CMP-006"
+    name: "LabelPrintSheet"
+    ios_file: "ios-swiftui/Components/LabelPrintSheet.swift"
+    layer: "sheet"
+
+tasks:
+  - id: "TASK-001"
+    title: "建立 V4.0 事实源 app-spec/"
+    requirement_ids: ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006", "REQ-007", "REQ-008", "REQ-009"]
+    platform: "shared"
+    status: "completed"
+    depends_on: []
+  - id: "TASK-002"
+    title: "Xcode 模拟器验证当前 6 个未提交 SwiftUI 改动"
+    requirement_ids: ["REQ-008"]
+    platform: "ios"
+    status: "ready"
+    depends_on: ["TASK-001"]
+  - id: "TASK-003"
+    title: "跨端模型契约核对（Models.swift / data.js / ShopModels.kt）"
+    requirement_ids: ["REQ-005", "REQ-007", "REQ-009"]
+    platform: "shared"
+    status: "completed"
+    depends_on: ["TASK-001"]
+  - id: "TASK-004"
+    title: "扩展 scripts/test-core.js 覆盖 AI 旧键兜底、跨端契约与云同步核心逻辑"
+    requirement_ids: ["REQ-005", "REQ-006"]
+    platform: "web"
+    status: "completed"
+    depends_on: ["TASK-003"]
+  - id: "TASK-005"
+    title: "新增 iOS 单元测试 Target（TeaSpaceTests）"
+    requirement_ids: ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+    platform: "ios"
+    status: "in_review"
+    depends_on: ["TASK-002"]
+  - id: "TASK-006"
+    title: "iOS 大文件垂直切片拆分（计划已归档，待 Xcode 基线通过后实施）"
+    requirement_ids: ["REQ-001", "REQ-002", "REQ-008"]
+    platform: "ios"
+    status: "planned"
+    depends_on: ["TASK-005"]
+  - id: "TASK-007"
+    title: "Android 路线决策与规范化落地（ADR-004）"
+    requirement_ids: ["REQ-009"]
+    platform: "android"
+    status: "completed"
+    depends_on: ["TASK-001"]
+
+tests:
+  - id: "TEST-001"
+    title: "Web 核心纯函数回归测试（scripts/test-core.js）"
+    requirement_ids: ["REQ-003", "REQ-006", "REQ-007"]
+    task_ids: ["TASK-001", "TASK-004"]
+    type: "unit"
+    command: "/opt/homebrew/bin/node scripts/test-core.js"
+    status: "passed"
+    result: "22 passed, 0 failed (2026-12-29)"
+  - id: "TEST-002"
+    title: "iOS Liquid Glass 改动 Xcode 构建"
+    requirement_ids: ["REQ-008"]
+    task_ids: ["TASK-002"]
+    type: "build"
+    status: "not_run"
+  - id: "TEST-003"
+    title: "跨端模型契约往返测试"
+    requirement_ids: ["REQ-005", "REQ-007"]
+    task_ids: ["TASK-003"]
+    type: "integration"
+    status: "not_run"
+  - id: "TEST-004"
+    title: "云同步与 AI 行为回归测试"
+    requirement_ids: ["REQ-005", "REQ-006"]
+    task_ids: ["TASK-004"]
+    type: "unit"
+    command: "/opt/homebrew/bin/node scripts/test-core.js"
+    status: "passed"
+    result: "7 new tests passed within 22 passed, 0 failed (2026-12-29)"
+  - id: "TEST-005"
+    title: "iOS TeaSpaceTests 单元测试"
+    requirement_ids: ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+    task_ids: ["TASK-005"]
+    type: "unit"
+    status: "not_run"
+  - id: "TEST-006"
+    title: "Android 原生/打包构建验证"
+    requirement_ids: ["REQ-009"]
+    task_ids: ["TASK-007"]
+    type: "build"
+    status: "not_run"

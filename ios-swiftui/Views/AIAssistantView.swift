@@ -160,25 +160,26 @@ struct AIAssistantView: View {
     private var aiBottomDock: some View {
         VStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(dynamicPrompts, id: \.label) { item in
-                        Button {
-                            store.sendAIMessage(item.query)
-                        } label: {
-                            Text(item.label)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(item.tint)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .glassControl(in: Capsule(), interactive: true)
+                GlassControlGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(dynamicPrompts, id: \.label) { item in
+                            Button {
+                                store.sendAIMessage(item.query)
+                            } label: {
+                                Text(item.label)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(item.tint)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                    }
 
-                    Button {
-                        inputText = """
+                        Button {
+                            inputText = """
 品名：
 分类：
 规格：中杯
@@ -187,16 +188,17 @@ struct AIAssistantView: View {
 制作步骤：
 
 """
-                    } label: {
-                        Label("导入模板", systemImage: "doc.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.brand(for: scheme))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .glassControl(in: Capsule(), interactive: true)
+                        } label: {
+                            Label("导入模板", systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .glassControl(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("插入配方导入模板")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("插入配方导入模板")
                 }
                 .padding(.horizontal, 16)
             }
@@ -239,67 +241,69 @@ struct AIAssistantView: View {
                 .padding(.horizontal, 16)
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    onReturn?()
-                } label: {
-                    Image(systemName: returnTab.systemImage)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 52, height: 52)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassControl(in: Circle(), interactive: true)
-                .accessibilityLabel("返回\(returnTab.title)")
-
-                HStack(alignment: .bottom, spacing: 6) {
-                    Menu {
-                        Button {
-                            showPhotoPicker = true
-                        } label: {
-                            Label("选择配方图片", systemImage: "photo")
-                        }
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("选择配方文档 / PDF", systemImage: "doc")
-                        }
+            GlassControlGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        onReturn?()
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(AppTheme.brand(for: scheme))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("添加图片或文档")
-
-                    TextField("提问，或点 + 上传图片/文档...", text: $inputText, axis: .vertical)
-                        .font(.body)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...5)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: 38)
-
-                    Button(action: send) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(AppTheme.onBrand(for: scheme))
-                            .frame(width: 38, height: 38)
-                            .background(
-                                AppTheme.brand(for: scheme).opacity(canSend ? 1 : 0.42),
-                                in: Circle()
-                            )
+                        Image(systemName: returnTab.systemImage)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 52, height: 52)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel("发送问题")
+                    .glassControl(in: Circle(), interactive: true)
+                    .accessibilityLabel("返回\(returnTab.title)")
+
+                    HStack(alignment: .bottom, spacing: 6) {
+                        Menu {
+                            Button {
+                                showPhotoPicker = true
+                            } label: {
+                                Label("选择配方图片", systemImage: "photo")
+                            }
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Label("选择配方文档 / PDF", systemImage: "doc")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("添加图片或文档")
+
+                        TextField("提问，或点 + 上传图片/文档...", text: $inputText, axis: .vertical)
+                            .font(.body)
+                            .textFieldStyle(.plain)
+                            .lineLimit(1...5)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 38)
+
+                        Button(action: send) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(AppTheme.onBrand(for: scheme))
+                                .frame(width: 38, height: 38)
+                                .background(
+                                    AppTheme.brand(for: scheme).opacity(canSend ? 1 : 0.42),
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                        .accessibilityLabel("发送问题")
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 7)
+                    .padding(.vertical, 7)
+                    .frame(minHeight: 52)
+                    .glassControl(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
                 }
-                .padding(.leading, 8)
-                .padding(.trailing, 7)
-                .padding(.vertical, 7)
-                .frame(minHeight: 52)
-                .glassControl(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -685,7 +689,7 @@ struct AIAssistantView: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .glassControl(in: Capsule(), interactive: true)
+                                    .softActionPill(tint: AppTheme.brand(for: scheme))
                             }
                             .buttonStyle(.plain)
                         }

@@ -624,7 +624,7 @@ struct RecipesView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .glassControl(in: Capsule(), interactive: true)
+                        .softActionPill()
                     }
                     .buttonStyle(.plain)
                 }
@@ -950,7 +950,7 @@ struct RecipeEditorSheet: View {
                 .foregroundStyle(AppTheme.brand(for: scheme))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .glassControl(in: Capsule(), interactive: true)
+                .softActionPill(tint: AppTheme.brand(for: scheme))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -979,7 +979,7 @@ struct RecipeEditorSheet: View {
                 .font(.caption.weight(.bold))
                 .foregroundStyle(AppTheme.brand(for: scheme))
                 .frame(width: 28, height: 28)
-                .glassControl(in: Circle(), interactive: true)
+                .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1099,7 +1099,7 @@ struct RecipeEditorSheet: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(AppTheme.brand(for: scheme))
                             .frame(width: 28, height: 28)
-                            .glassControl(in: Circle(), interactive: true)
+                            .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("添加自定义杯型")
@@ -1165,7 +1165,7 @@ struct RecipeEditorSheet: View {
                 .foregroundStyle(fgColor)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .glassControl(in: Capsule(), interactive: !exists)
+                .softActionPill(tint: exists ? nil : AppTheme.brand(for: scheme))
                 .opacity(exists ? 0.55 : 1)
         }
         .buttonStyle(.plain)
@@ -1371,7 +1371,7 @@ private struct RecipeHistorySheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.plain)
                     }

@@ -237,7 +237,7 @@ struct InventoryView: View {
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 6)
-                                    .glassControl(in: Capsule(), interactive: true)
+                                    .softActionPill()
                                     .buttonStyle(.plain)
                                 }
                                 .padding(.horizontal, 16)
@@ -573,7 +573,7 @@ struct InventoryView: View {
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(.primary)
                                     .frame(width: 34, height: 34)
-                                    .glassControl(in: Circle(), interactive: true)
+                                    .softActionPill(in: Circle())
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(Rectangle())
                             }
@@ -1094,7 +1094,7 @@ private struct StocktakeSheet: View {
             .foregroundStyle(AppTheme.brand(for: scheme))
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .glassControl(in: RoundedRectangle(cornerRadius: 8), interactive: true)
+            .softActionPill(tint: AppTheme.brand(for: scheme), in: RoundedRectangle(cornerRadius: 8))
             .buttonStyle(.plain)
 
             let isFocused = focusedItemId == item.id
@@ -1292,7 +1292,7 @@ private struct StocktakeHistorySheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.plain)
 
@@ -1306,7 +1306,7 @@ private struct StocktakeHistorySheet: View {
                                 .foregroundStyle(AppTheme.statusDanger(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.statusDanger(for: scheme))
                         }
                         .buttonStyle(.plain)
                     }

@@ -39,6 +39,7 @@ targets:
         excludes:
           - "Components/**"
           - "Views/**"
+          - "Tests/**"
           - Resources/**
           - project.yml
           - README.md
@@ -52,3 +53,19 @@ targets:
         name: Views
       - path: Resources/Assets.xcassets
         buildPhase: resources
+
+  TeaSpaceTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+        name: Tests
+    dependencies:
+      - target: TeaSpace
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.teaspace.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"

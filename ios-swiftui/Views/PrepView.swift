@@ -524,7 +524,7 @@ struct PrepView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .glassControl(in: Capsule(), interactive: true)
+                        .softActionPill()
                     }
                     .buttonStyle(.plain)
                 }
@@ -828,7 +828,7 @@ struct PrepEditorSheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1106,7 +1106,7 @@ private struct PrepHistorySheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.plain)
                     }

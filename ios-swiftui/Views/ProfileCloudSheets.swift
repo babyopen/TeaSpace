@@ -39,7 +39,7 @@ struct WebDAVSettingsSheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.plain)
                     }
@@ -65,7 +65,7 @@ struct WebDAVSettingsSheet: View {
                                 .foregroundStyle(AppTheme.brand(for: scheme))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill(tint: AppTheme.brand(for: scheme))
                         }
                         .buttonStyle(.borderless)
                         Button {
@@ -76,7 +76,7 @@ struct WebDAVSettingsSheet: View {
                                 .foregroundStyle(.primary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill()
                         }
                         .buttonStyle(.borderless)
                         Button {
@@ -87,7 +87,7 @@ struct WebDAVSettingsSheet: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .softActionPill()
                         }
                         .buttonStyle(.borderless)
                         Spacer()
@@ -226,7 +226,7 @@ struct WebDAVSettingsSheet: View {
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 6)
                                             .contentShape(Capsule())
-                                            .glassControl(in: Capsule(), interactive: true)
+                                            .softActionPill(tint: AppTheme.brand(for: scheme))
                                     }
                                     .buttonStyle(.borderless)
                                     .opacity(isBusy ? 0.5 : 1)
@@ -241,7 +241,7 @@ struct WebDAVSettingsSheet: View {
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 6)
                                             .contentShape(Capsule())
-                                            .glassControl(in: Capsule(), interactive: true)
+                                            .softActionPill(tint: Color(.systemRed))
                                     }
                                     .buttonStyle(.borderless)
                                     .opacity(isBusy ? 0.5 : 1)
