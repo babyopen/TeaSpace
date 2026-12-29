@@ -39,6 +39,7 @@ struct RecipesView: View {
     @State private var pendingDeleteRecipe: Recipe?
     @State private var historyRecipeId: String?
     @State private var isBatchMode = false
+    @State private var isPrepBatchMode = false
     @State private var selectedIds: Set<String> = []
     @State private var showBatchMoveSheet = false
     @State private var showBatchDeleteConfirm = false
@@ -46,6 +47,10 @@ struct RecipesView: View {
 
     private var visibleRecipeIds: [String] {
         filteredRecipes.map(\.id)
+    }
+
+    private var hiddenSelectedCount: Int {
+        selectedIds.subtracting(visibleRecipeIds).count
     }
 
     private var allVisibleSelected: Bool {
@@ -115,33 +120,12 @@ struct RecipesView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scrollProxy in
             List {
                 // 分类筛选栏
                 Section {
                     FilterBarView(options: filters, selection: $selectedFilter)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .listRowBackground(Color.clear)
-                }
-
-                if isBatchMode {
-                    Section {
-                        BatchSelectionToolbar(
-                            selectedCount: selectedIds.count,
-                            allVisibleSelected: allVisibleSelected,
-                            hasVisibleItems: !visibleRecipeIds.isEmpty,
-                            onToggleSelectAll: {
-                                if allVisibleSelected {
-                                    for id in visibleRecipeIds { selectedIds.remove(id) }
-                                } else {
-                                    selectedIds.formUnion(visibleRecipeIds)
-                                }
-                            },
-                            onCancel: { exitBatchMode() }
-                        )
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
-                        .listRowBackground(Color.clear)
-                    }
                 }
 
                 // 配方列表
@@ -157,8 +141,7 @@ struct RecipesView: View {
                 } else {
                     ForEach(filteredRecipes) { recipe in
                         Section {
-                            recipeRow(recipe, scrollProxy: scrollProxy)
-                                .id(recipe.id)
+                            recipeHeaderRow(recipe)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     if !store.isCloudReadOnly && !isBatchMode {
                                         Button(role: .destructive) {
@@ -187,7 +170,60 @@ struct RecipesView: View {
                                         .tint(.pink)
                                     }
                                 }
+                                .contextMenu {
+                                    if !store.isCloudReadOnly && !isBatchMode {
+                                        Button {
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                                expandedId = nil
+                                                isBatchMode = true
+                                                selectedIds.insert(recipe.id)
+                                            }
+                                            batchHapticTick += 1
+                                        } label: {
+                                            Label("选择", systemImage: "checkmark.circle")
+                                        }
+
+                                        Divider()
+
+                                        Button {
+                                            editorTarget = .edit(recipe)
+                                        } label: {
+                                            Label("编辑配方", systemImage: "pencil")
+                                        }
+
+                                        Button {
+                                            store.toggleFavorite(recipe.id)
+                                        } label: {
+                                            Label(
+                                                recipe.favorite ? "取消收藏" : "收藏",
+                                                systemImage: recipe.favorite ? "heart.slash" : "heart"
+                                            )
+                                        }
+
+                                        Button {
+                                            store.batchSetRecipesNew(ids: [recipe.id], isNew: !recipe.isCurrentlyNew)
+                                        } label: {
+                                            Label(
+                                                recipe.isCurrentlyNew ? "取消上新" : "标为上新",
+                                                systemImage: recipe.isCurrentlyNew ? "sparkles.slash" : "sparkles"
+                                            )
+                                        }
+
+                                        Divider()
+
+                                        Button(role: .destructive) {
+                                            pendingDeleteRecipe = recipe
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                    }
+                                }
                                 .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+
+                            if !isBatchMode && expandedId == recipe.id {
+                                recipeDetailRow(recipe)
+                                    .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+                            }
                         }
                     }
                 }
@@ -196,83 +232,86 @@ struct RecipesView: View {
             .listSectionSpacing(10)
             .contentMargins(.top, 4, for: .scrollContent)
             .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
-            .toolbar(.hidden, for: .navigationBar)
-            .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 8) {
-                    CompactSearchField(prompt: "搜索饮品、原料或步骤...", text: $searchText)
-
-                    if !isBatchMode {
-                        Button {
-                            showPrep = true
-                        } label: {
-                            Label("备料", systemImage: "list.clipboard")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 12)
-                                .frame(height: 40)
-                                .glassControl(in: Capsule(), interactive: true)
-                        }
-                        .buttonStyle(.plain)
+            .searchableBatchToolbar(
+                isBatchMode: isBatchMode,
+                selectedCount: selectedIds.count,
+                hiddenSelectedCount: hiddenSelectedCount,
+                allVisibleSelected: allVisibleSelected,
+                hasVisibleItems: !visibleRecipeIds.isEmpty,
+                searchPrompt: "搜索饮品、原料或步骤...",
+                searchText: $searchText,
+                onToggleSelectAll: {
+                    if allVisibleSelected {
+                        for id in visibleRecipeIds { selectedIds.remove(id) }
+                    } else {
+                        selectedIds.formUnion(visibleRecipeIds)
                     }
-
-                    if !store.isCloudReadOnly && !isBatchMode {
-                        GlassAddButton(accessibilityLabel: "新增配方") {
+                },
+                onCancelBatch: { exitBatchMode() }
+            ) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("备料") {
+                        showPrep = true
+                    }
+                }
+                if !store.isCloudReadOnly {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
                             createKind = .recipe
                             sharedCreateTitle = ""
                             editorTarget = .create
+                        } label: {
+                            Label("新增配方", systemImage: "plus")
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .topBarBackdrop()
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isBatchMode {
-                    BatchActionBar(items: [
-                        BatchActionItem(
-                            id: "move",
-                            title: "移动",
-                            systemImage: "folder",
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            showBatchMoveSheet = true
-                        },
-                        BatchActionItem(
-                            id: "new",
-                            title: batchAllNew ? "取消上新" : "上新",
-                            systemImage: batchAllNew ? "sparkles.slash" : "sparkles",
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
-                            exitBatchMode()
-                        },
-                        BatchActionItem(
-                            id: "fav",
-                            title: batchAllFavorite ? "取消收藏" : "收藏",
-                            systemImage: batchAllFavorite ? "heart.slash" : "heart",
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
-                            exitBatchMode()
-                        },
-                        BatchActionItem(
-                            id: "delete",
-                            title: "删除",
-                            systemImage: "trash",
-                            isDestructive: true,
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            showBatchDeleteConfirm = true
-                        }
-                    ])
+            .batchBottomToolbar(
+                isActive: isBatchMode,
+                hideTabBar: isBatchMode || (showPrep && isPrepBatchMode),
+                items: [
+                    BatchActionItem(
+                        id: "move",
+                        title: "移动",
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchMoveSheet = true
+                    },
+                    BatchActionItem(
+                        id: "new",
+                        title: batchAllNew ? "取消上新" : "上新",
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
+                        exitBatchMode()
+                    },
+                    BatchActionItem(
+                        id: "fav",
+                        title: batchAllFavorite ? "取消收藏" : "收藏",
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
+                        exitBatchMode()
+                    },
+                    BatchActionItem(
+                        id: "delete",
+                        title: "删除",
+                        isDestructive: true,
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchDeleteConfirm = true
+                    }
+                ]
+            )
+            .navigationDestination(isPresented: $showPrep) {
+                PrepView { active in
+                    isPrepBatchMode = active
                 }
             }
-            }
-            .navigationDestination(isPresented: $showPrep) {
-                PrepView()
+            .onChange(of: showPrep) { _, visible in
+                if !visible {
+                    isPrepBatchMode = false
+                }
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
@@ -357,7 +396,9 @@ struct RecipesView: View {
                 exitBatchMode()
             }
         } message: {
-            Text("确定删除选中的 \(selectedIds.count) 个配方吗？删除后将无法恢复。")
+            Text(hiddenSelectedCount > 0
+                 ? "确定删除选中的 \(selectedIds.count) 个配方吗？（其中 \(hiddenSelectedCount) 项不在当前筛选结果中）删除后将无法恢复。"
+                 : "确定删除选中的 \(selectedIds.count) 个配方吗？删除后将无法恢复。")
         }
         .onDisappear {
             if isBatchMode { exitBatchMode() }
@@ -365,112 +406,120 @@ struct RecipesView: View {
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
-    }
-
-    private func toggleExpand(_ id: String, scrollProxy: ScrollViewProxy) {
-        let previousId = expandedId
-        let isOpening = previousId != id
-        let collapsingAbove: Bool
-        if isOpening,
-           let prevId = previousId,
-           let prevIdx = filteredRecipes.firstIndex(where: { $0.id == prevId }),
-           let nextIdx = filteredRecipes.firstIndex(where: { $0.id == id }) {
-            collapsingAbove = prevIdx < nextIdx
-        } else {
-            collapsingAbove = false
-        }
-
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            expandedId = isOpening ? id : nil
-        }
-
-        if collapsingAbove {
-            // 等待上方卡片收起布局更新后，将被点开的卡片标题拉回搜索栏下方可视区
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard expandedId == id else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    scrollProxy.scrollTo(id, anchor: .top)
-                }
+        .onChange(of: store.state.recipes.map(\.id)) { _, ids in
+            if let exp = expandedId, !ids.contains(exp) {
+                expandedId = nil
+            }
+            guard isBatchMode else { return }
+            if ids.isEmpty {
+                exitBatchMode()
+            } else {
+                selectedIds.formIntersection(ids)
             }
         }
     }
 
-    private func recipeRow(_ recipe: Recipe, scrollProxy: ScrollViewProxy) -> some View {
+    private func toggleExpand(_ id: String) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            expandedId = (expandedId == id) ? nil : id
+        }
+    }
+
+    private func recipeHeaderRow(_ recipe: Recipe) -> some View {
         let isExpanded = !isBatchMode && expandedId == recipe.id
         let isSelected = selectedIds.contains(recipe.id)
         let activeSize = store.selectedSizes[recipe.id] ?? recipe.variants.first?.size ?? recipe.size
-        let activeVariant = recipe.variants.first(where: { $0.size == activeSize }) ?? recipe.variants.first
-        let ingredients = activeVariant?.ingredients ?? recipe.ingredients
-        let steps = activeVariant?.steps ?? recipe.steps
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                if isBatchMode {
-                    BatchCheckCircle(isSelected: isSelected)
-                        .padding(.trailing, 2)
-                }
+        return Group {
+            if isBatchMode {
+                Button {
+                    toggleSelection(recipe.id)
+                } label: {
+                    HStack(alignment: .center, spacing: 8) {
+                        BatchCheckCircle(isSelected: isSelected)
+                            .padding(.trailing, 2)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        if isBatchMode {
-                            toggleSelection(recipe.id)
-                        } else {
-                            toggleExpand(recipe.id, scrollProxy: scrollProxy)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(recipe.name)
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text(recipe.category)
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                            if isBatchMode && recipe.isCurrentlyNew {
-                                Text("上新")
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(recipe.name)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                Text(recipe.category)
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.brand(for: scheme))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
-                            }
-                            if isBatchMode && recipe.favorite {
-                                Image(systemName: "heart.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.pink)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if !recipe.variants.isEmpty && !isBatchMode {
-                        PillSelectorView(
-                            label: "规格",
-                            options: recipe.variants.map(\.size),
-                            selection: Binding(
-                                get: { activeSize },
-                                set: { newSize in
-                                    store.selectedSizes[recipe.id] = newSize
-                                    if expandedId != recipe.id {
-                                        toggleExpand(recipe.id, scrollProxy: scrollProxy)
-                                    }
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                if recipe.isCurrentlyNew {
+                                    Text("上新")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppTheme.brand(for: scheme))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
                                 }
-                            )
-                        )
-                    } else if !recipe.variants.isEmpty && isBatchMode {
-                        Text(recipe.variants.map(\.size).joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                                if recipe.favorite {
+                                    Image(systemName: "heart.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.pink)
+                                }
+                                Spacer(minLength: 0)
+                            }
 
-                if !isBatchMode {
+                            if !recipe.variants.isEmpty {
+                                Text(recipe.variants.map(\.size).joined(separator: " · "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            toggleExpand(recipe.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(recipe.name)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                Text(recipe.category)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !recipe.variants.isEmpty {
+                            PillSelectorView(
+                                label: "规格",
+                                options: recipe.variants.map(\.size),
+                                selection: Binding(
+                                    get: { activeSize },
+                                    set: { newSize in
+                                        store.selectedSizes[recipe.id] = newSize
+                                        if expandedId != recipe.id {
+                                            toggleExpand(recipe.id)
+                                        }
+                                    }
+                                )
+                            )
+                        }
+                    }
+
                     Button {
                         guard store.guardCloudWritable("修改收藏") else { return }
                         store.toggleFavorite(recipe.id)
@@ -485,11 +534,12 @@ struct RecipesView: View {
                     .accessibilityLabel(recipe.favorite ? "取消收藏\(recipe.name)" : "收藏\(recipe.name)")
 
                     Button {
-                        toggleExpand(recipe.id, scrollProxy: scrollProxy)
+                        toggleExpand(recipe.id)
                     } label: {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -497,24 +547,25 @@ struct RecipesView: View {
                     .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isBatchMode {
-                    toggleSelection(recipe.id)
-                }
-            }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                guard !store.isCloudReadOnly && !isBatchMode else { return }
+        }
+        .accessibilityAction(named: "多选") {
+            guard !store.isCloudReadOnly && !isBatchMode else { return }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 expandedId = nil
                 isBatchMode = true
                 selectedIds.insert(recipe.id)
-                batchHapticTick += 1
             }
+        }
+        .padding(.vertical, 4)
+    }
 
-            if isExpanded {
-                Divider()
-                    .padding(.vertical, 2)
+    private func recipeDetailRow(_ recipe: Recipe) -> some View {
+        let activeSize = store.selectedSizes[recipe.id] ?? recipe.variants.first?.size ?? recipe.size
+        let activeVariant = recipe.variants.first(where: { $0.size == activeSize }) ?? recipe.variants.first
+        let ingredients = activeVariant?.ingredients ?? recipe.ingredients
+        let steps = activeVariant?.steps ?? recipe.steps
 
+        return VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("原料配比（\(activeSize)）", systemImage: "leaf.fill")
                         .font(.subheadline.weight(.semibold))
@@ -561,7 +612,6 @@ struct RecipesView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
-            }
         }
         .padding(.vertical, 4)
     }

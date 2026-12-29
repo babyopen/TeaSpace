@@ -186,6 +186,7 @@ struct ProfileView: View {
                             .frame(width: 170)
                             .onChange(of: store.state.settings.themeMode) { _, newMode in
                                 if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
+                                    store.markUserSyncPending("themeMode")
                                     Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
                                 }
                             }
@@ -237,6 +238,7 @@ struct ProfileView: View {
                                         store.state.settings.accentColor = ""
                                         store.showToast("已恢复默认主题色")
                                         if store.isCloudSignedIn {
+                                            store.markUserSyncPending("accentColor")
                                             Task { _ = await store.cloudUpdateUserPrefs(accentColor: "") }
                                         }
                                     }
@@ -251,6 +253,7 @@ struct ProfileView: View {
                                             if !hex.isEmpty {
                                                 store.state.settings.accentColor = hex
                                                 if store.isCloudSignedIn {
+                                                    store.markUserSyncPending("accentColor")
                                                     Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
                                                 }
                                             }
@@ -268,6 +271,7 @@ struct ProfileView: View {
                                         store.state.settings.accentColor = preset.hex
                                         store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
                                         if store.isCloudSignedIn {
+                                            store.markUserSyncPending("accentColor")
                                             Task { _ = await store.cloudUpdateUserPrefs(accentColor: preset.hex) }
                                         }
                                     } label: {

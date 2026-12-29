@@ -35,6 +35,7 @@
     }
 
     function enterAiMode() {
+      if (typeof exitBatchMode === 'function') exitBatchMode(false);
       if (activeTab !== 'ai') {
         lastMainTab = activeTab;
       }

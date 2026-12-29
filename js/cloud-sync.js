@@ -449,26 +449,141 @@ function downloadRemoteBgAsDataUrl(url) {
     }));
 }
 
+function getPendingUserSyncKey(userId) {
+  const uid = String(userId || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  return uid ? `teaspace_user_pending_sync_${uid}` : '';
+}
+
+function getCurrentCloudUserId() {
+  const cfg = loadCloudConfig();
+  return String((cfg.user && cfg.user.userId) || '').trim();
+}
+
+function loadPendingUserSyncFields(userId) {
+  const key = getPendingUserSyncKey(userId !== undefined ? userId : getCurrentCloudUserId());
+  if (!key) return new Set();
+  try {
+    const raw = localStorage.getItem(key);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x) : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function savePendingUserSyncFields(userId, fieldsSet) {
+  const key = getPendingUserSyncKey(userId !== undefined ? userId : getCurrentCloudUserId());
+  if (!key) return;
+  try {
+    const arr = Array.from(fieldsSet || []);
+    if (arr.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(arr));
+  } catch (e) {}
+}
+
+function markUserSyncPending(field) {
+  if (!field || !isCloudSignedIn()) return;
+  const uid = getCurrentCloudUserId();
+  if (!uid) return;
+  const fields = loadPendingUserSyncFields(uid);
+  fields.add(String(field));
+  savePendingUserSyncFields(uid, fields);
+}
+
+function clearUserSyncPending(field) {
+  if (!field) return;
+  const uid = getCurrentCloudUserId();
+  if (!uid) return;
+  const fields = loadPendingUserSyncFields(uid);
+  if (fields.delete(String(field))) {
+    savePendingUserSyncFields(uid, fields);
+  }
+}
+
+function isUserSyncPending(field, userId) {
+  const uid = userId !== undefined ? String(userId || '').trim() : getCurrentCloudUserId();
+  if (!uid) return false;
+  return loadPendingUserSyncFields(uid).has(String(field));
+}
+
+function hasPendingUserSync() {
+  if (!isCloudSignedIn()) return false;
+  return loadPendingUserSyncFields(getCurrentCloudUserId()).size > 0;
+}
+
+let __userSyncFlushInFlight = false;
+async function flushPendingUserSyncFields(opts = {}) {
+  if (!isCloudSignedIn() || __userSyncFlushInFlight) return { ok: true, skipped: true };
+  const uid = getCurrentCloudUserId();
+  const pending = loadPendingUserSyncFields(uid);
+  if (pending.size === 0) return { ok: true, skipped: true };
+  __userSyncFlushInFlight = true;
+  let allOk = true;
+  try {
+    if (pending.has('profile') && typeof state !== 'undefined' && state && state.account) {
+      const res = await cloudUpdateProfile({
+        displayName: state.account.userName,
+        phone: state.account.phone,
+        avatar: state.account.avatar
+      });
+      if (!res.ok) allOk = false;
+    }
+    if (pending.has('customBg') && typeof state !== 'undefined' && state && state.settings) {
+      const cleared = Boolean(state.settings.customBgCleared || !state.settings.customBg);
+      const res = await cloudUploadUserBg(cleared ? '' : state.settings.customBg, cleared);
+      if (!res.ok) allOk = false;
+    }
+    const prefsPatch = {};
+    if (pending.has('themeMode') && typeof state !== 'undefined' && state && state.settings) {
+      prefsPatch.themeMode = state.settings.themeMode || 'auto';
+    }
+    if (pending.has('accentColor') && typeof state !== 'undefined' && state && state.settings) {
+      prefsPatch.accentColor = state.settings.accentColor || '';
+    }
+    if (pending.has('aiConfig') && typeof state !== 'undefined' && state && state.settings) {
+      prefsPatch.aiConfig = state.settings.ai;
+    }
+    if (Object.keys(prefsPatch).length > 0) {
+      const res = await cloudUpdateUserPrefs(prefsPatch);
+      if (!res.ok) allOk = false;
+    }
+    if (pending.has('aiMessages')) {
+      const res = await cloudPushUserAiMessages(typeof aiMessages !== 'undefined' ? aiMessages : []);
+      if (!res.ok) allOk = false;
+    }
+    return { ok: allOk };
+  } finally {
+    __userSyncFlushInFlight = false;
+  }
+}
+
 function applySelfUserPayload(user) {
   if (!user || typeof user !== 'object') return;
   const userId = String(user.userId || '').trim();
+  const profilePending = isUserSyncPending('profile', userId);
+  const themePending = isUserSyncPending('themeMode', userId);
+  const accentPending = isUserSyncPending('accentColor', userId);
+  const bgPending = isUserSyncPending('customBg', userId);
+  const aiConfigPending = isUserSyncPending('aiConfig', userId);
   let changed = false;
 
   if (typeof state !== 'undefined' && state && state.account) {
-    const nextName = String(user.displayName || user.username || '').trim();
-    if (nextName && nextName !== state.account.userName) {
-      state.account.userName = nextName;
-      changed = true;
-    }
-    if (typeof user.phone === 'string' && user.phone !== state.account.phone) {
-      state.account.phone = user.phone;
-      changed = true;
-    }
-    if (typeof user.avatar === 'string') {
-      const cleanAv = typeof sanitizeAvatarDataUrl === 'function' ? sanitizeAvatarDataUrl(user.avatar) : user.avatar;
-      if (cleanAv !== state.account.avatar) {
-        state.account.avatar = cleanAv;
+    if (!profilePending) {
+      const nextName = String(user.displayName || user.username || '').trim();
+      if (nextName && nextName !== state.account.userName) {
+        state.account.userName = nextName;
         changed = true;
+      }
+      if (typeof user.phone === 'string' && user.phone !== state.account.phone) {
+        state.account.phone = user.phone;
+        changed = true;
+      }
+      if (typeof user.avatar === 'string') {
+        const cleanAv = typeof sanitizeAvatarDataUrl === 'function' ? sanitizeAvatarDataUrl(user.avatar) : user.avatar;
+        if (cleanAv !== state.account.avatar) {
+          state.account.avatar = cleanAv;
+          changed = true;
+        }
       }
     }
     if (user.role) {
@@ -482,20 +597,20 @@ function applySelfUserPayload(user) {
 
   if (user.prefs && typeof user.prefs === 'object' && typeof state !== 'undefined' && state && state.settings) {
     const p = user.prefs;
-    if (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark') {
+    if (!themePending && (p.themeMode === 'auto' || p.themeMode === 'light' || p.themeMode === 'dark')) {
       if (state.settings.themeMode !== p.themeMode) {
         state.settings.themeMode = p.themeMode;
         changed = true;
       }
     }
-    if (typeof p.accentColor === 'string') {
+    if (!accentPending && typeof p.accentColor === 'string') {
       const cleanAccent = typeof sanitizeAccentColor === 'function' ? sanitizeAccentColor(p.accentColor) : p.accentColor;
       if (state.settings.accentColor !== cleanAccent) {
         state.settings.accentColor = cleanAccent;
         changed = true;
       }
     }
-    if (typeof p.customBgFileId === 'string') {
+    if (!bgPending && typeof p.customBgFileId === 'string') {
       const remoteFid = p.customBgFileId.trim();
       const cachedFid = getCachedUserBgFileId(userId);
       const seqAtStart = window.__customBgMutationSeq || 0;
@@ -510,6 +625,7 @@ function applySelfUserPayload(user) {
       } else if (remoteFid !== cachedFid && p.customBgUrl) {
         downloadRemoteBgAsDataUrl(p.customBgUrl).then((dataUrl) => {
           if ((window.__customBgMutationSeq || 0) !== seqAtStart) return;
+          if (isUserSyncPending('customBg', userId)) return;
           const safe = sanitizeBgDataUrl(dataUrl);
           if (!safe) return;
           state.settings.customBg = safe;
@@ -529,7 +645,7 @@ function applySelfUserPayload(user) {
     }
   }
 
-  if (user.aiConfig && typeof user.aiConfig === 'object' && typeof state !== 'undefined' && state && state.settings) {
+  if (!aiConfigPending && user.aiConfig && typeof user.aiConfig === 'object' && typeof state !== 'undefined' && state && state.settings) {
     const curAi = state.settings.ai && typeof state.settings.ai === 'object' ? state.settings.ai : {};
     const mergedAi = typeof sanitizeAiSettings === 'function'
       ? sanitizeAiSettings({ ...curAi, ...user.aiConfig })
@@ -555,8 +671,9 @@ async function cloudUpdateProfile({ displayName, phone, avatar } = {}) {
   if (phone !== undefined) body.phone = String(phone || '').trim();
   if (avatar !== undefined) body.avatar = String(avatar || '');
   const res = await cloudCall('updateProfile', body);
-  if (res.ok && res.user) {
-    saveCloudConfig({ user: res.user });
+  if (res.ok) {
+    clearUserSyncPending('profile');
+    if (res.user) saveCloudConfig({ user: res.user });
   }
   return res;
 }
@@ -567,6 +684,7 @@ async function cloudUploadUserBg(dataUrl, clear = false) {
   const userId = String((cfg.user && cfg.user.userId) || '').trim();
   const res = await cloudCall('uploadUserBg', clear ? { clear: true } : { dataUrl: String(dataUrl || '') });
   if (res.ok) {
+    clearUserSyncPending('customBg');
     const nextFid = String(res.customBgFileId || '').trim();
     setCachedUserBgFileId(userId, nextFid);
     const nextUser = {
@@ -586,16 +704,23 @@ async function cloudUploadUserBg(dataUrl, clear = false) {
 async function cloudUpdateUserPrefs(patch = {}) {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
   const res = await cloudCall('updateUserPrefs', patch);
-  if (res.ok && res.user) {
-    saveCloudConfig({ user: res.user });
+  if (res.ok) {
+    ['themeMode', 'accentColor', 'aiConfig'].forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(patch, k)) {
+        clearUserSyncPending(k);
+      }
+    });
+    if (res.user) saveCloudConfig({ user: res.user });
   }
   return res;
 }
 
 async function cloudPullUserAiMessages() {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  if (isUserSyncPending('aiMessages')) return { ok: true, skipped: true };
   const res = await cloudCall('syncUserAiMessages', { mode: 'pull' });
   if (!res.ok) return res;
+  if (isUserSyncPending('aiMessages')) return { ok: true, skipped: true };
   if (Array.isArray(res.messages)) {
     const normalized = res.messages
       .filter(m => m && (m.role === 'user' || m.role === 'ai' || typeof m.isUser === 'boolean') && typeof m.text === 'string')
@@ -633,11 +758,16 @@ async function cloudPushUserAiMessages(messages) {
       source: m.source ? String(m.source) : undefined,
       cards: Array.isArray(m.cards) ? m.cards : undefined
     }));
-  return cloudCall('syncUserAiMessages', { mode: 'push', messages: clean });
+  const res = await cloudCall('syncUserAiMessages', { mode: 'push', messages: clean });
+  if (res.ok) {
+    clearUserSyncPending('aiMessages');
+  }
+  return res;
 }
 
 function scheduleUserAiMessagesPush() {
   if (__skipAiMessagesCloudPush || !isCloudSignedIn()) return;
+  markUserSyncPending('aiMessages');
   if (__userAiPushTimer !== null) clearTimeout(__userAiPushTimer);
   __userAiPushTimer = setTimeout(() => {
     __userAiPushTimer = null;
@@ -1293,6 +1423,9 @@ function initCloudSyncListeners() {
   __cloudListenersBound = true;
   const onRecover = () => {
     if (!isCloudSignedIn()) return;
+    if (typeof flushPendingUserSyncFields === 'function' && typeof hasPendingUserSync === 'function' && hasPendingUserSync()) {
+      flushPendingUserSyncFields({ silent: true }).catch(() => {});
+    }
     if (isCloudOwner() && hasPendingCloudPush()) {
       flushPendingCloudPush({ silent: false }).catch(() => {});
     }

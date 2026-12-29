@@ -5,6 +5,7 @@
     function renderExpiry() {
       const container = document.getElementById('view-expiry');
       if (state.batches.length === 0) {
+        if (typeof exitBatchMode === 'function') exitBatchMode(false);
         container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">暂无效期记录，点击右上角「记效期」添加。</div>`;
         return;
       }

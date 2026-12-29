@@ -323,6 +323,12 @@ extension ShopStore {
         }
         if !sel.customBg {
             exportState.settings.customBg = ""
+        } else if exportState.settings.customBg == Self.bgFileSentinel {
+            if let fileData = Self.readBgData(storeId: activeStoreId), !fileData.isEmpty {
+                exportState.settings.customBg = "data:image/jpeg;base64,\(fileData.base64EncodedString())"
+            } else {
+                exportState.settings.customBg = ""
+            }
         }
         if !sel.aiConfig {
             exportState.settings.ai = AISettings()

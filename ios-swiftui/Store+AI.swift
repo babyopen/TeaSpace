@@ -32,7 +32,17 @@ extension ShopStore {
         messages = []
         aiLastRecipeId = nil
         defaults.removeObject(forKey: aiChatStorageKey())
-        scheduleUserAiMessagesPush()
+        if activeStoreId == "guest" {
+            defaults.removeObject(forKey: legacyAIChatStorageKey)
+        }
+        if isCloudSignedIn {
+            markUserSyncPending("aiMessages")
+            userAiPushTask?.cancel()
+            userAiPushTask = nil
+            Task { [weak self] in
+                _ = await self?.cloudPushUserAiMessages(silent: true)
+            }
+        }
         showToast("已清空对话记录")
     }
 

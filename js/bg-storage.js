@@ -86,10 +86,18 @@ function writeCustomBgToIDB(dataUrl, dbName, storeId) {
 
 function clearLegacyCustomBgStorage() {
   // 仅清理旧版全局背景键；保留其他门店沙盒不受影响
+  const keys = [];
+  if (typeof BG_STORAGE_KEY !== 'undefined' && BG_STORAGE_KEY) {
+    keys.push(BG_STORAGE_KEY);
+  }
   for (const legacyKey of LEGACY_BG_STORAGE_KEYS || []) {
-    if (!legacyKey || legacyKey === BG_STORAGE_KEY) continue;
+    if (legacyKey && !keys.includes(legacyKey)) {
+      keys.push(legacyKey);
+    }
+  }
+  for (const key of keys) {
     try {
-      localStorage.removeItem(legacyKey);
+      localStorage.removeItem(key);
     } catch (e) {}
   }
 }

@@ -46,6 +46,10 @@ struct InventoryView: View {
         filteredItems.map(\.id)
     }
 
+    private var hiddenSelectedCount: Int {
+        selectedIds.subtracting(visibleItemIds).count
+    }
+
     private var allVisibleSelected: Bool {
         !visibleItemIds.isEmpty && visibleItemIds.allSatisfy { selectedIds.contains($0) }
     }
@@ -233,26 +237,6 @@ struct InventoryView: View {
                     .listRowBackground(Color.clear)
                 }
 
-                if isBatchMode {
-                    Section {
-                        BatchSelectionToolbar(
-                            selectedCount: selectedIds.count,
-                            allVisibleSelected: allVisibleSelected,
-                            hasVisibleItems: !visibleItemIds.isEmpty,
-                            onToggleSelectAll: {
-                                if allVisibleSelected {
-                                    for id in visibleItemIds { selectedIds.remove(id) }
-                                } else {
-                                    selectedIds.formUnion(visibleItemIds)
-                                }
-                            },
-                            onCancel: { exitBatchMode() }
-                        )
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
-                        .listRowBackground(Color.clear)
-                    }
-                }
-
                 // 原料清单
                 if filteredItems.isEmpty {
                     Section {
@@ -282,6 +266,37 @@ struct InventoryView: View {
                                         .tint(AppTheme.brand(for: scheme))
                                     }
                                 }
+                                .contextMenu {
+                                    if !store.isCloudReadOnly && !isBatchMode {
+                                        Button {
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                                inlineEditId = nil
+                                                qtyFieldFocused = false
+                                                isBatchMode = true
+                                                selectedIds.insert(item.id)
+                                            }
+                                            batchHapticTick += 1
+                                        } label: {
+                                            Label("选择", systemImage: "checkmark.circle")
+                                        }
+
+                                        Divider()
+
+                                        Button {
+                                            editorTarget = .edit(item)
+                                        } label: {
+                                            Label("编辑原料", systemImage: "pencil")
+                                        }
+
+                                        Divider()
+
+                                        Button(role: .destructive) {
+                                            pendingDeleteItem = item
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                    }
+                                }
                                 .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
                         }
                     }
@@ -291,44 +306,31 @@ struct InventoryView: View {
             .listSectionSpacing(10)
             .contentMargins(.top, 4, for: .scrollContent)
             .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
-            .toolbar(.hidden, for: .navigationBar)
-            .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 8) {
-                    CompactSearchField(prompt: "搜索原料名或分类...", text: $searchText)
-
-                    if !store.isCloudReadOnly && !isBatchMode {
-                        GlassAddButton(accessibilityLabel: "新增原料") {
+            .searchableBatchToolbar(
+                isBatchMode: isBatchMode,
+                selectedCount: selectedIds.count,
+                hiddenSelectedCount: hiddenSelectedCount,
+                allVisibleSelected: allVisibleSelected,
+                hasVisibleItems: !visibleItemIds.isEmpty,
+                searchPrompt: "搜索原料名或分类...",
+                searchText: $searchText,
+                onToggleSelectAll: {
+                    if allVisibleSelected {
+                        for id in visibleItemIds { selectedIds.remove(id) }
+                    } else {
+                        selectedIds.formUnion(visibleItemIds)
+                    }
+                },
+                onCancelBatch: { exitBatchMode() }
+            ) {
+                if !store.isCloudReadOnly {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
                             editorTarget = .create
+                        } label: {
+                            Label("新增原料", systemImage: "plus")
                         }
                     }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .topBarBackdrop()
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isBatchMode {
-                    BatchActionBar(items: [
-                        BatchActionItem(
-                            id: "move",
-                            title: "移动",
-                            systemImage: "folder",
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            showBatchMoveSheet = true
-                        },
-                        BatchActionItem(
-                            id: "delete",
-                            title: "删除",
-                            systemImage: "trash",
-                            isDestructive: true,
-                            isDisabled: selectedIds.isEmpty
-                        ) {
-                            showBatchDeleteConfirm = true
-                        }
-                    ])
                 }
             }
             .toolbar {
@@ -347,6 +349,23 @@ struct InventoryView: View {
                     }
                 }
             }
+            .batchBottomToolbar(isActive: isBatchMode, items: [
+                BatchActionItem(
+                    id: "move",
+                    title: "移动",
+                    isDisabled: selectedIds.isEmpty
+                ) {
+                    showBatchMoveSheet = true
+                },
+                BatchActionItem(
+                    id: "delete",
+                    title: "删除",
+                    isDestructive: true,
+                    isDisabled: selectedIds.isEmpty
+                ) {
+                    showBatchDeleteConfirm = true
+                }
+            ])
         }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticTick)
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
@@ -435,7 +454,9 @@ struct InventoryView: View {
                 exitBatchMode()
             }
         } message: {
-            Text("确定删除选中的 \(selectedIds.count) 项原料吗？删除后将无法恢复。")
+            Text(hiddenSelectedCount > 0
+                 ? "确定删除选中的 \(selectedIds.count) 项原料吗？（其中 \(hiddenSelectedCount) 项不在当前筛选结果中）删除后将无法恢复。"
+                 : "确定删除选中的 \(selectedIds.count) 项原料吗？删除后将无法恢复。")
         }
         .onDisappear {
             if isBatchMode { exitBatchMode() }
@@ -443,98 +464,50 @@ struct InventoryView: View {
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
+        .onChange(of: store.state.inventory.map(\.id)) { _, ids in
+            guard isBatchMode else { return }
+            if ids.isEmpty {
+                exitBatchMode()
+            } else {
+                selectedIds.formIntersection(ids)
+            }
+        }
     }
 
     private func inventoryRow(_ item: InventoryItem) -> some View {
         let isSelected = selectedIds.contains(item.id)
-        return HStack(spacing: 10) {
-            if isBatchMode {
-                BatchCheckCircle(isSelected: isSelected)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(item.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if item.isLowStock {
-                        StatusBadge(text: "需补货", color: AppTheme.statusDanger(for: scheme))
-                    }
-                }
-                HStack(spacing: 6) {
-                    Text(item.category)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Text("警戒 ≤ \(item.formattedMinQty) \(item.unit)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isBatchMode {
-                    toggleSelection(item.id)
-                    return
-                }
-                guard store.guardCloudWritable("编辑原料") else { return }
-                editorTarget = .edit(item)
-            }
-
-            Spacer(minLength: 4)
-
-            if store.isCloudReadOnly || isBatchMode {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(item.formattedQty)
-                        .font(.headline.bold())
-                        .foregroundStyle(item.isLowStock ? AppTheme.statusDanger(for: scheme) : .primary)
-                    Text(item.unit)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 6)
-            } else {
+        let rowInfo = VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Button {
-                    hapticTick += 1
-                    store.adjustStock(id: item.id, delta: -1)
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .glassControl(in: Circle(), interactive: true)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                Text(item.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if item.isLowStock {
+                    StatusBadge(text: "需补货", color: AppTheme.statusDanger(for: scheme))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("减少\(item.name)库存")
+            }
+            HStack(spacing: 6) {
+                Text(item.category)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("·")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Text("警戒 ≤ \(item.formattedMinQty) \(item.unit)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
 
-                if inlineEditId == item.id {
-                    TextField("", text: $inlineQtyText)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.center)
-                        .font(.subheadline.bold())
-                        .frame(width: 54)
-                        .padding(.vertical, 6)
-                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-                        .focused($qtyFieldFocused)
-                        .onSubmit {
-                            commitInlineEdit(item)
-                        }
-                        .onChange(of: qtyFieldFocused) { _, focused in
-                            if !focused && inlineEditId == item.id {
-                                commitInlineEdit(item)
-                            }
-                        }
-                } else {
-                    Button {
-                        inlineQtyText = item.formattedQty
-                        inlineEditId = item.id
-                        qtyFieldFocused = true
-                    } label: {
+        return Group {
+            if isBatchMode {
+                Button {
+                    toggleSelection(item.id)
+                } label: {
+                    HStack(spacing: 10) {
+                        BatchCheckCircle(isSelected: isSelected)
+                        rowInfo
+                        Spacer(minLength: 4)
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
                             Text(item.formattedQty)
                                 .font(.headline.bold())
@@ -543,44 +516,119 @@ struct InventoryView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(minWidth: 44, minHeight: 34)
-                        .contentShape(Rectangle())
+                        .padding(.horizontal, 6)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("修改\(item.name)库存数量，当前\(item.formattedQty)\(item.unit)")
-                }
-
-                Button {
-                    hapticTick += 1
-                    store.adjustStock(id: item.id, delta: 1)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(AppTheme.onBrand(for: scheme))
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.brand(for: scheme), in: Circle())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    .padding(.vertical, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("增加\(item.name)库存")
-            }
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        guard store.guardCloudWritable("编辑原料") else { return }
+                        editorTarget = .edit(item)
+                    } label: {
+                        rowInfo
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
+                    if store.isCloudReadOnly {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(item.formattedQty)
+                                .font(.headline.bold())
+                                .foregroundStyle(item.isLowStock ? AppTheme.statusDanger(for: scheme) : .primary)
+                            Text(item.unit)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                    } else {
+                        HStack(spacing: 6) {
+                            Button {
+                                hapticTick += 1
+                                store.adjustStock(id: item.id, delta: -1)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 34, height: 34)
+                                    .glassControl(in: Circle(), interactive: true)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("减少\(item.name)库存")
+
+                            if inlineEditId == item.id {
+                                TextField("", text: $inlineQtyText)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.center)
+                                    .font(.subheadline.bold())
+                                    .frame(width: 54)
+                                    .padding(.vertical, 6)
+                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                                    .focused($qtyFieldFocused)
+                                    .onSubmit {
+                                        commitInlineEdit(item)
+                                    }
+                                    .onChange(of: qtyFieldFocused) { _, focused in
+                                        if !focused && inlineEditId == item.id {
+                                            commitInlineEdit(item)
+                                        }
+                                    }
+                            } else {
+                                Button {
+                                    inlineQtyText = item.formattedQty
+                                    inlineEditId = item.id
+                                    qtyFieldFocused = true
+                                } label: {
+                                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                                        Text(item.formattedQty)
+                                            .font(.headline.bold())
+                                            .foregroundStyle(item.isLowStock ? AppTheme.statusDanger(for: scheme) : .primary)
+                                        Text(item.unit)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(minWidth: 44, minHeight: 34)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("修改\(item.name)库存数量，当前\(item.formattedQty)\(item.unit)")
+                            }
+
+                            Button {
+                                hapticTick += 1
+                                store.adjustStock(id: item.id, delta: 1)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(AppTheme.onBrand(for: scheme))
+                                    .frame(width: 34, height: 34)
+                                    .background(AppTheme.brand(for: scheme), in: Circle())
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("增加\(item.name)库存")
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isBatchMode {
-                toggleSelection(item.id)
-            }
-        }
-        .onLongPressGesture(minimumDuration: 0.45) {
+        .accessibilityAction(named: "多选") {
             guard !store.isCloudReadOnly && !isBatchMode else { return }
-            inlineEditId = nil
-            qtyFieldFocused = false
-            isBatchMode = true
-            selectedIds.insert(item.id)
-            batchHapticTick += 1
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                inlineEditId = nil
+                qtyFieldFocused = false
+                isBatchMode = true
+                selectedIds.insert(item.id)
+            }
         }
     }
 
@@ -893,8 +941,6 @@ private struct StocktakeSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 2)
 
-                    CompactSearchField(prompt: "搜索盘点原料名、分类或单位...", text: $searchText)
-
                     FilterBarView(options: categoryOptions, selection: $selectedCategory)
 
                     Picker("盘点筛选", selection: $filterMode) {
@@ -949,6 +995,7 @@ private struct StocktakeSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("仓库盘点")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "搜索盘点原料名、分类或单位...")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -997,26 +1044,29 @@ private struct StocktakeSheet: View {
         }()
 
         return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(item.category)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                HStack(spacing: 6) {
-                    Text("账面 \(item.formattedQty) \(item.unit)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    StatusBadge(text: badgeText, color: badgeColor)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
+            Button {
                 focusedItemId = nil
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(item.category)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 6) {
+                        Text("账面 \(item.formattedQty) \(item.unit)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        StatusBadge(text: badgeText, color: badgeColor)
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             Spacer(minLength: 4)
 

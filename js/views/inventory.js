@@ -423,6 +423,7 @@
     function renderInventory() {
       const container = document.getElementById('view-inventory');
       if (state.inventory.length === 0) {
+        if (typeof exitBatchMode === 'function') exitBatchMode(false);
         __stocktakeState = null;
         syncStocktakeChrome(false);
         container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">仓库是空的，点击右上角「新原料」入库第一项。</div>`;

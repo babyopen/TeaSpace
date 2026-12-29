@@ -411,6 +411,7 @@
           saveState();
           applyTheme();
           syncAccentUI(hex);
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('accentColor');
           if (typeof cloudUpdateUserPrefs === 'function') {
             cloudUpdateUserPrefs({ accentColor: hex }).catch(() => {});
           }
@@ -434,6 +435,7 @@
           saveState();
           applyTheme();
           syncAccentUI(hex);
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('accentColor');
           if (typeof cloudUpdateUserPrefs === 'function') {
             cloudUpdateUserPrefs({ accentColor: hex }).catch(() => {});
           }
@@ -448,6 +450,7 @@
           saveState();
           applyTheme();
           syncAccentUI('');
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('accentColor');
           if (typeof cloudUpdateUserPrefs === 'function') {
             cloudUpdateUserPrefs({ accentColor: '' }).catch(() => {});
           }
@@ -464,6 +467,7 @@
           saveState();
           applyTheme();
           render();
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('themeMode');
           if (typeof cloudUpdateUserPrefs === 'function') {
             cloudUpdateUserPrefs({ themeMode: state.settings.themeMode }).catch(() => {});
           }

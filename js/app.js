@@ -43,13 +43,17 @@
       const ids = Array.isArray(visibleIds) ? visibleIds.map(String) : [];
       if (!isBatchActiveFor(tab)) return '';
       __batchState.visibleIds = ids;
+      const visibleSet = new Set(ids);
       const allSelected = ids.length > 0 && ids.every(id => __batchState.selected.has(id));
       const count = __batchState.selected.size;
+      let hiddenCount = 0;
+      __batchState.selected.forEach(id => { if (!visibleSet.has(id)) hiddenCount += 1; });
+      const hiddenHint = hiddenCount > 0 ? `（含筛选外 ${hiddenCount} 项）` : '';
       return `
         <div class="batch-toolbar glass-strong">
           <div class="flex items-center gap-2 min-w-0">
             <button type="button" data-action="batch-select-all" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">${allSelected ? '取消全选' : '全选当前'}</button>
-            <span class="text-[12.5px] font-semibold truncate" style="color: var(--muted);">已选 ${count} 项</span>
+            <span class="text-[12.5px] font-semibold truncate" style="color: var(--muted);">已选 ${count} 项${hiddenHint}</span>
           </div>
           <button type="button" data-action="exit-batch-mode" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--muted);">取消</button>
         </div>
@@ -60,6 +64,8 @@
       if (!__BATCH_TABS.has(tab)) return;
       if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据')) return;
       if (tab === 'inventory' && typeof __stocktakeState !== 'undefined' && __stocktakeState) return;
+      if (tab === 'recipes' && typeof expandedRecipeId !== 'undefined') expandedRecipeId = null;
+      if (tab === 'kb' && typeof expandedKbId !== 'undefined') expandedKbId = null;
       __batchState.active = true;
       __batchState.tab = tab;
       __batchState.selected.clear();
@@ -112,6 +118,12 @@
     }
 
     function syncBatchChrome() {
+      if (__batchState.active && typeof isCloudReadOnly === 'function' && isCloudReadOnly()) {
+        __batchState.active = false;
+        __batchState.tab = null;
+        __batchState.selected.clear();
+        __batchState.visibleIds = [];
+      }
       const navWrap = document.getElementById('bottom-nav-wrap');
       const bar = document.getElementById('batch-action-bar');
       const active = isBatchActiveFor(activeTab);
@@ -243,11 +255,15 @@
       const tab = __batchState.tab;
       const ids = new Set(__batchState.selected);
       const count = ids.size;
+      const visibleSet = new Set(__batchState.visibleIds || []);
+      let hiddenCount = 0;
+      ids.forEach(id => { if (!visibleSet.has(id)) hiddenCount += 1; });
+      const hiddenHint = hiddenCount > 0 ? `（其中 ${hiddenCount} 项不在当前筛选结果中）` : '';
       const tabLabel = tab === 'recipes' ? '款配方' : (tab === 'inventory' ? '项原料' : (tab === 'kb' ? '项备料' : '条效期记录'));
       const titleText = tab === 'expiry' ? '批量移除效期批次' : '批量删除';
       const msgText = tab === 'expiry'
-        ? `确认选中的 ${count} 条效期批次已消耗或废弃并移除吗？`
-        : `确定删除选中的 ${count} ${tabLabel}吗？删除后无法恢复。`;
+        ? `确认选中的 ${count} 条效期批次已消耗或废弃并移除吗？${hiddenHint}`
+        : `确定删除选中的 ${count} ${tabLabel}吗？${hiddenHint}删除后无法恢复。`;
       openConfirmDialog({
         title: titleText,
         message: msgText,
@@ -698,10 +714,13 @@
     }
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        const modalEl = document.getElementById('modal');
         if (__confirmModalEl && !__confirmModalEl.classList.contains('hidden')) {
           closeConfirmDialog();
-        } else {
+        } else if (modalEl && !modalEl.classList.contains('hidden')) {
           closeModal();
+        } else if (__batchState.active) {
+          exitBatchMode(true);
         }
       }
     });
@@ -709,6 +728,9 @@
 
     // 长按卡片进入批量选择模式（桌面鼠标 & 移动触屏通用）
     let __longPressTimer = null;
+    let __longPressFeedbackTimer = null;
+    let __longPressCardEl = null;
+    let __longPressPointerId = null;
     let __longPressStartX = 0;
     let __longPressStartY = 0;
     const __mainEl = document.querySelector('main');
@@ -718,6 +740,15 @@
         clearTimeout(__longPressTimer);
         __longPressTimer = null;
       }
+      if (__longPressFeedbackTimer !== null) {
+        clearTimeout(__longPressFeedbackTimer);
+        __longPressFeedbackTimer = null;
+      }
+      if (__longPressCardEl) {
+        __longPressCardEl.classList.remove('is-long-pressing');
+        __longPressCardEl = null;
+      }
+      __longPressPointerId = null;
     };
     const scheduleSuppressReset = () => {
       if (!__suppressNextMainClick) return;
@@ -725,12 +756,15 @@
       __suppressClickResetTimer = setTimeout(() => {
         __suppressClickResetTimer = null;
         __suppressNextMainClick = false;
-      }, 120);
+      }, 600);
     };
     __mainEl.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary === false) return;
       if (e.button !== undefined && e.button !== 0) return;
       if (__batchState.active) return;
+      if (typeof isCloudReadOnly === 'function' && isCloudReadOnly()) return;
       if (e.target.closest(__LONG_PRESS_IGNORE_SELECTOR)) return;
+      if (e.target.closest('.is-expanded')) return;
       const card = e.target.closest('[data-batch-item][data-batch-tab]');
       if (!card) return;
       const tab = card.dataset.batchTab;
@@ -740,8 +774,14 @@
       __longPressStartX = e.clientX;
       __longPressStartY = e.clientY;
       clearLongPressTimer();
+      __longPressPointerId = e.pointerId !== undefined ? e.pointerId : null;
+      __longPressCardEl = card;
+      __longPressFeedbackTimer = setTimeout(() => {
+        __longPressFeedbackTimer = null;
+        if (__longPressCardEl) __longPressCardEl.classList.add('is-long-pressing');
+      }, 120);
       __longPressTimer = setTimeout(() => {
-        __longPressTimer = null;
+        clearLongPressTimer();
         if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据')) return;
         __suppressNextMainClick = true;
         if (navigator && typeof navigator.vibrate === 'function') {
@@ -752,17 +792,25 @@
     });
     __mainEl.addEventListener('pointermove', (e) => {
       if (__longPressTimer === null) return;
+      if (__longPressPointerId !== null && e.pointerId !== undefined && e.pointerId !== __longPressPointerId) return;
       if (Math.hypot(e.clientX - __longPressStartX, e.clientY - __longPressStartY) > 8) {
         clearLongPressTimer();
       }
     });
-    ['pointerup', 'pointercancel', 'pointerleave'].forEach(evtName => {
-      __mainEl.addEventListener(evtName, () => {
+    ['pointerup', 'pointercancel'].forEach(evtName => {
+      __mainEl.addEventListener(evtName, (e) => {
+        if (__longPressPointerId !== null && e.pointerId !== undefined && e.pointerId !== __longPressPointerId) return;
         clearLongPressTimer();
         scheduleSuppressReset();
       });
     });
+    __mainEl.addEventListener('pointerleave', (e) => {
+      if (__longPressPointerId !== null && e.pointerId !== undefined && e.pointerId !== __longPressPointerId) return;
+      clearLongPressTimer();
+    });
     __mainEl.addEventListener('contextmenu', (e) => {
+      if (typeof isCloudReadOnly === 'function' && isCloudReadOnly()) return;
+      if (e.target.closest('.is-expanded')) return;
       if (__suppressNextMainClick || (__longPressTimer !== null && e.target.closest('[data-batch-item]'))) {
         e.preventDefault();
       }
@@ -871,7 +919,22 @@
       } else if (action === 'clear-ai') {
         aiMessages = [];
         aiLastRecipeId = null;
+        if (typeof getActiveStoreId === 'function' && getActiveStoreId() === 'guest') {
+          try {
+            localStorage.removeItem(typeof AI_CHAT_STORAGE_KEY !== 'undefined' ? AI_CHAT_STORAGE_KEY : 'teaspace_ai_chat_v1');
+          } catch (err) {}
+        }
+        if (typeof __userAiPushTimer !== 'undefined' && __userAiPushTimer !== null) {
+          clearTimeout(__userAiPushTimer);
+          __userAiPushTimer = null;
+        }
         saveAiMessages();
+        if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('aiMessages');
+          if (typeof cloudPushUserAiMessages === 'function') {
+            cloudPushUserAiMessages([]).catch(() => {});
+          }
+        }
         render();
         showToast('已清空对话记录');
       } else if (action === 'open-ai-settings') {
@@ -1355,8 +1418,15 @@
             state.settings.customBgCleared = true;
             saveState();
             saveCustomBg('');
+            if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
             if (typeof cloudUploadUserBg === 'function') {
-              cloudUploadUserBg('', true).catch(() => {});
+              cloudUploadUserBg('', true).then((res) => {
+                if (!res || (!res.ok && !res.skipped)) {
+                  showToast('背景已本地恢复，云端同步失败将在恢复网络后重试', true);
+                }
+              }).catch(() => {
+                showToast('背景已本地恢复，云端同步失败将在恢复网络后重试', true);
+              });
             }
             render();
             showToast('已恢复默认柔光背景');
@@ -1723,8 +1793,15 @@
                 showToast('背景图仅当前页生效，浏览器存储受限刷新后可能丢失');
               }
             });
+            if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
             if (typeof cloudUploadUserBg === 'function') {
-              cloudUploadUserBg(dataUrl, false).catch(() => {});
+              cloudUploadUserBg(dataUrl, false).then((res) => {
+                if (!res || (!res.ok && !res.skipped)) {
+                  showToast('背景已本地应用，云端同步失败将在恢复网络后重试', true);
+                }
+              }).catch(() => {
+                showToast('背景已本地应用，云端同步失败将在恢复网络后重试', true);
+              });
             }
           };
           img.onerror = () => {
@@ -1746,7 +1823,10 @@
     }
     if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
       if (typeof hideAuthGate === 'function') hideAuthGate();
-      cloudRefreshSession().then((res) => {
+      const __bootFlush = (typeof flushPendingUserSyncFields === 'function')
+        ? flushPendingUserSyncFields({ silent: true }).catch(() => {})
+        : Promise.resolve();
+      __bootFlush.then(() => cloudRefreshSession()).then((res) => {
         if (res && res.ok) {
           if (typeof hideCloudOfflineBanner === 'function') hideCloudOfflineBanner();
           if (typeof hasPendingCloudPush === 'function' && typeof isCloudOwner === 'function' && isCloudOwner() && hasPendingCloudPush()) {

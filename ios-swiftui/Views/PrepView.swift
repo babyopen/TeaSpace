@@ -21,8 +21,8 @@ private enum PrepEditorTarget: Identifiable {
 
 struct PrepView: View {
     @EnvironmentObject private var store: ShopStore
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    var onBatchModeChange: ((Bool) -> Void)? = nil
 
     @State private var searchText = ""
     @State private var selectedFilter = "全部"
@@ -40,6 +40,10 @@ struct PrepView: View {
 
     private var visibleDocIds: [String] {
         filteredDocs.map(\.id)
+    }
+
+    private var hiddenSelectedCount: Int {
+        selectedIds.subtracting(visibleDocIds).count
     }
 
     private var allVisibleSelected: Bool {
@@ -84,32 +88,11 @@ struct PrepView: View {
     }
 
     var body: some View {
-        ScrollViewReader { scrollProxy in
         List {
             Section {
                 FilterBarView(options: filters, selection: $selectedFilter)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
-            }
-
-            if isBatchMode {
-                Section {
-                    BatchSelectionToolbar(
-                        selectedCount: selectedIds.count,
-                        allVisibleSelected: allVisibleSelected,
-                        hasVisibleItems: !visibleDocIds.isEmpty,
-                        onToggleSelectAll: {
-                            if allVisibleSelected {
-                                for id in visibleDocIds { selectedIds.remove(id) }
-                            } else {
-                                selectedIds.formUnion(visibleDocIds)
-                            }
-                        },
-                        onCancel: { exitBatchMode() }
-                    )
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
-                    .listRowBackground(Color.clear)
-                }
             }
 
             if filteredDocs.isEmpty {
@@ -124,8 +107,7 @@ struct PrepView: View {
             } else {
                 ForEach(filteredDocs) { doc in
                     Section {
-                        prepRow(doc, scrollProxy: scrollProxy)
-                            .id(doc.id)
+                        prepHeaderRow(doc)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 if !store.isCloudReadOnly && !isBatchMode {
                                     Button(role: .destructive) {
@@ -141,7 +123,42 @@ struct PrepView: View {
                                     .tint(AppTheme.brand(for: scheme))
                                 }
                             }
+                            .contextMenu {
+                                if !store.isCloudReadOnly && !isBatchMode {
+                                    Button {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                            expandedId = nil
+                                            isBatchMode = true
+                                            selectedIds.insert(doc.id)
+                                        }
+                                        batchHapticTick += 1
+                                    } label: {
+                                        Label("选择", systemImage: "checkmark.circle")
+                                    }
+
+                                    Divider()
+
+                                    Button {
+                                        editorTarget = .edit(doc)
+                                    } label: {
+                                        Label("编辑备料", systemImage: "pencil")
+                                    }
+
+                                    Divider()
+
+                                    Button(role: .destructive) {
+                                        pendingDeleteDoc = doc
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
+                            }
                             .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+
+                        if !isBatchMode && expandedId == doc.id {
+                            prepDetailRow(doc)
+                                .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+                        }
                     }
                 }
             }
@@ -150,62 +167,53 @@ struct PrepView: View {
         .listSectionSpacing(10)
         .contentMargins(.top, 4, for: .scrollContent)
         .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
-        .toolbar(.hidden, for: .navigationBar)
-        .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Circle())
+        .navigationBarBackButtonHidden(isBatchMode)
+        .searchableBatchToolbar(
+            isBatchMode: isBatchMode,
+            selectedCount: selectedIds.count,
+            hiddenSelectedCount: hiddenSelectedCount,
+            allVisibleSelected: allVisibleSelected,
+            hasVisibleItems: !visibleDocIds.isEmpty,
+            searchPrompt: "搜索备料名称或步骤...",
+            searchText: $searchText,
+            onToggleSelectAll: {
+                if allVisibleSelected {
+                    for id in visibleDocIds { selectedIds.remove(id) }
+                } else {
+                    selectedIds.formUnion(visibleDocIds)
                 }
-                .glassControl(in: Circle(), interactive: true)
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回配方")
-
-                CompactSearchField(prompt: "搜索备料名称或步骤...", text: $searchText)
-
-                if !store.isCloudReadOnly && !isBatchMode {
-                    GlassAddButton(accessibilityLabel: "新增备料") {
+            },
+            onCancelBatch: { exitBatchMode() }
+        ) {
+            if !store.isCloudReadOnly {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
                         createKind = .prep
                         sharedCreateTitle = ""
                         editorTarget = .create
+                    } label: {
+                        Label("新增备料", systemImage: "plus")
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-            .topBarBackdrop()
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isBatchMode {
-                BatchActionBar(items: [
-                    BatchActionItem(
-                        id: "move",
-                        title: "移动",
-                        systemImage: "folder",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchMoveSheet = true
-                    },
-                    BatchActionItem(
-                        id: "delete",
-                        title: "删除",
-                        systemImage: "trash",
-                        isDestructive: true,
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchDeleteConfirm = true
-                    }
-                ])
+        .batchBottomToolbar(isActive: isBatchMode, items: [
+            BatchActionItem(
+                id: "move",
+                title: "移动",
+                isDisabled: selectedIds.isEmpty
+            ) {
+                showBatchMoveSheet = true
+            },
+            BatchActionItem(
+                id: "delete",
+                title: "删除",
+                isDestructive: true,
+                isDisabled: selectedIds.isEmpty
+            ) {
+                showBatchDeleteConfirm = true
             }
-        }
-        }
+        ])
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
             Group {
@@ -288,90 +296,141 @@ struct PrepView: View {
                 exitBatchMode()
             }
         } message: {
-            Text("确定删除选中的 \(selectedIds.count) 项备料吗？删除后将无法恢复。")
+            Text(hiddenSelectedCount > 0
+                 ? "确定删除选中的 \(selectedIds.count) 项备料吗？（其中 \(hiddenSelectedCount) 项不在当前筛选结果中）删除后将无法恢复。"
+                 : "确定删除选中的 \(selectedIds.count) 项备料吗？删除后将无法恢复。")
         }
         .onDisappear {
             if isBatchMode { exitBatchMode() }
+            onBatchModeChange?(false)
+        }
+        .onChange(of: isBatchMode) { _, active in
+            onBatchModeChange?(active)
         }
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
+        .onChange(of: store.state.sopDocs.map(\.id)) { _, ids in
+            if let exp = expandedId, !ids.contains(exp) {
+                expandedId = nil
+            }
+            guard isBatchMode else { return }
+            if ids.isEmpty {
+                exitBatchMode()
+            } else {
+                selectedIds.formIntersection(ids)
+            }
+        }
     }
 
-    private func prepRow(_ doc: SopDoc, scrollProxy: ScrollViewProxy) -> some View {
+    private func prepHeaderRow(_ doc: SopDoc) -> some View {
         let isExpanded = !isBatchMode && expandedId == doc.id
         let isSelected = selectedIds.contains(doc.id)
         let activePortion = store.selectedPortions[doc.id] ?? doc.variants.first?.size ?? ""
-        let activeVariant = doc.variants.first(where: { $0.size == activePortion }) ?? doc.variants.first
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                if isBatchMode {
-                    BatchCheckCircle(isSelected: isSelected)
-                        .padding(.trailing, 2)
-                }
+        return Group {
+            if isBatchMode {
+                Button {
+                    toggleSelection(doc.id)
+                } label: {
+                    HStack(alignment: .center, spacing: 8) {
+                        BatchCheckCircle(isSelected: isSelected)
+                            .padding(.trailing, 2)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        if isBatchMode {
-                            toggleSelection(doc.id)
-                        } else {
-                            toggleExpand(doc.id, scrollProxy: scrollProxy)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(doc.title)
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text(doc.category)
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
-                        HStack(spacing: 6) {
-                            if !doc.storage.isEmpty {
-                                metaChip(doc.storage, icon: "snowflake")
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(doc.title)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                Text(doc.category)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                Spacer(minLength: 0)
                             }
-                            if !doc.shelfLife.isEmpty {
-                                metaChip(doc.shelfLife, icon: "clock")
-                            }
-                        }
-                    }
 
-                    if !doc.variants.isEmpty && !isBatchMode {
-                        PillSelectorView(
-                            label: "份量",
-                            options: doc.variants.map(\.size),
-                            selection: Binding(
-                                get: { activePortion },
-                                set: { newSize in
-                                    store.selectedPortions[doc.id] = newSize
-                                    if expandedId != doc.id {
-                                        toggleExpand(doc.id, scrollProxy: scrollProxy)
+                            if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
+                                HStack(spacing: 6) {
+                                    if !doc.storage.isEmpty {
+                                        metaChip(doc.storage, icon: "snowflake")
+                                    }
+                                    if !doc.shelfLife.isEmpty {
+                                        metaChip(doc.shelfLife, icon: "clock")
                                     }
                                 }
-                            )
-                        )
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            toggleExpand(doc.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text(doc.title)
+                                        .font(.title3.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                    Text(doc.category)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                    Spacer(minLength: 0)
+                                }
 
-                if !isBatchMode {
+                                if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
+                                    HStack(spacing: 6) {
+                                        if !doc.storage.isEmpty {
+                                            metaChip(doc.storage, icon: "snowflake")
+                                        }
+                                        if !doc.shelfLife.isEmpty {
+                                            metaChip(doc.shelfLife, icon: "clock")
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !doc.variants.isEmpty {
+                            PillSelectorView(
+                                label: "份量",
+                                options: doc.variants.map(\.size),
+                                selection: Binding(
+                                    get: { activePortion },
+                                    set: { newSize in
+                                        store.selectedPortions[doc.id] = newSize
+                                        if expandedId != doc.id {
+                                            toggleExpand(doc.id)
+                                        }
+                                    }
+                                )
+                            )
+                        }
+                    }
+
                     Button {
-                        toggleExpand(doc.id, scrollProxy: scrollProxy)
+                        toggleExpand(doc.id)
                     } label: {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -379,23 +438,23 @@ struct PrepView: View {
                     .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isBatchMode {
-                    toggleSelection(doc.id)
-                }
-            }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                guard !store.isCloudReadOnly && !isBatchMode else { return }
+        }
+        .accessibilityAction(named: "多选") {
+            guard !store.isCloudReadOnly && !isBatchMode else { return }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 expandedId = nil
                 isBatchMode = true
                 selectedIds.insert(doc.id)
-                batchHapticTick += 1
             }
+        }
+        .padding(.vertical, 4)
+    }
 
-            if isExpanded {
-                Divider()
-                    .padding(.vertical, 2)
+    private func prepDetailRow(_ doc: SopDoc) -> some View {
+        let activePortion = store.selectedPortions[doc.id] ?? doc.variants.first?.size ?? ""
+        let activeVariant = doc.variants.first(where: { $0.size == activePortion }) ?? doc.variants.first
+
+        return VStack(alignment: .leading, spacing: 10) {
 
                 if let v = activeVariant {
                     if !v.ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -451,36 +510,13 @@ struct PrepView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
-            }
         }
         .padding(.vertical, 4)
     }
 
-    private func toggleExpand(_ id: String, scrollProxy: ScrollViewProxy) {
-        let previousId = expandedId
-        let isOpening = previousId != id
-        let collapsingAbove: Bool
-        if isOpening,
-           let prevId = previousId,
-           let prevIdx = filteredDocs.firstIndex(where: { $0.id == prevId }),
-           let nextIdx = filteredDocs.firstIndex(where: { $0.id == id }) {
-            collapsingAbove = prevIdx < nextIdx
-        } else {
-            collapsingAbove = false
-        }
-
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            expandedId = isOpening ? id : nil
-        }
-
-        if collapsingAbove {
-            // 等待上方卡片收起布局更新后，将被点开的卡片标题拉回搜索栏下方可视区
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard expandedId == id else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    scrollProxy.scrollTo(id, anchor: .top)
-                }
-            }
+    private func toggleExpand(_ id: String) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            expandedId = (expandedId == id) ? nil : id
         }
     }
 

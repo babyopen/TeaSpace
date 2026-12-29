@@ -203,6 +203,7 @@ final class ShopStore: ObservableObject {
 
     let defaults = UserDefaults.standard
     static let activeStoreIdKey = "teaspace_active_store_id_v1"
+    static let legacyMigrationDoneKey = "teaspace_legacy_migration_done_v1"
     nonisolated static let bgFileSentinel = "__store_bg__"
     private let bgStorageKey = ShopState.bgStorageKey
     let legacyAIChatStorageKey = "teaspace_ai_chat_v1"
@@ -323,14 +324,15 @@ final class ShopStore: ObservableObject {
         self.activeStoreId = initialSid
         defaults.set(initialSid, forKey: Self.activeStoreIdKey)
 
-        let allowLegacyFallback = true
+        let needsLegacyMigration = !defaults.bool(forKey: Self.legacyMigrationDoneKey)
+        let allowLegacyFallback = needsLegacyMigration && initialSid == "guest"
         let loadedData = Self.loadStoredState(for: initialSid, allowLegacy: allowLegacyFallback)
         if var decoded = loadedData {
             let pAcc = "feieyun_ukey_\(initialSid)"
             let aAcc = "ai_api_key_\(initialSid)"
             if let secureKey = KeychainHelper.read(account: pAcc), !secureKey.isEmpty {
                 decoded.settings.printer.ukey = secureKey
-            } else if let legacyKey = KeychainHelper.read(account: legacyPrinterUKeyAccount), !legacyKey.isEmpty {
+            } else if needsLegacyMigration, let legacyKey = KeychainHelper.read(account: legacyPrinterUKeyAccount), !legacyKey.isEmpty {
                 decoded.settings.printer.ukey = legacyKey
                 KeychainHelper.save(legacyKey, account: pAcc)
             } else if !decoded.settings.printer.ukey.isEmpty {
@@ -338,21 +340,21 @@ final class ShopStore: ObservableObject {
             }
             if let aiKey = KeychainHelper.read(account: aAcc), !aiKey.isEmpty {
                 decoded.settings.ai.apiKey = aiKey
-            } else if let legacyAI = KeychainHelper.read(account: legacyAIApiKeyAccount), !legacyAI.isEmpty {
+            } else if needsLegacyMigration, let legacyAI = KeychainHelper.read(account: legacyAIApiKeyAccount), !legacyAI.isEmpty {
                 decoded.settings.ai.apiKey = legacyAI
                 KeychainHelper.save(legacyAI, account: aAcc)
             } else if !decoded.settings.ai.apiKey.isEmpty {
                 KeychainHelper.save(decoded.settings.ai.apiKey, account: aAcc)
             }
-            // 读取沙盒独立的 bg.jpg 文件；首次迁移旧版 UserDefaults 背景图（非破坏式）
+            // 读取沙盒独立的 bg.jpg 文件；仅在一次性迁移阶段读取旧版 UserDefaults 背景图，迁移后清理旧键
             if let fileData = Self.readBgData(storeId: initialSid), !fileData.isEmpty {
                 decoded.settings.customBg = Self.bgFileSentinel
-            } else if let dedicatedBg = defaults.string(forKey: bgStorageKey), !dedicatedBg.isEmpty {
+            } else if needsLegacyMigration, let dedicatedBg = defaults.string(forKey: bgStorageKey), !dedicatedBg.isEmpty {
                 if let img = Base64ImageHelper.decode(dedicatedBg), let jpg = img.jpegData(compressionQuality: 0.80) {
                     Self.writeBgData(jpg, storeId: initialSid)
                     decoded.settings.customBg = Self.bgFileSentinel
                 }
-            } else if let legacyBg = Self.legacyBgValue(), !legacyBg.isEmpty {
+            } else if needsLegacyMigration, let legacyBg = Self.legacyBgValue(), !legacyBg.isEmpty {
                 if let img = Base64ImageHelper.decode(legacyBg), let jpg = img.jpegData(compressionQuality: 0.80) {
                     Self.writeBgData(jpg, storeId: initialSid)
                     decoded.settings.customBg = Self.bgFileSentinel
@@ -364,6 +366,12 @@ final class ShopStore: ObservableObject {
                 }
             } else {
                 decoded.settings.customBg = ""
+            }
+            if needsLegacyMigration {
+                Self.clearLegacyBgKeys(defaults: defaults)
+                KeychainHelper.save("", account: legacyPrinterUKeyAccount)
+                KeychainHelper.save("", account: legacyAIApiKeyAccount)
+                defaults.set(true, forKey: Self.legacyMigrationDoneKey)
             }
             self.lastSavedUKey = decoded.settings.printer.ukey
             self.lastSavedAIApiKey = decoded.settings.ai.apiKey
@@ -416,6 +424,14 @@ final class ShopStore: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// 清理所有旧版背景图 UserDefaults 键，防止重启时重新复活
+    static func clearLegacyBgKeys(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: ShopState.bgStorageKey)
+        for legacyKey in ShopState.legacyBgStorageKeys {
+            defaults.removeObject(forKey: legacyKey)
+        }
     }
 
     // MARK: - 持久化（防抖保存 + Keychain 与背景图按需写入，消除主线程卡顿）
@@ -530,8 +546,13 @@ final class ShopStore: ObservableObject {
             saveNow()
             showToast("已更换自定义背景")
             if isCloudSignedIn, let uploadDataUrl, !uploadDataUrl.isEmpty {
+                markUserSyncPending("customBg")
                 Task { [weak self] in
-                    _ = await self?.cloudUploadUserBg(dataUrl: uploadDataUrl, clear: false)
+                    guard let self else { return }
+                    let res = await self.cloudUploadUserBg(dataUrl: uploadDataUrl, clear: false)
+                    if !res.ok {
+                        self.showToast("背景已本地更换，云端同步稍后重试", isError: true)
+                    }
                 }
             }
         } else {
@@ -541,13 +562,19 @@ final class ShopStore: ObservableObject {
 
     func clearCustomBackground() {
         Self.writeBgData(nil, storeId: activeStoreId)
+        Self.clearLegacyBgKeys(defaults: defaults)
         state.settings.customBg = ""
         refreshCustomBgImage(from: "")
         saveNow()
         showToast("已恢复默认氛围背景")
         if isCloudSignedIn {
+            markUserSyncPending("customBg")
             Task { [weak self] in
-                _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
+                guard let self else { return }
+                let res = await self.cloudUploadUserBg(dataUrl: "", clear: true)
+                if !res.ok {
+                    self.showToast("背景已本地恢复，云端同步稍后重试", isError: true)
+                }
             }
         }
     }
@@ -565,8 +592,13 @@ final class ShopStore: ObservableObject {
             saveNow()
             showToast("已更新头像")
             if isCloudSignedIn {
+                markUserSyncPending("avatar")
                 Task { [weak self] in
-                    _ = await self?.cloudUpdateProfile(avatar: dataUrl)
+                    guard let self else { return }
+                    let res = await self.cloudUpdateProfile(avatar: dataUrl)
+                    if !res.ok {
+                        self.showToast("头像已本地更新，云端同步稍后重试", isError: true)
+                    }
                 }
             }
         } else {
@@ -579,8 +611,13 @@ final class ShopStore: ObservableObject {
         saveNow()
         showToast("已恢复默认文字头像")
         if isCloudSignedIn {
+            markUserSyncPending("avatar")
             Task { [weak self] in
-                _ = await self?.cloudUpdateProfile(avatar: "")
+                guard let self else { return }
+                let res = await self.cloudUpdateProfile(avatar: "")
+                if !res.ok {
+                    self.showToast("头像已本地恢复，云端同步稍后重试", isError: true)
+                }
             }
         }
     }
@@ -1786,11 +1823,19 @@ final class ShopStore: ObservableObject {
     }
 
     func clearAllData() {
+        Self.writeBgData(nil, storeId: activeStoreId)
+        Self.clearLegacyBgKeys(defaults: defaults)
         var next = ShopState.defaultState
         next.settings.printer = state.settings.printer
         state = next
         refreshCustomBgImage(from: next.settings.customBg)
         saveNow()
+        if isCloudSignedIn {
+            markUserSyncPending("customBg")
+            Task { [weak self] in
+                _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
+            }
+        }
         showToast("已清空所有数据（保留打印机配置）")
     }
 

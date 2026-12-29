@@ -490,6 +490,15 @@ html, body {
       border-color: color-mix(in srgb, var(--accent) 62%, transparent) !important;
       background: color-mix(in srgb, var(--accent) 16%, #1C1C1E) !important;
     }
+    .is-long-pressing {
+      transform: scale(0.985) !important;
+      border-color: color-mix(in srgb, var(--accent) 38%, transparent) !important;
+      background: color-mix(in srgb, var(--accent) 5%, var(--surface-card, #FFFFFF)) !important;
+    }
+    html[data-theme="dark"] .is-long-pressing {
+      border-color: color-mix(in srgb, var(--accent) 46%, transparent) !important;
+      background: color-mix(in srgb, var(--accent) 10%, #1C1C1E) !important;
+    }
     .batch-check-circle {
       width: 22px;
       height: 22px;

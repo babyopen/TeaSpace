@@ -106,9 +106,14 @@ struct ExpiryView: View {
 
                             SoftCardDivider()
 
-                            FilterBarView(options: filters, selection: $selectedFilter)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
+                            Picker("效期筛选", selection: $selectedFilter) {
+                                ForEach(filters, id: \.self) { option in
+                                    Text(option).tag(option)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
                         }
                         .background {
                             UnifiedCardBackground(hasCustomBg: !store.state.settings.customBg.isEmpty)
@@ -116,28 +121,6 @@ struct ExpiryView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
-                    }
-
-                    if isBatchMode {
-                        let visibleIds = snapshot.filtered.map(\.0.id)
-                        let allVisibleSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
-                        Section {
-                            BatchSelectionToolbar(
-                                selectedCount: selectedIds.count,
-                                allVisibleSelected: allVisibleSelected,
-                                hasVisibleItems: !visibleIds.isEmpty,
-                                onToggleSelectAll: {
-                                    if allVisibleSelected {
-                                        for id in visibleIds { selectedIds.remove(id) }
-                                    } else {
-                                        selectedIds.formUnion(visibleIds)
-                                    }
-                                },
-                                onCancel: { exitBatchMode() }
-                            )
-                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
-                            .listRowBackground(Color.clear)
-                        }
                     }
 
                     // 批次列表
@@ -179,6 +162,41 @@ struct ExpiryView: View {
                                             .tint(.blue)
                                         }
                                     }
+                                    .contextMenu {
+                                        if !store.isCloudReadOnly && !isBatchMode {
+                                            Button {
+                                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                                    isBatchMode = true
+                                                    selectedIds.insert(batch.id)
+                                                }
+                                                batchHapticTick += 1
+                                            } label: {
+                                                Label("选择", systemImage: "checkmark.circle")
+                                            }
+
+                                            Divider()
+
+                                            Button {
+                                                openPrintPreview(for: batch)
+                                            } label: {
+                                                Label("打印标签", systemImage: "printer")
+                                            }
+
+                                            Button {
+                                                editorTarget = .edit(batch)
+                                            } label: {
+                                                Label("编辑批次", systemImage: "pencil")
+                                            }
+
+                                            Divider()
+
+                                            Button(role: .destructive) {
+                                                store.deleteBatch(batch.id)
+                                            } label: {
+                                                Label("已消耗", systemImage: "checkmark")
+                                            }
+                                        }
+                                    }
                                     .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
                             }
                         }
@@ -188,47 +206,57 @@ struct ExpiryView: View {
                 .listSectionSpacing(10)
                 .contentMargins(.top, 4, for: .scrollContent)
                 .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
-            }
-            .toolbar(.hidden, for: .navigationBar)
-            .toolbar(isBatchMode ? .hidden : .visible, for: .tabBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 8) {
-                    CompactSearchField(prompt: "搜索批次名、保存方式或备注...", text: $searchText)
-
-                    if !store.isCloudReadOnly && !isBatchMode {
-                        GlassAddButton(accessibilityLabel: "记效期") {
-                            editorTarget = .create
+                .searchableBatchToolbar(
+                    isBatchMode: isBatchMode,
+                    selectedCount: selectedIds.count,
+                    hiddenSelectedCount: selectedIds.subtracting(snapshot.filtered.map(\.0.id)).count,
+                    allVisibleSelected: {
+                        let visibleIds = snapshot.filtered.map(\.0.id)
+                        return !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
+                    }(),
+                    hasVisibleItems: !snapshot.filtered.isEmpty,
+                    isBusy: isBatchPrinting,
+                    searchPrompt: "搜索批次名、保存方式或备注...",
+                    searchText: $searchText,
+                    onToggleSelectAll: {
+                        let visibleIds = snapshot.filtered.map(\.0.id)
+                        let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
+                        if allSelected {
+                            for id in visibleIds { selectedIds.remove(id) }
+                        } else {
+                            selectedIds.formUnion(visibleIds)
+                        }
+                    },
+                    onCancelBatch: { exitBatchMode() }
+                ) {
+                    if !store.isCloudReadOnly {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                editorTarget = .create
+                            } label: {
+                                Label("记效期", systemImage: "plus")
+                            }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .topBarBackdrop()
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isBatchMode {
-                    BatchActionBar(items: [
-                        BatchActionItem(
-                            id: "print",
-                            title: isBatchPrinting ? "打印中..." : "批量打印",
-                            systemImage: "printer",
-                            isDisabled: selectedIds.isEmpty || isBatchPrinting
-                        ) {
-                            runBatchPrint()
-                        },
-                        BatchActionItem(
-                            id: "delete",
-                            title: "已消耗",
-                            systemImage: "trash",
-                            isDestructive: true,
-                            isDisabled: selectedIds.isEmpty || isBatchPrinting
-                        ) {
-                            showBatchDeleteConfirm = true
-                        }
-                    ])
+            .batchBottomToolbar(isActive: isBatchMode, items: [
+                BatchActionItem(
+                    id: "print",
+                    title: isBatchPrinting ? "打印中..." : "批量打印",
+                    isDisabled: selectedIds.isEmpty || isBatchPrinting
+                ) {
+                    runBatchPrint()
+                },
+                BatchActionItem(
+                    id: "delete",
+                    title: "已消耗",
+                    isDestructive: true,
+                    isDisabled: selectedIds.isEmpty || isBatchPrinting
+                ) {
+                    showBatchDeleteConfirm = true
                 }
-            }
+            ])
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
@@ -271,13 +299,25 @@ struct ExpiryView: View {
                 exitBatchMode()
             }
         } message: {
-            Text("确定将选中的 \(selectedIds.count) 个效期批次标记为已消耗并移除吗？")
+            let visibleIds = computeSnapshot().filtered.map(\.0.id)
+            let hiddenCount = selectedIds.subtracting(visibleIds).count
+            Text(hiddenCount > 0
+                 ? "确定将选中的 \(selectedIds.count) 个效期批次标记为已消耗并移除吗？（其中 \(hiddenCount) 项不在当前筛选结果中）"
+                 : "确定将选中的 \(selectedIds.count) 个效期批次标记为已消耗并移除吗？")
         }
         .onDisappear {
             if isBatchMode { exitBatchMode() }
         }
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
+        }
+        .onChange(of: store.state.batches.map(\.id)) { _, ids in
+            guard isBatchMode else { return }
+            if ids.isEmpty && !isBatchPrinting {
+                exitBatchMode()
+            } else {
+                selectedIds.formIntersection(ids)
+            }
         }
     }
 
@@ -360,7 +400,7 @@ struct ExpiryView: View {
         }()
 
         let isSelected = selectedIds.contains(batch.id)
-        return VStack(alignment: .leading, spacing: 6) {
+        let content = VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 if isBatchMode {
                     BatchCheckCircle(isSelected: isSelected)
@@ -369,6 +409,7 @@ struct ExpiryView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(batch.name)
                         .font(.headline)
+                        .foregroundStyle(.primary)
                     Text("到期：\(info.displayExpiry) · \(batch.storage)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -390,55 +431,54 @@ struct ExpiryView: View {
                         openPrintPreview(for: batch)
                     } label: {
                         Label("打印", systemImage: "printer")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.brand(for: scheme))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .glassControl(in: Capsule(), interactive: true)
+                            .labelStyle(.titleAndIcon)
                     }
-                    .buttonStyle(.plain)
 
                     if !store.isCloudReadOnly {
                         Button {
                             editorTarget = .edit(batch)
                         } label: {
                             Label("编辑", systemImage: "pencil")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .labelStyle(.titleAndIcon)
                         }
-                        .buttonStyle(.plain)
 
                         Button {
                             store.deleteBatch(batch.id)
                         } label: {
                             Label("已消耗", systemImage: "checkmark")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .glassControl(in: Capsule(), interactive: true)
+                                .labelStyle(.titleAndIcon)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(AppTheme.brand(for: scheme))
                 .padding(.top, 2)
             }
         }
         .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .onTapGesture {
+
+        return Group {
             if isBatchMode {
-                toggleSelection(batch.id)
+                Button {
+                    toggleSelection(batch.id)
+                } label: {
+                    content
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                content
             }
         }
-        .onLongPressGesture(minimumDuration: 0.45) {
+        .accessibilityAction(named: "多选") {
             guard !store.isCloudReadOnly && !isBatchMode else { return }
-            isBatchMode = true
-            selectedIds.insert(batch.id)
-            batchHapticTick += 1
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                isBatchMode = true
+                selectedIds.insert(batch.id)
+            }
         }
     }
 }

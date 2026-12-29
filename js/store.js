@@ -463,6 +463,12 @@ function executeResetToSampleData() {
   state.settings.customBg = '';
   state.settings.customBgCleared = true;
   if (typeof saveCustomBg === 'function') saveCustomBg('', sid);
+  if (isSigned) {
+    if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
+    if (typeof cloudUploadUserBg === 'function') {
+      cloudUploadUserBg('', true).catch(() => {});
+    }
+  }
 
   saveState(sid);
 }

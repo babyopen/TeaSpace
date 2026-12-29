@@ -266,6 +266,7 @@ extension ShopStore {
         restoreCloudSessionCache()
         Task { @MainActor [weak self] in
             guard let self else { return }
+            await self.flushPendingUserSyncFields()
             let meRes = await self.cloudRefreshSession()
             if meRes.ok {
                 if self.isCloudOwner && self.cloudConfig.hasPendingPush {
@@ -685,6 +686,8 @@ extension ShopStore {
         return (res.ok, res.ok ? "已更新成员" : res.error)
     }
 
+    private static let userScopedSettingKeys: Set<String> = ["themeMode", "accentColor", "customBg", "ai"]
+
     private func buildCloudPayload() -> [String: Any]? {
         var sanitized = state
         sanitized.settings.printer.ukey = ""
@@ -693,8 +696,15 @@ extension ShopStore {
         sanitized.settings.ai.apiKey = ""
         sanitized.settings.customBg = ""
         guard let data = try? JSONEncoder().encode(sanitized),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
+        }
+        // 门店级同步不上传账号级外观/AI 偏好，避免多成员之间互相覆盖
+        if var settingsDict = obj["settings"] as? [String: Any] {
+            for key in Self.userScopedSettingKeys {
+                settingsDict.removeValue(forKey: key)
+            }
+            obj["settings"] = settingsDict
         }
         return obj
     }
@@ -705,11 +715,13 @@ extension ShopStore {
               var decoded = try? JSONDecoder().decode(ShopState.self, from: data) else {
             return
         }
-        // 保留本机私有敏感凭证与自定义背景图
+        // 保留本机私有敏感凭证与账号级个人偏好
         decoded.settings.printer.ukey = state.settings.printer.ukey
         decoded.settings.printer.user = state.settings.printer.user
         decoded.settings.printer.apiUrl = state.settings.printer.apiUrl
-        decoded.settings.ai.apiKey = state.settings.ai.apiKey
+        decoded.settings.ai = state.settings.ai
+        decoded.settings.themeMode = state.settings.themeMode
+        decoded.settings.accentColor = state.settings.accentColor
         decoded.settings.customBg = state.settings.customBg
         if let storeName, !storeName.isEmpty {
             decoded.account.storeName = storeName
@@ -943,7 +955,9 @@ extension ShopStore {
 
             if entityType == "settings", !deleted, let data = row["data"] as? [String: Any] {
                 var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
-                for (k, v) in data { mergedSettings[k] = v }
+                for (k, v) in data where !Self.userScopedSettingKeys.contains(k) {
+                    mergedSettings[k] = v
+                }
                 draft["settings"] = mergedSettings
                 changed = true
                 continue
@@ -1128,6 +1142,66 @@ extension ShopStore {
 
     // MARK: - 账号级云同步（个人资料、头像、背景图、外观偏好、AI 配置与聊天记录）
 
+    private func pendingUserSyncKey(for userId: String) -> String {
+        "teaspace_pending_user_sync_\(Self.sanitizeStoreId(userId))"
+    }
+
+    func pendingUserSyncFields(for userId: String? = nil) -> Set<String> {
+        guard let uid = userId ?? cloudUser?.userId, !uid.isEmpty else { return [] }
+        let list = defaults.stringArray(forKey: pendingUserSyncKey(for: uid)) ?? []
+        return Set(list)
+    }
+
+    func markUserSyncPending(_ field: String, userId: String? = nil) {
+        guard let uid = userId ?? cloudUser?.userId, !uid.isEmpty else { return }
+        var set = pendingUserSyncFields(for: uid)
+        set.insert(field)
+        defaults.set(Array(set), forKey: pendingUserSyncKey(for: uid))
+    }
+
+    func clearUserSyncPending(_ field: String, userId: String? = nil) {
+        guard let uid = userId ?? cloudUser?.userId, !uid.isEmpty else { return }
+        var set = pendingUserSyncFields(for: uid)
+        if set.remove(field) != nil {
+            if set.isEmpty {
+                defaults.removeObject(forKey: pendingUserSyncKey(for: uid))
+            } else {
+                defaults.set(Array(set), forKey: pendingUserSyncKey(for: uid))
+            }
+        }
+    }
+
+    func isUserSyncPending(_ field: String, userId: String? = nil) -> Bool {
+        pendingUserSyncFields(for: userId).contains(field)
+    }
+
+    /// Push-before-Pull：先补发本地尚未同步成功的账号级变更，避免被云端旧值覆盖
+    func flushPendingUserSyncFields() async {
+        guard isCloudSignedIn else { return }
+        let pending = pendingUserSyncFields()
+        guard !pending.isEmpty else { return }
+        if pending.contains("customBg") {
+            if state.settings.customBg.isEmpty {
+                _ = await cloudUploadUserBg(dataUrl: "", clear: true)
+            } else if let data = Self.readBgData(storeId: activeStoreId), !data.isEmpty {
+                let dataUrl = "data:image/jpeg;base64,\(data.base64EncodedString())"
+                _ = await cloudUploadUserBg(dataUrl: dataUrl, clear: false)
+            }
+        }
+        if pending.contains("avatar") {
+            _ = await cloudUpdateProfile(avatar: state.account.avatar)
+        }
+        if pending.contains("themeMode") || pending.contains("accentColor") {
+            _ = await cloudUpdateUserPrefs(
+                themeMode: pending.contains("themeMode") ? state.settings.themeMode : nil,
+                accentColor: pending.contains("accentColor") ? state.settings.accentColor : nil
+            )
+        }
+        if pending.contains("aiMessages") {
+            _ = await cloudPushUserAiMessages(silent: true)
+        }
+    }
+
     private func userBgFileIdKey(for userId: String) -> String {
         "teaspace_user_bg_fid_\(Self.sanitizeStoreId(userId))"
     }
@@ -1189,44 +1263,47 @@ extension ShopStore {
             state.account.phone = phone
             changed = true
         }
-        if let avatar = user.avatar, state.account.avatar != avatar {
+        let pending = pendingUserSyncFields(for: user.userId)
+        if !pending.contains("avatar"), let avatar = user.avatar, state.account.avatar != avatar {
             state.account.avatar = avatar
             changed = true
         }
         if let prefs = user.prefs {
-            if let mode = prefs.themeMode, !mode.isEmpty, state.settings.themeMode != mode {
+            if !pending.contains("themeMode"), let mode = prefs.themeMode, !mode.isEmpty, state.settings.themeMode != mode {
                 state.settings.themeMode = mode
                 changed = true
             }
-            if let accent = prefs.accentColor, state.settings.accentColor != accent {
+            if !pending.contains("accentColor"), let accent = prefs.accentColor, state.settings.accentColor != accent {
                 state.settings.accentColor = accent
                 AppTheme.customAccentHex = accent
                 changed = true
             }
-            let remoteFid = (prefs.customBgFileId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let remoteUrl = (prefs.customBgUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let cachedFid = getCachedUserBgFileId(userId: user.userId)
-            if !remoteFid.isEmpty {
-                let hasLocal = (Self.readBgData(storeId: activeStoreId)?.isEmpty == false)
-                let activeOwner = defaults.string(forKey: activeBgOwnerKey(for: activeStoreId)) ?? ""
-                if cachedFid != remoteFid || !hasLocal || activeOwner != user.userId {
-                    if !remoteUrl.isEmpty {
-                        Task { [weak self] in
-                            await self?.downloadRemoteUserBg(urlString: remoteUrl, fileId: remoteFid, userId: user.userId)
+            if !pending.contains("customBg") {
+                let remoteFid = (prefs.customBgFileId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let remoteUrl = (prefs.customBgUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cachedFid = getCachedUserBgFileId(userId: user.userId)
+                if !remoteFid.isEmpty {
+                    let hasLocal = (Self.readBgData(storeId: activeStoreId)?.isEmpty == false)
+                    let activeOwner = defaults.string(forKey: activeBgOwnerKey(for: activeStoreId)) ?? ""
+                    if cachedFid != remoteFid || !hasLocal || activeOwner != user.userId {
+                        if !remoteUrl.isEmpty {
+                            Task { [weak self] in
+                                await self?.downloadRemoteUserBg(urlString: remoteUrl, fileId: remoteFid, userId: user.userId)
+                            }
                         }
+                    } else if state.settings.customBg != Self.bgFileSentinel {
+                        state.settings.customBg = Self.bgFileSentinel
+                        refreshCustomBgImage(from: Self.bgFileSentinel)
+                        changed = true
                     }
-                } else if state.settings.customBg != Self.bgFileSentinel {
-                    state.settings.customBg = Self.bgFileSentinel
-                    refreshCustomBgImage(from: Self.bgFileSentinel)
+                } else if prefs.customBgFileId != nil && !cachedFid.isEmpty {
+                    Self.writeBgData(nil, storeId: activeStoreId)
+                    setCachedUserBgFileId("", userId: user.userId)
+                    defaults.removeObject(forKey: activeBgOwnerKey(for: activeStoreId))
+                    state.settings.customBg = ""
+                    refreshCustomBgImage(from: "")
                     changed = true
                 }
-            } else if prefs.customBgFileId != nil && !cachedFid.isEmpty {
-                Self.writeBgData(nil, storeId: activeStoreId)
-                setCachedUserBgFileId("", userId: user.userId)
-                defaults.removeObject(forKey: activeBgOwnerKey(for: activeStoreId))
-                state.settings.customBg = ""
-                refreshCustomBgImage(from: "")
-                changed = true
             }
         }
         if let aiCfg = user.aiConfig, state.settings.ai != aiCfg {
@@ -1250,6 +1327,9 @@ extension ShopStore {
         if let avatar { body["avatar"] = avatar }
         let res = await cloudPost(action: "updateProfile", body: body)
         guard res.ok else { return (false, res.error) }
+        if avatar != nil {
+            clearUserSyncPending("avatar")
+        }
         if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
             cloudUser = updated
             persistCloudSessionCache()
@@ -1263,6 +1343,7 @@ extension ShopStore {
         let body: [String: Any] = clear ? ["clear": true] : ["dataUrl": dataUrl]
         let res = await cloudPost(action: "uploadUserBg", body: body)
         guard res.ok else { return (false, res.error) }
+        clearUserSyncPending("customBg", userId: uid)
         let nextFid = (res.json["customBgFileId"] as? String) ?? ""
         let nextUrl = (res.json["customBgUrl"] as? String) ?? ""
         setCachedUserBgFileId(nextFid, userId: uid)
@@ -1300,6 +1381,8 @@ extension ShopStore {
         }
         let res = await cloudPost(action: "updateUserPrefs", body: body)
         guard res.ok else { return (false, res.error) }
+        if themeMode != nil { clearUserSyncPending("themeMode") }
+        if accentColor != nil { clearUserSyncPending("accentColor") }
         if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
             cloudUser = updated
             persistCloudSessionCache()
@@ -1354,8 +1437,14 @@ extension ShopStore {
     @discardableResult
     func cloudPullUserAiMessages(silent: Bool = true) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn else { return (false, "请先登录") }
+        if isUserSyncPending("aiMessages") {
+            return (true, "skipped_pending_push")
+        }
         let res = await cloudPost(action: "syncUserAiMessages", body: ["mode": "pull"])
         guard res.ok else { return (false, res.error) }
+        if isUserSyncPending("aiMessages") {
+            return (true, "skipped_pending_push")
+        }
         if let raw = res.json["messages"] as? [[String: Any]] {
             let decoded = decodeAiMessagesFromCloud(raw)
             let prevSkip = skipAiMessagesCloudPush
@@ -1372,11 +1461,15 @@ extension ShopStore {
         guard isCloudSignedIn else { return (false, "请先登录") }
         let payload = encodeAiMessagesForCloud()
         let res = await cloudPost(action: "syncUserAiMessages", body: ["mode": "push", "messages": payload])
+        if res.ok {
+            clearUserSyncPending("aiMessages")
+        }
         return (res.ok, res.ok ? "ok" : res.error)
     }
 
     func scheduleUserAiMessagesPush() {
         guard !isBootstrapping, !skipAiMessagesCloudPush, isCloudSignedIn else { return }
+        markUserSyncPending("aiMessages")
         userAiPushTask?.cancel()
         userAiPushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)

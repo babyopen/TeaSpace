@@ -1680,6 +1680,7 @@
         render();
         showToast('登录信息已更新');
         if (cloudSigned && typeof cloudUpdateProfile === 'function') {
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('profile');
           cloudUpdateProfile({ displayName: nextUserName, phone: nextPhone, avatar: nextAvatar }).catch(() => {});
         }
         if (cloudSigned && typeof isCloudOwner === 'function' && isCloudOwner() && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
@@ -1908,6 +1909,7 @@
         closeModal();
         render();
         if (typeof cloudUpdateUserPrefs === 'function') {
+          if (typeof markUserSyncPending === 'function') markUserSyncPending('aiConfig');
           cloudUpdateUserPrefs({ aiConfig: state.settings.ai }).catch(() => {});
         }
         showToast(state.settings.ai.enabled && state.settings.ai.apiKey ? '已启用混合 AI 模式' : '已保存 AI 设置');

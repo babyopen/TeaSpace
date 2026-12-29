@@ -30,6 +30,120 @@ struct FilterBarView: View {
     }
 }
 
+/// 嵌入原生导航栏标题位（`.principal`）的常驻胶囊搜索框
+struct ToolbarSearchField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .font(.subheadline)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minWidth: 120, idealWidth: 1000, maxWidth: .infinity)
+        .frame(height: 44)
+        .glassControl(in: Capsule(), interactive: true)
+    }
+}
+
+/// 四个主页面共用的原生导航栏（搜索框占标题位，多选态切为已选计数与全选/取消）
+struct SearchableBatchToolbarModifier<Trailing: ToolbarContent>: ViewModifier {
+    let isBatchMode: Bool
+    let selectedCount: Int
+    var hiddenSelectedCount: Int = 0
+    let allVisibleSelected: Bool
+    let hasVisibleItems: Bool
+    var isBusy: Bool = false
+    let searchPrompt: String
+    @Binding var searchText: String
+    let onToggleSelectAll: () -> Void
+    let onCancelBatch: () -> Void
+    @ToolbarContentBuilder let trailing: () -> Trailing
+
+    func body(content: Content) -> some View {
+        let base = content
+            .navigationTitle(isBatchMode ? "已选 \(selectedCount) 项" : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isBatchMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(allVisibleSelected && hasVisibleItems ? "取消全选" : "全选当前", action: onToggleSelectAll)
+                            .disabled(!hasVisibleItems || isBusy)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("取消", action: onCancelBatch)
+                            .disabled(isBusy)
+                    }
+                } else {
+                    ToolbarItem(placement: .principal) {
+                        ToolbarSearchField(prompt: searchPrompt, text: $searchText)
+                    }
+                    trailing()
+                }
+            }
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), isBatchMode, hiddenSelectedCount > 0 {
+            base.navigationSubtitle("含筛选外 \(hiddenSelectedCount) 项")
+        } else {
+            base
+        }
+        #else
+        base
+        #endif
+    }
+}
+
+extension View {
+    func searchableBatchToolbar<Trailing: ToolbarContent>(
+        isBatchMode: Bool,
+        selectedCount: Int,
+        hiddenSelectedCount: Int = 0,
+        allVisibleSelected: Bool,
+        hasVisibleItems: Bool,
+        isBusy: Bool = false,
+        searchPrompt: String,
+        searchText: Binding<String>,
+        onToggleSelectAll: @escaping () -> Void,
+        onCancelBatch: @escaping () -> Void,
+        @ToolbarContentBuilder trailing: @escaping () -> Trailing
+    ) -> some View {
+        modifier(
+            SearchableBatchToolbarModifier(
+                isBatchMode: isBatchMode,
+                selectedCount: selectedCount,
+                hiddenSelectedCount: hiddenSelectedCount,
+                allVisibleSelected: allVisibleSelected,
+                hasVisibleItems: hasVisibleItems,
+                isBusy: isBusy,
+                searchPrompt: searchPrompt,
+                searchText: searchText,
+                onToggleSelectAll: onToggleSelectAll,
+                onCancelBatch: onCancelBatch,
+                trailing: trailing
+            )
+        )
+    }
+}
+
 // MARK: - 批量选择与批量操作共用组件
 
 /// 列表卡片左侧圆形勾选指示器
@@ -58,98 +172,55 @@ struct BatchCheckCircle: View {
     }
 }
 
-/// 顶部批量选择工具条（全选当前 / 已选计数 / 取消）
-struct BatchSelectionToolbar: View {
-    @Environment(\.colorScheme) private var scheme
-    let selectedCount: Int
-    let allVisibleSelected: Bool
-    let hasVisibleItems: Bool
-    let onToggleSelectAll: () -> Void
-    let onCancel: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onToggleSelectAll) {
-                HStack(spacing: 5) {
-                    Image(systemName: allVisibleSelected && hasVisibleItems ? "checkmark.circle.fill" : "circle")
-                        .font(.subheadline.weight(.semibold))
-                    Text(allVisibleSelected && hasVisibleItems ? "取消全选" : "全选当前")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .foregroundStyle(hasVisibleItems ? AppTheme.brand(for: scheme) : .secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .glassControl(in: Capsule(), interactive: hasVisibleItems)
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasVisibleItems)
-
-            Spacer()
-
-            Text("已选 \(selectedCount) 项")
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-
-            Spacer()
-
-            Button(action: onCancel) {
-                Text("取消")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .glassControl(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-}
-
 /// 底部悬浮批量操作按钮描述
 struct BatchActionItem: Identifiable {
     let id: String
     let title: String
-    let systemImage: String
     var isDestructive: Bool = false
     var isDisabled: Bool = false
     let action: () -> Void
 }
 
-/// 底部悬浮玻璃批量操作栏（仅交互栏使用 glassControl）
-struct BatchActionBar: View {
-    @Environment(\.colorScheme) private var scheme
+/// 系统原生底部批量操作工具栏（iOS 26/27 自动与悬浮 Tab Bar 衔接）
+struct BatchBottomToolbarModifier: ViewModifier {
+    let isActive: Bool
+    let hideTabBar: Bool
     let items: [BatchActionItem]
 
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(items) { item in
-                let fg: Color = {
-                    if item.isDisabled { return Color.secondary.opacity(0.45) }
-                    return item.isDestructive ? AppTheme.statusDanger(for: scheme) : AppTheme.brand(for: scheme)
-                }()
-                Button(action: item.action) {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.systemImage)
-                            .font(.system(size: 16, weight: .semibold))
-                        Text(item.title)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
+    func body(content: Content) -> some View {
+        content
+            .toolbar(hideTabBar ? .hidden : .visible, for: .tabBar)
+            .toolbar {
+                if isActive {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        ForEach(items) { item in
+                            Button(role: item.isDestructive ? .destructive : nil, action: item.action) {
+                                Text(item.title)
+                                    .lineLimit(1)
+                            }
+                            .accessibilityLabel(item.title)
+                            .tint(item.isDestructive ? Color(.systemRed) : nil)
+                            .disabled(item.isDisabled)
+                        }
                     }
-                    .foregroundStyle(fg)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(item.isDisabled)
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .glassControl(in: Capsule(), interactive: true)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+    }
+}
+
+extension View {
+    func batchBottomToolbar(
+        isActive: Bool,
+        hideTabBar: Bool? = nil,
+        items: [BatchActionItem]
+    ) -> some View {
+        modifier(
+            BatchBottomToolbarModifier(
+                isActive: isActive,
+                hideTabBar: hideTabBar ?? isActive,
+                items: items
+            )
+        )
     }
 }
 
