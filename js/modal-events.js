@@ -469,6 +469,34 @@
         });
       } else if (action === 'open-pick-material-catalog') {
         if (typeof openPickMaterialCatalogModal === 'function') openPickMaterialCatalogModal();
+      } else if (action === 'sync-material-catalog') {
+        if (typeof cloudIncrementalPull !== 'function') {
+          showToast('当前版本不支持云端同步', true);
+          return;
+        }
+        btn.disabled = true;
+        btn.classList.add('opacity-60');
+        cloudIncrementalPull({ preferRemote: true })
+          .then((res) => {
+            if (!res || !res.ok) {
+              showToast((res && res.error) || '同步总部物料失败，请重试', true);
+              return;
+            }
+            const cnt = typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0;
+            if (typeof openInventoryModal === 'function') openInventoryModal(null);
+            if (cnt > 0) {
+              showToast(`已同步总部物料库（共 ${cnt} 项）`);
+            } else {
+              showToast('同步完成，云端总部物料库暂无数据');
+            }
+          })
+          .catch(() => {
+            showToast('同步总部物料异常，请检查网络', true);
+          })
+          .finally(() => {
+            btn.disabled = false;
+            btn.classList.remove('opacity-60');
+          });
       } else if (action === 'pick-material-catalog-item') {
         const matId = btn.dataset.id || '';
         const mat = (typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : []).find(m => m && m.id === matId);

@@ -67,6 +67,8 @@ function loadCloudConfig() {
     role: '',
     permissions: [],
     lastStoreId: '',
+    lastUsername: '',
+    lastEmail: '',
     dataVersion: 0,
     brandRev: 0,
     storeRev: 0,
@@ -93,6 +95,8 @@ function loadCloudConfig() {
       role: String(p.role || (p.user && p.user.role) || '').trim(),
       permissions: Array.isArray(p.permissions) ? p.permissions : [],
       lastStoreId: String(p.lastStoreId || '').trim(),
+      lastUsername: String(p.lastUsername || '').trim(),
+      lastEmail: String(p.lastEmail || '').trim(),
       dataVersion: Number.isFinite(Number(p.dataVersion)) ? Number(p.dataVersion) : 0,
       brandRev: Number.isFinite(Number(p.brandRev)) ? Number(p.brandRev) : 0,
       storeRev: Number.isFinite(Number(p.storeRev)) ? Number(p.storeRev) : 0,
@@ -151,6 +155,8 @@ function persistCurrentCloudMeta(storeId) {
   try {
     localStorage.setItem(getCloudSyncMetaKey(sid), JSON.stringify({
       dataVersion: Number(cfg.dataVersion || 0),
+      brandRev: Number(cfg.brandRev || 0),
+      storeRev: Number(cfg.storeRev || cfg.syncRev || 0),
       lastSyncAt: String(cfg.lastSyncAt || ''),
       autoSync: cfg.autoSync !== false,
       pendingPush: Boolean(cfg.pendingPush),
@@ -169,6 +175,8 @@ function restoreCloudMeta(storeId) {
     : 'guest';
   const empty = {
     dataVersion: 0,
+    brandRev: 0,
+    storeRev: 0,
     lastSyncAt: '',
     autoSync: true,
     pendingPush: false,
@@ -184,6 +192,8 @@ function restoreCloudMeta(storeId) {
     const p = JSON.parse(raw) || {};
     return {
       dataVersion: Number.isFinite(Number(p.dataVersion)) ? Number(p.dataVersion) : 0,
+      brandRev: Number.isFinite(Number(p.brandRev)) ? Number(p.brandRev) : 0,
+      storeRev: Number.isFinite(Number(p.storeRev)) ? Number(p.storeRev) : (Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0),
       lastSyncAt: String(p.lastSyncAt || ''),
       autoSync: p.autoSync !== false,
       pendingPush: Boolean(p.pendingPush),
@@ -223,7 +233,11 @@ function clearCloudSession() {
     user: null,
     store: null,
     lastStoreId: prev.lastStoreId || '',
+    lastUsername: prev.lastUsername || (prev.user && prev.user.username) || '',
+    lastEmail: prev.lastEmail || (prev.user && prev.user.email) || '',
     dataVersion: 0,
+    brandRev: 0,
+    storeRev: 0,
     lastSyncAt: '',
     pendingPush: false,
     pendingAt: '',
@@ -912,7 +926,11 @@ function applyCloudAuthSession(res, deferHideAuthGate = false) {
     role,
     permissions: Array.isArray(res.permissions) ? res.permissions : [],
     lastStoreId: newStoreId,
+    lastUsername: String((res.user && res.user.username) || '').trim(),
+    lastEmail: String((res.user && res.user.email) || '').trim(),
     syncMode: 'incremental',
+    brandRev: Number(meta.brandRev || 0),
+    storeRev: Number(meta.storeRev || meta.syncRev || 0),
     dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
   });
   state.account.storeName = (res.store && res.store.name) || state.account.storeName;
@@ -1805,6 +1823,7 @@ async function cloudIncrementalPush(opts = {}) {
     let currentStoreRev = Number(cfg.storeRev || cfg.syncRev || 0);
     let totalApplied = 0;
     const allConflicts = [];
+    const allRejected = [];
     let lastUpdatedAt = new Date().toISOString();
 
     for (let offset = 0; offset < changes.length; offset += CLOUD_SYNC_PUSH_BATCH_SIZE) {
@@ -1850,13 +1869,24 @@ async function cloudIncrementalPush(opts = {}) {
       });
 
       const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+      const rejected = Array.isArray(res.rejected) ? res.rejected : [];
       totalApplied += appliedList.length;
       allConflicts.push(...conflicts);
+      allRejected.push(...rejected);
       currentBrandRev = Math.max(currentBrandRev, Number(res.brandRev || 0));
       currentStoreRev = Math.max(currentStoreRev, Number(res.storeRev || res.currentRev || 0));
       if (res.updatedAt) lastUpdatedAt = res.updatedAt;
       saveCloudBaseline(nextBaseline, nextRevs);
     }
+
+    const rejectedSummary = allRejected.length > 0
+      ? Array.from(new Set(allRejected.map((r) => `${(r && r.entityType) || 'unknown'}:${(r && r.reason) || 'REJECTED'}`))).slice(0, 3).join('、')
+      : '';
+    const hasIssues = allConflicts.length > 0 || allRejected.length > 0;
+    const pushErrParts = [];
+    if (allConflicts.length > 0) pushErrParts.push(`${allConflicts.length} 条记录存在并发冲突`);
+    if (allRejected.length > 0) pushErrParts.push(`${allRejected.length} 条记录被云端拒绝（${rejectedSummary}）`);
+    const pushErrMsg = pushErrParts.join('；');
 
     saveCloudConfig({
       syncMode: 'incremental',
@@ -1866,12 +1896,12 @@ async function cloudIncrementalPush(opts = {}) {
       dataVersion: currentStoreRev,
       store: { ...(cfg.store || {}), dataVersion: currentStoreRev },
       lastSyncAt: formatCloudTime(lastUpdatedAt),
-      pendingPush: allConflicts.length > 0,
-      pendingAt: allConflicts.length > 0 ? (cfg.pendingAt || new Date().toISOString()) : '',
-      lastPushError: allConflicts.length > 0 ? `${allConflicts.length} 条记录存在并发冲突` : '',
+      pendingPush: hasIssues,
+      pendingAt: hasIssues ? (cfg.pendingAt || new Date().toISOString()) : '',
+      lastPushError: pushErrMsg,
       conflictVersion: allConflicts.length > 0 ? currentStoreRev : 0
     });
-    if (allConflicts.length === 0) hideCloudOfflineBanner();
+    if (!hasIssues) hideCloudOfflineBanner();
     return {
       ok: true,
       mode: 'incremental',
@@ -1879,7 +1909,9 @@ async function cloudIncrementalPush(opts = {}) {
       storeRev: currentStoreRev,
       dataVersion: currentStoreRev,
       appliedCount: totalApplied,
-      conflicts: allConflicts
+      conflicts: allConflicts,
+      rejected: allRejected,
+      error: pushErrMsg
     };
   } finally {
     __cloudPushInFlight = false;
@@ -1900,7 +1932,11 @@ function scheduleCloudAutoPush() {
   __cloudAutoPushTimer = setTimeout(() => {
     __cloudAutoPushTimer = null;
     cloudIncrementalPush().then((res) => {
-      if (res && res.ok && Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+      if (res && res.ok && Array.isArray(res.rejected) && res.rejected.length > 0) {
+        if (typeof showToast === 'function') {
+          showToast(res.error || `${res.rejected.length} 条记录被云端拒绝，请检查云函数版本或权限`, true);
+        }
+      } else if (res && res.ok && Array.isArray(res.conflicts) && res.conflicts.length > 0) {
         if (typeof showToast === 'function') {
           showToast(`${res.conflicts.length} 条记录存在云端并发冲突，请在「门店云同步」处理`, true);
         }
@@ -2470,6 +2506,9 @@ function startAuthGateSendCountdown(btn, seconds = 60) {
 function renderAuthGate() {
   clearAuthGateCountdown();
   const el = ensureAuthGateEl();
+  const gateCfg = loadCloudConfig();
+  const rememberedUsername = String(gateCfg.lastUsername || '').trim();
+  const rememberedEmail = String(gateCfg.lastEmail || '').trim();
   const isReg = __authGateTab === 'register';
   const loginMode = isReg ? 'password' : (__authGateLoginMode || 'password');
   const submitLabel = isReg
@@ -2514,7 +2553,7 @@ function renderAuthGate() {
         ` : loginMode === 'password' ? `
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">账号（3-40 位字母、数字或 . _ @ -）*</label>
-            <input name="username" required autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
+            <input name="username" required value="${escapeHtml(rememberedUsername)}" autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
           </div>
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 6 位）*</label>
@@ -2527,7 +2566,7 @@ function renderAuthGate() {
         ` : loginMode === 'email' ? `
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">已绑定邮箱 *</label>
-            <input name="email" type="email" required autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
+            <input name="email" type="email" required value="${escapeHtml(rememberedEmail)}" autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
           </div>
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">6 位验证码 *</label>
@@ -2543,7 +2582,7 @@ function renderAuthGate() {
         ` : `
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">已绑定邮箱 *</label>
-            <input name="email" type="email" required autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
+            <input name="email" type="email" required value="${escapeHtml(rememberedEmail)}" autocomplete="email" autocapitalize="none" placeholder="例如：name@163.com 或 name@qq.com" class="glass-input" />
           </div>
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">6 位验证码 *</label>

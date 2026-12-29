@@ -409,8 +409,16 @@ private struct AuthGateView: View {
                         Text("创建门店").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: isRegister) { _, _ in
+                    .onChange(of: isRegister) { _, reg in
                         errorMessage = ""
+                        if !reg {
+                            if username.isEmpty && !store.lastCloudUsername.isEmpty {
+                                username = store.lastCloudUsername
+                            }
+                            if email.isEmpty && !store.lastCloudEmail.isEmpty {
+                                email = store.lastCloudEmail
+                            }
+                        }
                     }
 
                     // 错误提示
@@ -607,6 +615,14 @@ private struct AuthGateView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .animation(.snappy(duration: 0.24), value: isRegister)
+        .onAppear {
+            if username.isEmpty && !store.lastCloudUsername.isEmpty {
+                username = store.lastCloudUsername
+            }
+            if email.isEmpty && !store.lastCloudEmail.isEmpty {
+                email = store.lastCloudEmail
+            }
+        }
         .sheet(isPresented: $showForgotSheet) {
             ForgotPasswordSheet(initialEmail: email)
                 .glassSheetStyle()

@@ -620,9 +620,12 @@
       }
 
       title.textContent = isEdit ? '编辑原料' : '原料入库';
-      const canPickCatalog = !isEdit && typeof getMaterialCatalog === 'function' && getMaterialCatalog().length > 0;
+      const catalogCount = typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0;
+      const canPickCatalog = !isEdit && catalogCount > 0;
+      const canSyncCatalog = !isEdit && catalogCount === 0 && typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       form.innerHTML = `
         ${canPickCatalog ? `<button type="button" data-action="open-pick-material-catalog" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);"><i data-lucide="package-search" class="w-4 h-4"></i> 从总部物料库获取参数</button>` : ''}
+        ${canSyncCatalog ? `<button type="button" data-action="sync-material-catalog" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5" style="color: var(--muted);"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 暂无本地总部物料 · 点击同步</button>` : ''}
         <div>
           <label class="field-label">原料名称 *</label>
           <input name="name" required value="${isEdit ? escapeHtml(item.name) : ''}" placeholder="例如：茉莉花茶叶" class="glass-input w-full" />

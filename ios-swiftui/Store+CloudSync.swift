@@ -106,6 +106,27 @@ extension ShopStore {
     private static let cloudConfigKey = "teaspace_cloud_config_v1"
     private static let cloudTokenAccount = "cloud_session_token"
     static let lastCloudStoreIdKey = "teaspace_last_cloud_store_id_v1"
+    static let lastCloudUsernameKey = "teaspace_last_cloud_username_v1"
+    static let lastCloudEmailKey = "teaspace_last_cloud_email_v1"
+
+    var lastCloudUsername: String {
+        defaults.string(forKey: Self.lastCloudUsernameKey) ?? ""
+    }
+
+    var lastCloudEmail: String {
+        defaults.string(forKey: Self.lastCloudEmailKey) ?? ""
+    }
+
+    private func persistLastCloudAccount(username: String?, email: String?) {
+        let u = (username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !u.isEmpty {
+            defaults.set(u, forKey: Self.lastCloudUsernameKey)
+        }
+        let e = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !e.isEmpty {
+            defaults.set(e, forKey: Self.lastCloudEmailKey)
+        }
+    }
     private static let cloudUserCacheKey = "teaspace_cloud_user_cache_v1"
     private static let cloudStoreCacheKey = "teaspace_cloud_store_cache_v1"
     private static let cloudBrandCacheKey = "teaspace_cloud_brand_cache_v1"
@@ -726,6 +747,7 @@ extension ShopStore {
         if let sid = nextStore?.storeId, !sid.isEmpty {
             defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
         }
+        persistLastCloudAccount(username: nextUser?.username ?? username, email: nextUser?.email)
         var cfg = cloudConfig
         cfg.brandRev = 0
         cfg.storeRev = 0
@@ -761,6 +783,7 @@ extension ShopStore {
         if let sid = nextStore?.storeId, !sid.isEmpty {
             defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
         }
+        persistLastCloudAccount(username: nextUser?.username, email: nextUser?.email)
         if let user = cloudUser {
             suppressCloudAutoPush = true
             state.account.loggedIn = true
@@ -846,6 +869,7 @@ extension ShopStore {
     }
 
     func cloudLogout() async {
+        persistLastCloudAccount(username: cloudUser?.username, email: cloudUser?.email)
         _ = await cloudPost(action: "logout")
         clearLocalCloudSessionState()
         offlineGuestMode = false
