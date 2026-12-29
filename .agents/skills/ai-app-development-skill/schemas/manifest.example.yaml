@@ -1,0 +1,57 @@
+# App Spec Manifest 示例
+# 该文件是需求与交付追踪索引；实际项目按需扩展，不要求机械照搬。
+project:
+  name: "Example App"
+  version: "0.1.0"
+  platforms:
+    - ios
+    - android
+  source_of_truth: "app-spec/"
+
+requirements:
+  - id: "REQ-001"
+    title: "用户登录"
+    priority: "P0"
+    status: "specified"
+    user_stories: ["US-001"]
+    acceptance:
+      - "有效凭据可登录并进入首页"
+      - "无效凭据显示可理解的错误提示"
+
+user_stories:
+  - id: "US-001"
+    requirement: "REQ-001"
+    title: "用户使用账号登录"
+    flows: ["FLOW-001"]
+
+flows:
+  - id: "FLOW-001"
+    title: "登录主流程"
+    screens: ["SCR-001", "SCR-002"]
+
+screens:
+  - id: "SCR-001"
+    name: "登录页"
+    platforms: ["ios", "android"]
+    spec: "app-spec/screens/login.md"
+    components: ["CMP-001", "CMP-002"]
+    states: ["initial", "loading", "error"]
+
+components:
+  - id: "CMP-001"
+    name: "PrimaryButton"
+    contract: "app-spec/components/primary-button.md"
+
+tasks:
+  - id: "TASK-001"
+    requirement_ids: ["REQ-001"]
+    platform: "shared"
+    status: "ready"
+    depends_on: []
+
+tests:
+  - id: "TEST-001"
+    requirement_ids: ["REQ-001"]
+    task_ids: ["TASK-001"]
+    type: "ui"
+    status: "planned"
