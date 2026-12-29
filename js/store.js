@@ -54,6 +54,7 @@ function createEmptyStoreState() {
     inventory: [],
     batches: [],
     sopDocs: [],
+    materialCatalog: [],
     stocktakeLogs: [],
     account: {
       loggedIn: false,
@@ -65,6 +66,8 @@ function createEmptyStoreState() {
     },
     settings: {
       ...base.settings,
+      hiddenBrandRecipeIds: [],
+      hiddenBrandSopIds: [],
       themeMode: 'auto',
       accentColor: '',
       customBg: '',
@@ -187,6 +190,7 @@ function sanitizeState(parsed) {
         id: String(r.id || createId('r')),
         name: String(r.name || '').trim() || '未命名配方',
         category: String(r.category || '奶茶系列').trim() || '奶茶系列',
+        origin: r.origin === 'store' ? 'store' : 'brand',
         favorite: Boolean(r.favorite),
         isNew: typeof r.isNew === 'boolean' ? r.isNew : undefined,
         newUntil: typeof r.newUntil === 'string' && r.newUntil.trim() ? r.newUntil.trim().slice(0, 10) : undefined,
@@ -222,6 +226,7 @@ function sanitizeState(parsed) {
             id: String(doc.id || createId('sop')),
             title: String(doc.title || '').trim() || '未命名备料',
             category: String(doc.category || DEFAULT_SOP_CATEGORIES[0]).trim() || DEFAULT_SOP_CATEGORIES[0],
+            origin: doc.origin === 'store' ? 'store' : 'brand',
             summary: String(doc.summary || '').trim(),
             content: String(doc.content || '').trim(),
             storage: String(doc.storage || '').trim(),
@@ -240,10 +245,24 @@ function sanitizeState(parsed) {
                   }))
               : [],
             updatedAt: String(doc.updatedAt || offsetDate(0)).trim(),
-        version: Number.isFinite(Number(doc.version)) && Number(doc.version) >= 1 ? Math.round(Number(doc.version)) : undefined,
-        revisions: Array.isArray(doc.revisions) ? sanitizeSopRevisions(doc.revisions) : undefined
-      }))
+            version: Number.isFinite(Number(doc.version)) && Number(doc.version) >= 1 ? Math.round(Number(doc.version)) : undefined,
+            revisions: Array.isArray(doc.revisions) ? sanitizeSopRevisions(doc.revisions) : undefined
+          }))
       : JSON.parse(JSON.stringify(DEFAULT_STATE.sopDocs || [])),
+    materialCatalog: Array.isArray(parsed.materialCatalog)
+      ? parsed.materialCatalog
+          .filter(item => item && typeof item === 'object')
+          .map(item => ({
+            id: String(item.id || createId('mc')),
+            name: String(item.name || '').trim() || '未命名物料',
+            category: String(item.category || '乳制品').trim() || '乳制品',
+            unit: String(item.unit || '').trim() || '个',
+            spec: String(item.spec || '').trim(),
+            shelfLife: String(item.shelfLife || '').trim(),
+            minQty: Math.max(0, Number.isFinite(Number(item.minQty)) ? Number(item.minQty) : 0),
+            note: String(item.note || '').trim()
+          }))
+      : [],
     stocktakeLogs: Array.isArray(parsed.stocktakeLogs) ? sanitizeStocktakeLogs(parsed.stocktakeLogs) : [],
     account: {
       loggedIn: Boolean(rawAccount.loggedIn),
@@ -259,6 +278,12 @@ function sanitizeState(parsed) {
     settings: {
       expiryWarningMinutes: Number.isFinite(warnMinRaw) && warnMinRaw >= 1 ? Math.round(warnMinRaw) : DEFAULT_STATE.settings.expiryWarningMinutes,
       expiryWarningDays: Number.isFinite(warnRaw) && warnRaw >= 1 ? Math.round(warnRaw) : DEFAULT_STATE.settings.expiryWarningDays,
+      hiddenBrandRecipeIds: Array.isArray(rawSettings.hiddenBrandRecipeIds)
+        ? Array.from(new Set(rawSettings.hiddenBrandRecipeIds.map(x => String(x || '').trim()).filter(Boolean)))
+        : [],
+      hiddenBrandSopIds: Array.isArray(rawSettings.hiddenBrandSopIds)
+        ? Array.from(new Set(rawSettings.hiddenBrandSopIds.map(x => String(x || '').trim()).filter(Boolean)))
+        : [],
       ambientAnim: rawSettings.ambientAnim !== false,
       themeMode: themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'auto' ? themeRaw : 'auto',
       accentColor: sanitizeAccentColor(rawSettings.accentColor),
@@ -809,6 +834,32 @@ function getSopDocs() {
     state.sopDocs = JSON.parse(JSON.stringify(DEFAULT_STATE.sopDocs || []));
   }
   return state.sopDocs;
+}
+
+function getMaterialCatalog() {
+  if (!Array.isArray(state.materialCatalog)) state.materialCatalog = [];
+  return state.materialCatalog;
+}
+
+function isBrandItemHidden(type, id) {
+  if (!id || !state.settings) return false;
+  const key = type === 'sop' ? 'hiddenBrandSopIds' : 'hiddenBrandRecipeIds';
+  const arr = Array.isArray(state.settings[key]) ? state.settings[key] : [];
+  return arr.includes(String(id));
+}
+
+function setBrandItemHidden(type, id, hidden) {
+  if (!id) return false;
+  const key = type === 'sop' ? 'hiddenBrandSopIds' : 'hiddenBrandRecipeIds';
+  if (!state.settings) state.settings = {};
+  const arr = Array.isArray(state.settings[key]) ? [...state.settings[key]] : [];
+  const cleanId = String(id);
+  const idx = arr.indexOf(cleanId);
+  if (hidden && idx === -1) arr.push(cleanId);
+  else if (!hidden && idx !== -1) arr.splice(idx, 1);
+  state.settings[key] = arr;
+  saveState();
+  return true;
 }
 
 // 多标签页同步：当其他标签页写入同一门店存储键时，提示用户数据已在他处更新，避免后写覆盖先写

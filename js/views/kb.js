@@ -150,8 +150,21 @@
       }
       const q = searchQuery.trim().toLowerCase();
       const cat = filters.kb || '全部';
+      const cloudOn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const canBrandWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('sopWrite'));
+      const canStoreWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('storeSopWrite'));
+      const canHideBrand = cloudOn && !canBrandWrite && typeof hasCloudPermission === 'function' && hasCloudPermission('storeSettingsManage');
+      const isHiddenFn = typeof isBrandItemHidden === 'function' ? isBrandItemHidden : () => false;
+
+      let hiddenCount = 0;
       const filtered = docs.filter(doc => {
+        const isStoreOrigin = doc.origin === 'store';
+        const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('sop', doc.id);
         if (!q) {
+          if (isHidden && !canBrandWrite) {
+            hiddenCount += 1;
+            return false;
+          }
           return cat === '全部' || doc.category === cat;
         }
         const vList = Array.isArray(doc.variants) ? doc.variants : [];
@@ -162,9 +175,14 @@
         ];
         return fields.some(v => String(v || '').toLowerCase().includes(q));
       });
+
+      const hiddenHintHtml = (!q && hiddenCount > 0)
+        ? `<div class="text-center text-[11.5px] py-1.5 px-3" style="color: var(--muted);">已隐藏 ${hiddenCount} 条总部备料，搜索名称可找回并恢复显示</div>`
+        : '';
+
       if (filtered.length === 0) {
         const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('kb', []) : '';
-        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的备料条目，换个关键词或分类试试。</div>`;
+        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的备料条目，换个关键词或分类试试。</div>` + hiddenHintHtml;
         return;
       }
       const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('kb');
@@ -172,6 +190,17 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('kb', visibleIds) : '';
 
       container.innerHTML = batchHeaderHtml + filtered.map(doc => {
+        const isStoreOrigin = doc.origin === 'store';
+        const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('sop', doc.id);
+        const canEditThis = isStoreOrigin ? canStoreWrite : canBrandWrite;
+        const originBadgeHtml = cloudOn
+          ? (isStoreOrigin
+            ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">本店自建</span>`
+            : `<span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--muted);">总部</span>`)
+          : '';
+        const hiddenBadgeHtml = isHidden
+          ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已隐藏</span>`
+          : '';
         const isSelected = batchOn && typeof isBatchItemSelected === 'function' && isBatchItemSelected('kb', doc.id);
         const expanded = !batchOn && expandedKbId === doc.id;
         const variants = Array.isArray(doc.variants) ? doc.variants : [];
@@ -208,6 +237,8 @@
                   <div class="flex items-center gap-2 flex-wrap">
                     <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(doc.title)}</h3>
                     <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(doc.category)}</span>
+                    ${originBadgeHtml}
+                    ${hiddenBadgeHtml}
                   </div>
                   ${metaChips.length > 0 ? `<div class="flex items-center gap-1.5 flex-wrap mt-1.5">${metaChips.join('')}</div>` : ''}
                 </div>
@@ -224,6 +255,8 @@
                   <div class="flex items-center gap-2 flex-wrap">
                     <h3 class="text-[17px] font-bold tracking-tight">${escapeHtml(doc.title)}</h3>
                     <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(doc.category)}</span>
+                    ${originBadgeHtml}
+                    ${hiddenBadgeHtml}
                   </div>
                   ${metaChips.length > 0 ? `<div class="flex items-center gap-1.5 flex-wrap mt-1.5">${metaChips.join('')}</div>` : ''}
                   ${(!variants.length && doc.summary) ? `<p class="text-[12px] mt-1 leading-relaxed" style="color: var(--muted);">${escapeHtml(doc.summary)}</p>` : ''}
@@ -282,19 +315,26 @@
                     <button type="button" data-action="kb-history" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
                       <i data-lucide="history" class="w-3.5 h-3.5"></i> v${getItemVersion(doc)} · 历史${Array.isArray(doc.revisions) && doc.revisions.length > 0 ? ` (${doc.revisions.length})` : ''}
                     </button>
-                    <button type="button" data-action="edit-kb" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
-                      <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑
-                    </button>
-                    <button type="button" data-action="delete-kb" data-id="${escapeHtml(doc.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
-                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除
-                    </button>
+                    ${canHideBrand && !isStoreOrigin ? `
+                      <button type="button" data-action="toggle-hide-brand-sop" data-id="${escapeHtml(doc.id)}" data-hidden="${isHidden ? '0' : '1'}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">
+                        <i data-lucide="${isHidden ? 'eye' : 'eye-off'}" class="w-3.5 h-3.5"></i> ${isHidden ? '恢复显示' : '本店隐藏'}
+                      </button>
+                    ` : ''}
+                    ${canEditThis ? `
+                      <button type="button" data-action="edit-kb" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
+                        <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑
+                      </button>
+                      <button type="button" data-action="delete-kb" data-id="${escapeHtml(doc.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除
+                      </button>
+                    ` : ''}
                   </div>
                 </div>
               </div>
             ` : ''}
           </article>
         `;
-      }).join('');
+      }).join('') + hiddenHintHtml;
     }
 
     function openKbModal(doc) {
@@ -411,6 +451,10 @@
 
       const curVer = getItemVersion(doc);
       const revisions = Array.isArray(doc.revisions) ? doc.revisions : [];
+      const cloudOn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const canBrandWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('sopWrite'));
+      const canStoreWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('storeSopWrite'));
+      const canEditThis = doc.origin === 'store' ? canStoreWrite : canBrandWrite;
       form.dataset.mode = 'kb-history';
       delete form.dataset.editId;
       title.textContent = `版本历史 · ${doc.title}`;
@@ -458,11 +502,11 @@
                   ${rev.tips ? `
                     <div class="text-[12px]" style="color: var(--muted);">注意事项：${escapeHtml(rev.tips)}</div>
                   ` : ''}
-                  <div class="flex justify-end pt-1">
+                  ${canEditThis ? `<div class="flex justify-end pt-1">
                     <button type="button" data-action="restore-kb-rev" data-id="${escapeHtml(doc.id)}" data-rev="${escapeHtml(rev.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">
                       <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> 恢复此版本
                     </button>
-                  </div>
+                  </div>` : ''}
                 </div>
               </div>
             `;

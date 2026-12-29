@@ -426,7 +426,7 @@ struct WebDAVSettingsSheet: View {
     }
 }
 
-// MARK: - CloudBase V2 成员与账号安全 Sheet
+// MARK: - CloudBase V3 成员、多门店、总账号转移与账号注销 Sheet
 
 struct CloudCreateMemberSheet: View {
     @EnvironmentObject private var store: ShopStore
@@ -436,7 +436,7 @@ struct CloudCreateMemberSheet: View {
     @State private var username = ""
     @State private var displayName = ""
     @State private var password = ""
-    @State private var role = "viewer"
+    @State private var role = "staff"
     @State private var errorMsg = ""
     @State private var isBusy = false
 
@@ -452,8 +452,10 @@ struct CloudCreateMemberSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Picker("角色权限", selection: $role) {
-                        Text("只读成员（仅查看/搜索/拉取）").tag("viewer")
-                        Text("店长（完整编辑 + 成员管理）").tag("owner")
+                        Text("店员（盘点 / 效期 / 打印）").tag("staff")
+                        Text("主管（仓库 / 盘点 / 效期 / 打印）").tag("manager")
+                        Text("只读成员（仅查看 / 拉取）").tag("viewer")
+                        Text("店长（门店设置 + 成员管理）").tag("owner")
                     }
                 }
                 .glassSheetRowBackground()
@@ -496,6 +498,382 @@ struct CloudCreateMemberSheet: View {
                         }
                     }
                     .disabled(isBusy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 6)
+                }
+            }
+        }
+    }
+}
+
+struct CloudMemberPermissionsSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let member: CloudMember
+    let onSaved: () -> Void
+
+    @State private var selectedPerms: Set<String> = []
+    @State private var isBusy = false
+    @State private var errorMsg = ""
+
+    private var defaultPerms: Set<String> {
+        Set(ShopStore.roleDefaultPermissions[member.role] ?? [])
+    }
+
+    private var availablePerms: [(key: String, label: String, scope: String)] {
+        if store.isCloudBrandOwner {
+            return ShopStore.permissionMeta
+        }
+        return ShopStore.permissionMeta.filter { item in
+            !ShopStore.brandScopedPermissions.contains(item.key) && store.hasCloudPermission(item.key)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text(member.displayName)
+                            .font(.headline)
+                        Spacer()
+                        Text(member.roleLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("默认继承角色模板，下方开关仅保存与角色默认不同的个人覆盖项。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .glassSheetRowBackground()
+
+                let brandItems = availablePerms.filter { $0.scope == "brand" }
+                if !brandItems.isEmpty {
+                    Section("品牌级权限（仅总账号可授）") {
+                        ForEach(brandItems, id: \.key) { item in
+                            Toggle(item.label, isOn: binding(for: item.key))
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+
+                let storeItems = availablePerms.filter { $0.scope == "store" }
+                if !storeItems.isEmpty {
+                    Section("门店级权限") {
+                        ForEach(storeItems, id: \.key) { item in
+                            Toggle(item.label, isOn: binding(for: item.key))
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("配置成员权限")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        save()
+                    }
+                    .disabled(isBusy)
+                }
+            }
+            .onAppear {
+                selectedPerms = ShopStore.effectivePermissionSet(role: member.role, overrides: member.permissionOverrides)
+            }
+        }
+    }
+
+    private func binding(for key: String) -> Binding<Bool> {
+        Binding(
+            get: { selectedPerms.contains(key) },
+            set: { isOn in
+                if isOn { selectedPerms.insert(key) } else { selectedPerms.remove(key) }
+            }
+        )
+    }
+
+    private func save() {
+        var overrides: [String: Bool] = [:]
+        for item in availablePerms {
+            let defOn = defaultPerms.contains(item.key)
+            let curOn = selectedPerms.contains(item.key)
+            if curOn != defOn {
+                overrides[item.key] = curOn
+            }
+        }
+        isBusy = true
+        errorMsg = ""
+        Task {
+            let r = await store.cloudUpdateMember(userId: member.userId, permissionOverrides: overrides)
+            isBusy = false
+            if r.ok {
+                store.showToast("已更新「\(member.displayName)」权限")
+                onSaved()
+                dismiss()
+            } else {
+                errorMsg = r.message
+            }
+        }
+    }
+}
+
+struct CloudCreateStoreSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let onCreated: () -> Void
+
+    @State private var storeName = ""
+    @State private var isBusy = false
+    @State private var errorMsg = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("新门店名称（如：静安寺店）", text: $storeName)
+                } header: {
+                    Text("新建门店")
+                } footer: {
+                    Text("新门店会自动共享当前品牌的配方、SOP 与分类设置，仓库库存、效期与打印机彼此独立。")
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("新建门店")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudCreateStore(name: storeName)
+                            isBusy = false
+                            if r.ok {
+                                onCreated()
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(isBusy || storeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+struct CloudTransferBrandOwnerSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let onTransferred: () -> Void
+
+    @State private var candidates: [CloudMember] = []
+    @State private var selectedUserId = ""
+    @State private var password = ""
+    @State private var isLoading = false
+    @State private var isBusy = false
+    @State private var errorMsg = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在加载品牌成员…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if candidates.isEmpty {
+                        Text("暂无可接收总账号的启用成员，请先新增成员账号。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("接收成员", selection: $selectedUserId) {
+                            ForEach(candidates) { m in
+                                Text("\(m.displayName)（\(m.username) · \(m.roleLabel)）")
+                                    .tag(m.userId)
+                            }
+                        }
+                    }
+                    SecureField("请输入当前账号密码确认", text: $password)
+                } header: {
+                    Text("转移品牌总账号")
+                } footer: {
+                    Text("转移后，对方将成为新的总账号（brand_owner），你本人会降级为当前门店店长。")
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("转移总账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认转移") {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudTransferBrandOwner(targetUserId: selectedUserId, password: password)
+                            isBusy = false
+                            if r.ok {
+                                onTransferred()
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(isBusy || selectedUserId.isEmpty || password.isEmpty)
+                }
+            }
+            .task {
+                isLoading = true
+                let res = await store.cloudListBrandMembers()
+                isLoading = false
+                if res.ok {
+                    let myId = store.cloudUser?.userId ?? ""
+                    candidates = res.members.filter { $0.userId != myId && $0.active }
+                    if selectedUserId.isEmpty, let first = candidates.first {
+                        selectedUserId = first.userId
+                    }
+                } else {
+                    errorMsg = res.message
+                }
+            }
+        }
+    }
+}
+
+struct CloudDeleteAccountSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let onDeleted: () -> Void
+
+    @State private var mode = "self"
+    @State private var password = ""
+    @State private var confirmBrandName = ""
+    @State private var isBusy = false
+    @State private var errorMsg = ""
+
+    private var brandName: String {
+        store.cloudBrand?.name ?? store.cloudConfig.brandName ?? ""
+    }
+
+    private var canSubmit: Bool {
+        if isBusy || password.isEmpty { return false }
+        if mode == "dissolveBrand" {
+            return !brandName.isEmpty && confirmBrandName.trimmingCharacters(in: .whitespacesAndNewlines) == brandName
+        }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if store.isCloudBrandOwner {
+                    Section("注销方式") {
+                        Picker("方式", selection: $mode) {
+                            Text("仅注销个人账号").tag("self")
+                            Text("解散品牌并彻底注销").tag("dissolveBrand")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .glassSheetRowBackground()
+                }
+
+                Section {
+                    if mode == "dissolveBrand" {
+                        Text("此操作将永久删除品牌「\(brandName)」下的全部门店、配方、库存、效期批次、成员与账号记录，且无法恢复。")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        TextField("请输入品牌名「\(brandName)」确认", text: $confirmBrandName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        Text("仅删除你的个人账号与登录凭证，门店业务数据会完整保留。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    SecureField("请输入当前账号密码确认", text: $password)
+                } header: {
+                    Text("安全确认")
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("注销账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认注销", role: .destructive) {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudDeleteAccount(
+                                mode: mode,
+                                password: password,
+                                confirmBrandName: confirmBrandName
+                            )
+                            isBusy = false
+                            if r.ok {
+                                onDeleted()
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(!canSubmit)
                 }
             }
         }

@@ -204,6 +204,21 @@
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
             </button>
+            ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('brandSettingsWrite')) ? `
+            <button type="button" data-action="open-material-catalog" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="package-search" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[14px] font-semibold">总部物料库</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold" style="color: var(--muted);">${(typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0)} 项</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>` : ''}
           </div>
         </div>
       `;
@@ -258,11 +273,12 @@
       const webdavReady = Boolean(webdavCfg.serverUrl && webdavCfg.username && webdavCfg.password);
       const cloudCfg = typeof loadCloudConfig === 'function' ? loadCloudConfig() : { token: '', user: null, store: null, lastSyncAt: '' };
       const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-      const cloudIsOwner = typeof isCloudOwner === 'function' && isCloudOwner();
-      const cloudVer = Number(cloudCfg.dataVersion || 0);
+      const cloudCanPush = cloudSignedIn && !(typeof isCloudReadOnly === 'function' && isCloudReadOnly());
+      const cloudBrandRev = Number(cloudCfg.brandRev || 0);
+      const cloudStoreRev = Number(cloudCfg.storeRev || cloudCfg.dataVersion || 0);
       const cloudPending = cloudCfg.pendingPush ? ' · 待同步' : '';
       const cloudSubText = cloudSignedIn
-        ? `v${cloudVer} · ${cloudCfg.lastSyncAt || '尚未同步'}${cloudPending}`
+        ? `品牌 v${cloudBrandRev} · 门店 v${cloudStoreRev} · ${cloudCfg.lastSyncAt || '尚未同步'}${cloudPending}`
         : '';
 
       const cloudSyncRow = cloudSignedIn
@@ -279,7 +295,7 @@
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
                 <button type="button" data-action="cloud-pull-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">拉取</button>
-                ${cloudIsOwner ? `<button type="button" data-action="cloud-push-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">推送</button>` : ''}
+                ${cloudCanPush ? `<button type="button" data-action="cloud-push-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">推送</button>` : ''}
               </div>
             </div>
           `
@@ -581,8 +597,46 @@
         <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存资料' : '确认登录'}</button>
         ${(isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn()) ? (() => {
           const cloudCfgAcc = loadCloudConfig();
-          const accOwner = typeof isCloudOwner === 'function' && isCloudOwner();
+          const accBrandOwner = typeof isCloudBrandOwner === 'function' && isCloudBrandOwner();
+          const accCanManageMembers = typeof hasCloudPermission === 'function' && hasCloudPermission('memberManage');
+          const accCanCreateStore = typeof hasCloudPermission === 'function' && hasCloudPermission('storeCreate');
+          const accCanBrandManage = typeof hasCloudPermission === 'function' && hasCloudPermission('brandManage');
+          const accStores = Array.isArray(cloudCfgAcc.stores) ? cloudCfgAcc.stores : [];
+          const accCurStoreId = (cloudCfgAcc.store && cloudCfgAcc.store.storeId) || '';
+          const accBrandName = (cloudCfgAcc.brand && cloudCfgAcc.brand.name) || '';
           const accUser = cloudCfgAcc.user || {};
+          const showMultiStore = accStores.length > 1 || accCanCreateStore;
+          const storesHtml = showMultiStore ? `
+            <div class="variant-editor-card space-y-2 mt-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-[13px] font-bold">多门店管理</p>
+                ${accBrandName ? `<span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold truncate max-w-[140px]" style="color: var(--muted);">${escapeHtml(accBrandName)}</span>` : ''}
+              </div>
+              <div class="space-y-1.5">
+                ${accStores.map(st => {
+                  const sid = st.storeId || '';
+                  const isCurrent = sid === accCurStoreId;
+                  const disabled = st.status === 'archived' || st.status === 'disabled';
+                  return `
+                    <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color: rgba(120,120,128,0.14);">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <p class="text-[13px] font-semibold truncate">${escapeHtml(st.name || '未命名门店')}</p>
+                          ${isCurrent ? `<span class="glass-chip px-1.5 py-0.5 rounded-full text-[10px] font-semibold num-ok">当前</span>` : ''}
+                          ${disabled ? `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">已停用</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        ${!isCurrent && !disabled ? `<button type="button" data-action="cloud-switch-store" data-store-id="${escapeHtml(sid)}" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">切换</button>` : ''}
+                        ${accCanBrandManage && !isCurrent ? `<button type="button" data-action="cloud-toggle-store-status" data-store-id="${escapeHtml(sid)}" data-next-status="${disabled ? 'active' : 'archived'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${disabled ? 'num-ok' : 'num-danger'}">${disabled ? '恢复' : '停用'}</button>` : ''}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+              ${accCanCreateStore ? `<button type="button" data-action="cloud-open-create-store" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);"><i data-lucide="plus" class="w-3.5 h-3.5"></i> 新建门店</button>` : ''}
+            </div>
+          ` : '';
           return `
             <div class="variant-editor-card space-y-2 mt-3">
               <div class="flex items-center justify-between gap-2">
@@ -595,8 +649,10 @@
               </div>
               <button type="button" data-action="cloud-open-bind-email" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">${(accUser.emailVerified && accUser.email) ? '更换绑定邮箱' : '绑定邮箱'}</button>
               <button type="button" data-action="cloud-open-change-pwd" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--ink);">修改登录密码</button>
+              <button type="button" data-action="cloud-open-delete-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold num-danger">注销账号</button>
             </div>
-            ${accOwner ? `
+            ${storesHtml}
+            ${accCanManageMembers ? `
               <div class="variant-editor-card space-y-2 mt-2.5">
                 <div class="flex items-center justify-between">
                   <p class="text-[13px] font-bold">门店成员与角色</p>
@@ -608,6 +664,7 @@
                 <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
                   <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增店员 / 角色账号
                 </button>
+                ${accBrandOwner ? `<button type="button" data-action="cloud-open-transfer-owner" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">转移品牌总账号</button>` : ''}
               </div>
             ` : ''}
           `;
@@ -678,9 +735,12 @@
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
       }
-      if (isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof isCloudOwner === 'function' && isCloudOwner() && typeof cloudListMembers === 'function') {
+      if (isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('memberManage') && typeof cloudListMembers === 'function') {
         const curUser = loadCloudConfig().user || {};
-        cloudListMembers().then((res) => {
+        const req = (typeof isCloudBrandOwner === 'function' && isCloudBrandOwner() && typeof cloudListBrandMembers === 'function')
+          ? cloudListBrandMembers()
+          : cloudListMembers();
+        req.then((res) => {
           const box = document.getElementById('cloud-members-list');
           if (box && res.ok && typeof renderCloudMembersHtml === 'function') {
             box.innerHTML = renderCloudMembersHtml(res.members, curUser.userId);
@@ -873,8 +933,9 @@
       if (!title || !form) return;
       const cfg = getPrinterSettings();
       const cloudSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-      const isOwner = typeof isCloudOwner === 'function' && isCloudOwner();
-      const canEditBinding = !cloudSigned || isOwner;
+      const canBindPrinter = !cloudSigned || (typeof hasCloudPermission === 'function' && hasCloudPermission('printerBind'));
+      const canPrintLabel = !cloudSigned || (typeof hasCloudPermission === 'function' && hasCloudPermission('labelPrint'));
+      const canEditBinding = canBindPrinter;
       const region = cfg.region === 'intl' ? 'intl' : 'cn';
       const hasDirectCreds = Boolean(cfg.user && cfg.ukey);
       const customApiUrl = (typeof FEIE_REGION_URLS !== 'undefined' && cfg.apiUrl !== FEIE_REGION_URLS.cn && cfg.apiUrl !== FEIE_REGION_URLS.intl) ? cfg.apiUrl : '';
@@ -916,9 +977,9 @@
         </div>` : ''}
         <div>
           <label class="field-label">打印机编号 SN *</label>
-          <input id="printer-sn-input" name="sn" required value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
+          <input id="printer-sn-input" name="sn" required ${canEditBinding ? '' : 'readonly'} value="${escapeHtml(cfg.sn)}" placeholder="例如：921500001" autocomplete="off" class="glass-input w-full" />
         </div>
-        ${isOwner ? `
+        ${canBindPrinter ? `
         <div>
           <label class="field-label">识别码 KEY（仅绑定用，不保存在本地）</label>
           <input id="printer-key-input" name="bindKey" type="password" value="" placeholder="机身底部标签上的 KEY 识别码" autocomplete="off" class="glass-input w-full" />
@@ -955,14 +1016,14 @@
           </div>
         </div>
         <div id="printer-test-result" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
-        <div class="grid grid-cols-2 gap-2.5">
+        ${canPrintLabel ? `<div class="grid grid-cols-2 gap-2.5">
           <button type="button" data-action="test-printer-status" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
             <i data-lucide="wifi" class="w-3.5 h-3.5"></i> 查询状态
           </button>
           <button type="button" data-action="test-printer-label" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--ink);">
             <i data-lucide="printer" class="w-3.5 h-3.5"></i> 打印测试贴
           </button>
-        </div>
+        </div>` : ''}
         <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">保存配置</button>
       `;
       showModal();
@@ -1873,4 +1934,94 @@
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
       }
+    }
+
+    function openMaterialCatalogModal() {
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      const list = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
+      const cats = getInventoryCategories();
+      const canEdit = typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('brandSettingsWrite');
+
+      form.dataset.mode = 'material-catalog-add';
+      delete form.dataset.editId;
+      title.textContent = '总部物料库';
+
+      const rowsHtml = list.length === 0
+        ? `<p class="text-[12.5px] text-center py-4" style="color: var(--muted);">暂无标准物料。总部添加后，各门店在入库时可一键导入名称与参数。</p>`
+        : list.map(m => `
+            <div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <p class="text-[13.5px] font-semibold truncate">${escapeHtml(m.name || '')}</p>
+                  <span class="glass-chip px-1.5 py-0.5 rounded-full text-[10px] font-semibold" style="color: var(--muted);">${escapeHtml(m.category || '其他')}</span>
+                </div>
+                <p class="text-[11.5px] mt-0.5" style="color: var(--muted);">
+                  单位：${escapeHtml(m.unit || '袋')}${m.spec ? ` · 规格：${escapeHtml(m.spec)}` : ''}${m.shelfLife ? ` · 保质期：${escapeHtml(m.shelfLife)}` : ''}${m.minQty ? ` · 预警≤${escapeHtml(m.minQty)}` : ''}
+                </p>
+                ${m.note ? `<p class="text-[11px] mt-0.5 truncate" style="color: var(--muted);">备注：${escapeHtml(m.note)}</p>` : ''}
+              </div>
+              ${canEdit ? `<button type="button" data-action="delete-material-catalog-item" data-id="${escapeHtml(m.id)}" class="btn-tap btn-danger-soft px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0">删除</button>` : ''}
+            </div>
+          `).join('');
+
+      form.innerHTML = `
+        <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
+          <p class="font-semibold" style="color: var(--ink);">总部标准物料参数库</p>
+          <p>由总部统一维护物料名称、分类、单位、规格、保质期与建议预警线。各门店在「仓库 → 原料入库」中可一键获取，导入后与本店库存完全独立。</p>
+        </div>
+        ${canEdit ? `
+        <div class="variant-editor-card space-y-2.5">
+          <p class="text-[12.5px] font-bold">新增标准物料</p>
+          <input name="name" required placeholder="物料名称（如：茉莉花茶叶）" class="glass-input w-full text-[13px]" />
+          <div class="grid grid-cols-2 gap-2">
+            ${renderSelectShell({ name: 'category', selected: cats[0] || '', options: cats })}
+            <input name="unit" value="袋" placeholder="单位（如：袋/瓶/盒）" class="glass-input w-full text-[13px]" />
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <input name="spec" placeholder="规格（选填）" class="glass-input w-full text-[12.5px]" />
+            <input name="shelfLife" placeholder="保质期（选填）" class="glass-input w-full text-[12.5px]" />
+            <input name="minQty" type="number" min="0" step="1" value="3" placeholder="预警值" class="glass-input w-full text-[12.5px]" />
+          </div>
+          <input name="note" placeholder="备注（选填）" class="glass-input w-full text-[12.5px]" />
+          <button type="submit" class="btn-tap glass-pill-btn w-full py-2.5 rounded-full text-[13.5px] font-bold text-white">添加到总部物料库</button>
+        </div>
+        ` : ''}
+        <div class="variant-editor-card space-y-1">
+          <p class="text-[12.5px] font-bold">已维护物料（${list.length}）</p>
+          <div>${rowsHtml}</div>
+        </div>
+      `;
+      showModal();
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+
+    function openPickMaterialCatalogModal() {
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      const list = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
+      form.dataset.mode = 'pick-material-catalog';
+      delete form.dataset.editId;
+      title.textContent = '从总部物料库获取';
+      const rowsHtml = list.length === 0
+        ? `<p class="text-[12.5px] text-center py-4" style="color: var(--muted);">总部尚未维护标准物料。</p>`
+        : list.map(m => `
+            <div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
+              <div class="min-w-0 flex-1">
+                <p class="text-[13.5px] font-semibold truncate">${escapeHtml(m.name || '')}</p>
+                <p class="text-[11.5px]" style="color: var(--muted);">${escapeHtml(m.category || '其他')} · ${escapeHtml(m.unit || '袋')}${m.spec ? ` · ${escapeHtml(m.spec)}` : ''}${m.shelfLife ? ` · 保质期${escapeHtml(m.shelfLife)}` : ''}</p>
+              </div>
+              <button type="button" data-action="pick-material-catalog-item" data-id="${escapeHtml(m.id)}" class="btn-tap glass-chip px-3 py-1.5 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">填入</button>
+            </div>
+          `).join('');
+      form.innerHTML = `
+        <p class="text-[12px]" style="color: var(--muted);">选择一项总部物料后，其名称、分类、单位与预警线将自动填入本店入库表单，保存后仅归属当前门店。</p>
+        <div class="variant-editor-card space-y-1">${rowsHtml}</div>
+        <button type="button" data-action="close-modal-btn" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>
+      `;
+      showModal();
     }

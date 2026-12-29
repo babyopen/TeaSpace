@@ -62,6 +62,7 @@ struct Recipe: Identifiable, Codable, Equatable {
     var variants: [CupVariant]
     var version: Int?
     var revisions: [RecipeRevision]?
+    var origin: String?
 
     init(
         id: String = "r_\(UUID().uuidString.prefix(8))",
@@ -75,7 +76,8 @@ struct Recipe: Identifiable, Codable, Equatable {
         steps: String = "",
         variants: [CupVariant] = [],
         version: Int? = nil,
-        revisions: [RecipeRevision]? = nil
+        revisions: [RecipeRevision]? = nil,
+        origin: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -89,7 +91,10 @@ struct Recipe: Identifiable, Codable, Equatable {
         self.variants = variants
         self.version = version
         self.revisions = revisions
+        self.origin = origin
     }
+
+    var isStoreOrigin: Bool { origin == "store" }
 
     var currentVersion: Int {
         max(1, version ?? 1)
@@ -104,7 +109,7 @@ struct Recipe: Identifiable, Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, category, size, favorite, isNew, newUntil, ingredients, steps, variants, version, revisions
+        case id, name, category, size, favorite, isNew, newUntil, ingredients, steps, variants, version, revisions, origin
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +126,7 @@ struct Recipe: Identifiable, Codable, Equatable {
         variants = try c.decodeIfPresent([CupVariant].self, forKey: .variants) ?? []
         version = try c.decodeIfPresent(Int.self, forKey: .version)
         revisions = try c.decodeIfPresent([RecipeRevision].self, forKey: .revisions)
+        origin = try c.decodeIfPresent(String.self, forKey: .origin)
     }
 }
 
@@ -357,6 +363,7 @@ struct SopDoc: Identifiable, Codable, Equatable {
     var updatedAt: String
     var version: Int?
     var revisions: [SopRevision]?
+    var origin: String?
 
     init(
         id: String = "bl_\(UUID().uuidString.prefix(8))",
@@ -373,7 +380,8 @@ struct SopDoc: Identifiable, Codable, Equatable {
         variants: [PrepVariant] = [],
         updatedAt: String = DateHelper.offsetDate(0),
         version: Int? = nil,
-        revisions: [SopRevision]? = nil
+        revisions: [SopRevision]? = nil,
+        origin: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -390,7 +398,10 @@ struct SopDoc: Identifiable, Codable, Equatable {
         self.updatedAt = updatedAt
         self.version = version
         self.revisions = revisions
+        self.origin = origin
     }
+
+    var isStoreOrigin: Bool { origin == "store" }
 
     var currentVersion: Int {
         max(1, version ?? 1)
@@ -398,7 +409,7 @@ struct SopDoc: Identifiable, Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, category, storage, shelfLife, vessel, utensils
-        case summary, content, tips, yieldInfo, variants, updatedAt, version, revisions
+        case summary, content, tips, yieldInfo, variants, updatedAt, version, revisions, origin
     }
 
     init(from decoder: Decoder) throws {
@@ -418,6 +429,7 @@ struct SopDoc: Identifiable, Codable, Equatable {
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? DateHelper.offsetDate(0)
         version = try c.decodeIfPresent(Int.self, forKey: .version)
         revisions = try c.decodeIfPresent([SopRevision].self, forKey: .revisions)
+        origin = try c.decodeIfPresent(String.self, forKey: .origin)
     }
 }
 
@@ -585,6 +597,8 @@ struct AppSettings: Codable, Equatable {
     var prepCategories: [String]
     var ingredientSnippets: [String]
     var stepSnippets: [String]
+    var hiddenBrandRecipeIds: [String]?
+    var hiddenBrandSopIds: [String]?
     var printer: PrinterSettings
     var ai: AISettings
 
@@ -601,6 +615,8 @@ struct AppSettings: Codable, Equatable {
         prepCategories: [String] = ShopState.defaultPrepCategories,
         ingredientSnippets: [String] = ShopState.defaultIngredientSnippets,
         stepSnippets: [String] = ShopState.defaultStepSnippets,
+        hiddenBrandRecipeIds: [String]? = nil,
+        hiddenBrandSopIds: [String]? = nil,
         printer: PrinterSettings = PrinterSettings(),
         ai: AISettings = AISettings()
     ) {
@@ -616,6 +632,8 @@ struct AppSettings: Codable, Equatable {
         self.prepCategories = prepCategories
         self.ingredientSnippets = ingredientSnippets
         self.stepSnippets = stepSnippets
+        self.hiddenBrandRecipeIds = hiddenBrandRecipeIds
+        self.hiddenBrandSopIds = hiddenBrandSopIds
         self.printer = printer
         self.ai = ai
     }
@@ -623,7 +641,7 @@ struct AppSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case expiryWarningMinutes, expiryWarningDays, ambientAnim, themeMode, accentColor
         case customBg, customBgCleared, recipeCategories, inventoryCategories, prepCategories
-        case ingredientSnippets, stepSnippets, printer, ai
+        case ingredientSnippets, stepSnippets, hiddenBrandRecipeIds, hiddenBrandSopIds, printer, ai
     }
 
     init(from decoder: Decoder) throws {
@@ -641,6 +659,8 @@ struct AppSettings: Codable, Equatable {
         prepCategories = try c.decodeIfPresent([String].self, forKey: .prepCategories) ?? ShopState.defaultPrepCategories
         ingredientSnippets = try c.decodeIfPresent([String].self, forKey: .ingredientSnippets) ?? ShopState.defaultIngredientSnippets
         stepSnippets = try c.decodeIfPresent([String].self, forKey: .stepSnippets) ?? ShopState.defaultStepSnippets
+        hiddenBrandRecipeIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrandRecipeIds)
+        hiddenBrandSopIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrandSopIds)
         printer = try c.decodeIfPresent(PrinterSettings.self, forKey: .printer) ?? PrinterSettings()
         ai = try c.decodeIfPresent(AISettings.self, forKey: .ai) ?? AISettings()
     }
@@ -718,11 +738,59 @@ struct StocktakeRecord: Identifiable, Codable, Equatable {
     }
 }
 
+struct MaterialCatalogItem: Identifiable, Codable, Equatable {
+    var id: String
+    var name: String
+    var category: String
+    var unit: String
+    var spec: String
+    var shelfLife: String
+    var minQty: Double
+    var note: String
+
+    init(
+        id: String = "mc_\(UUID().uuidString.prefix(8))",
+        name: String,
+        category: String = "小料",
+        unit: String = "个",
+        spec: String = "",
+        shelfLife: String = "",
+        minQty: Double = 0,
+        note: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.unit = unit
+        self.spec = spec
+        self.shelfLife = shelfLife
+        self.minQty = minQty
+        self.note = note
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, category, unit, spec, shelfLife, minQty, note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? "mc_\(UUID().uuidString.prefix(8))"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "小料"
+        unit = try c.decodeIfPresent(String.self, forKey: .unit) ?? "个"
+        spec = try c.decodeIfPresent(String.self, forKey: .spec) ?? ""
+        shelfLife = try c.decodeIfPresent(String.self, forKey: .shelfLife) ?? ""
+        minQty = try c.decodeIfPresent(Double.self, forKey: .minQty) ?? 0
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    }
+}
+
 struct ShopState: Codable, Equatable {
     var recipes: [Recipe]
     var inventory: [InventoryItem]
     var batches: [ExpiryBatch]
     var sopDocs: [SopDoc]
+    var materialCatalog: [MaterialCatalogItem]?
     var stocktakeLogs: [StocktakeRecord]?
     var account: AccountInfo
     var settings: AppSettings
@@ -750,6 +818,7 @@ struct ShopState: Codable, Equatable {
             inventory: [],
             batches: [],
             sopDocs: [],
+            materialCatalog: [],
             stocktakeLogs: [],
             account: AccountInfo(),
             settings: AppSettings()
@@ -757,7 +826,7 @@ struct ShopState: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case recipes, inventory, batches, sopDocs, stocktakeLogs, account, settings
+        case recipes, inventory, batches, sopDocs, materialCatalog, stocktakeLogs, account, settings
     }
 
     init(
@@ -765,6 +834,7 @@ struct ShopState: Codable, Equatable {
         inventory: [InventoryItem],
         batches: [ExpiryBatch],
         sopDocs: [SopDoc],
+        materialCatalog: [MaterialCatalogItem]? = nil,
         stocktakeLogs: [StocktakeRecord]? = nil,
         account: AccountInfo,
         settings: AppSettings
@@ -773,6 +843,7 @@ struct ShopState: Codable, Equatable {
         self.inventory = inventory
         self.batches = batches
         self.sopDocs = sopDocs
+        self.materialCatalog = materialCatalog
         self.stocktakeLogs = stocktakeLogs
         self.account = account
         self.settings = settings
@@ -784,6 +855,7 @@ struct ShopState: Codable, Equatable {
         inventory = try c.decodeIfPresent([InventoryItem].self, forKey: .inventory) ?? []
         batches = try c.decodeIfPresent([ExpiryBatch].self, forKey: .batches) ?? []
         sopDocs = try c.decodeIfPresent([SopDoc].self, forKey: .sopDocs) ?? []
+        materialCatalog = try c.decodeIfPresent([MaterialCatalogItem].self, forKey: .materialCatalog)
         stocktakeLogs = try c.decodeIfPresent([StocktakeRecord].self, forKey: .stocktakeLogs)
         account = try c.decodeIfPresent(AccountInfo.self, forKey: .account) ?? AccountInfo()
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()

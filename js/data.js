@@ -218,6 +218,7 @@ const DEFAULT_STATE = {
   inventory: [],
   batches: [],
   sopDocs: [],
+  materialCatalog: [],
   stocktakeLogs: [],
   account: {
     loggedIn: false,
@@ -230,6 +231,8 @@ const DEFAULT_STATE = {
   settings: {
     expiryWarningMinutes: 60,
     expiryWarningDays: 2,
+    hiddenBrandRecipeIds: [],
+    hiddenBrandSopIds: [],
     ambientAnim: true,
     themeMode: 'auto',
     accentColor: '',

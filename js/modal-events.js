@@ -12,6 +12,23 @@
       }
     });
 
+    document.getElementById('modal-form').addEventListener('change', (e) => {
+      const sel = e.target && e.target.closest ? e.target.closest('select[data-action="cloud-change-member-role"]') : null;
+      if (!sel) return;
+      const userId = sel.dataset.userId;
+      const nextRole = sel.value || 'viewer';
+      if (!userId) return;
+      cloudUpdateMember({ userId, role: nextRole }).then((res) => {
+        if (res.ok) {
+          showToast(`已设为${typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(nextRole) : nextRole}`);
+          openAccountModal('edit');
+        } else {
+          showToast(res.error || '修改权限失败', true);
+          openAccountModal('edit');
+        }
+      });
+    });
+
     let __dupHintTimer = null;
     function updateModalDuplicateHint(inputEl) {
       if (!inputEl) return;
@@ -31,9 +48,15 @@
         if (existingHint) existingHint.remove();
         return;
       }
+      const dupList = isRecipe ? state.recipes : getSopDocs();
+      const targetItem = editId ? dupList.find(it => it && it.id === editId) : null;
+      const targetOrigin = editId
+        ? ((targetItem && targetItem.origin === 'store') ? 'store' : 'brand')
+        : ((typeof isCloudSignedIn === 'function' && isCloudSignedIn() && !(typeof hasCloudPermission === 'function' && hasCloudPermission(isRecipe ? 'recipeWrite' : 'sopWrite'))) ? 'store' : 'brand');
+      const scopedList = dupList.filter(it => ((it && it.origin === 'store') ? 'store' : 'brand') === targetOrigin);
       const dup = isRecipe
-        ? (typeof findRecipeByName === 'function' ? findRecipeByName(state.recipes, val, editId) : null)
-        : (typeof findSopByTitle === 'function' ? findSopByTitle(getSopDocs(), val, editId) : null);
+        ? (typeof findRecipeByName === 'function' ? findRecipeByName(scopedList, val, editId) : null)
+        : (typeof findSopByTitle === 'function' ? findSopByTitle(scopedList, val, editId) : null);
       if (!dup) {
         if (existingHint) existingHint.remove();
         return;
@@ -366,7 +389,10 @@
       } else if (action === 'cloud-refresh-members') {
         const box = document.getElementById('cloud-members-list');
         if (box) box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--muted);">正在刷新成员…</p>`;
-        cloudListMembers().then((res) => {
+        const listReq = (typeof isCloudBrandOwner === 'function' && isCloudBrandOwner() && typeof cloudListBrandMembers === 'function')
+          ? cloudListBrandMembers()
+          : cloudListMembers();
+        listReq.then((res) => {
           const cfg = loadCloudConfig();
           if (box && res.ok) {
             box.innerHTML = renderCloudMembersHtml(res.members, cfg.user && cfg.user.userId);
@@ -376,12 +402,114 @@
         });
       } else if (action === 'cloud-open-create-member') {
         if (typeof openCloudCreateMemberModal === 'function') openCloudCreateMemberModal();
+      } else if (action === 'cloud-open-create-store') {
+        if (typeof openCloudCreateStoreModal === 'function') openCloudCreateStoreModal();
+      } else if (action === 'cloud-open-transfer-owner') {
+        if (typeof openCloudTransferBrandOwnerModal === 'function') openCloudTransferBrandOwnerModal();
+      } else if (action === 'cloud-open-delete-account') {
+        if (typeof openCloudDeleteAccountModal === 'function') openCloudDeleteAccountModal();
+      } else if (action === 'cloud-switch-store') {
+        const targetStoreId = btn.dataset.storeId || '';
+        if (!targetStoreId) return;
+        showToast('正在切换门店…');
+        cloudSwitchStore(targetStoreId).then((res) => {
+          if (res.ok) {
+            closeModal();
+            render();
+            showToast(`已切换至「${(res.store && res.store.name) || '新门店'}」`);
+          } else {
+            showToast(res.error || '切换门店失败', true);
+          }
+        });
+      } else if (action === 'cloud-toggle-store-status') {
+        const targetStoreId = btn.dataset.storeId || '';
+        const nextStatus = btn.dataset.nextStatus === 'archived' ? 'archived' : 'active';
+        if (!targetStoreId) return;
+        openConfirmDialog({
+          title: nextStatus === 'archived' ? '停用门店' : '恢复门店',
+          message: nextStatus === 'archived' ? '停用后员工将无法切换到该门店，数据会完整保留。确定继续吗？' : '确定恢复该门店的正常使用吗？',
+          confirmText: nextStatus === 'archived' ? '确认停用' : '确认恢复',
+          icon: nextStatus === 'archived' ? 'pause-circle' : 'play-circle',
+          danger: nextStatus === 'archived',
+          onConfirm: () => {
+            cloudUpdateStoreStatus(targetStoreId, nextStatus).then((res) => {
+              if (res.ok) {
+                cloudListMyStores().then(() => {
+                  showToast(nextStatus === 'archived' ? '门店已停用' : '门店已恢复');
+                  openAccountModal('edit');
+                });
+              } else {
+                showToast(res.error || '操作失败', true);
+              }
+            });
+          }
+        });
+      } else if (action === 'cloud-open-member-perms') {
+        const userId = btn.dataset.userId || '';
+        if (userId && typeof openCloudMemberPermissionsModal === 'function') {
+          openCloudMemberPermissionsModal(userId);
+        }
+      } else if (action === 'open-material-catalog') {
+        if (typeof openMaterialCatalogModal === 'function') openMaterialCatalogModal();
+      } else if (action === 'delete-material-catalog-item') {
+        const matId = btn.dataset.id || '';
+        if (!matId || !Array.isArray(state.materialCatalog)) return;
+        openConfirmDialog({
+          title: '删除总部标准物料',
+          message: '确定从总部物料库删除此项吗？门店已导入的库存不受影响。',
+          confirmText: '确认删除',
+          icon: 'trash-2',
+          onConfirm: () => {
+            state.materialCatalog = state.materialCatalog.filter(m => m && m.id !== matId);
+            saveState();
+            if (typeof openMaterialCatalogModal === 'function') openMaterialCatalogModal();
+            renderProfile();
+            showToast('已删除总部物料');
+          }
+        });
+      } else if (action === 'open-pick-material-catalog') {
+        if (typeof openPickMaterialCatalogModal === 'function') openPickMaterialCatalogModal();
+      } else if (action === 'pick-material-catalog-item') {
+        const matId = btn.dataset.id || '';
+        const mat = (typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : []).find(m => m && m.id === matId);
+        if (!mat) return;
+        openInventoryModal(null);
+        const f = document.getElementById('modal-form');
+        if (f) {
+          const n = f.querySelector('input[name="name"]');
+          const u = f.querySelector('input[name="unit"]');
+          const c = f.querySelector('select[name="category"], input[name="category"]');
+          const mq = f.querySelector('input[name="minQty"]');
+          if (n) n.value = mat.name || '';
+          if (u) u.value = mat.unit || '袋';
+          if (c && mat.category) c.value = mat.category;
+          if (mq && mat.minQty !== undefined && mat.minQty !== null) mq.value = String(mat.minQty);
+        }
+        showToast(`已填入「${mat.name}」参数`);
+      } else if (action === 'toggle-hide-brand-recipe') {
+        const rid = btn.dataset.id || '';
+        const nextHidden = btn.dataset.hidden === '1';
+        if (rid && typeof setBrandItemHidden === 'function') {
+          setBrandItemHidden('recipe', rid, nextHidden);
+          saveState();
+          render();
+          showToast(nextHidden ? '已在本店隐藏该总部配方' : '已恢复显示该总部配方');
+        }
+      } else if (action === 'toggle-hide-brand-sop') {
+        const did = btn.dataset.id || '';
+        const nextHidden = btn.dataset.hidden === '1';
+        if (did && typeof setBrandItemHidden === 'function') {
+          setBrandItemHidden('sop', did, nextHidden);
+          saveState();
+          render();
+          showToast(nextHidden ? '已在本店隐藏该总部备料' : '已恢复显示该总部备料');
+        }
       } else if (action === 'cloud-toggle-member-role') {
         const userId = btn.dataset.userId;
-        const nextRole = btn.dataset.nextRole === 'owner' ? 'owner' : 'viewer';
+        const nextRole = btn.dataset.nextRole || 'viewer';
         cloudUpdateMember({ userId, role: nextRole }).then((res) => {
           if (res.ok) {
-            showToast(nextRole === 'owner' ? '已设为店长' : '已设为只读');
+            showToast(`已设为${typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(nextRole) : nextRole}`);
             openAccountModal('edit');
           } else {
             showToast(res.error || '修改权限失败', true);
@@ -1019,7 +1147,10 @@
           showToast('饮品名称不能为空');
           return;
         }
-        if (typeof findRecipeByName === 'function' && findRecipeByName(state.recipes, name, editId)) {
+        const editRecipeTarget = state.recipes.find(r => r.id === editId);
+        const editRecipeOrigin = (editRecipeTarget && editRecipeTarget.origin === 'store') ? 'store' : 'brand';
+        const sameOriginRecipes = state.recipes.filter(r => ((r && r.origin === 'store') ? 'store' : 'brand') === editRecipeOrigin);
+        if (typeof findRecipeByName === 'function' && findRecipeByName(sameOriginRecipes, name, editId)) {
           showToast(`已存在同名配方「${name}」，请换个名称`);
           return;
         }
@@ -1055,7 +1186,10 @@
           showToast('备料名称不能为空');
           return;
         }
-        if (typeof findSopByTitle === 'function' && findSopByTitle(getSopDocs(), docTitle, editId)) {
+        const editDocTarget = getSopDocs().find(d => d.id === editId);
+        const editDocOrigin = (editDocTarget && editDocTarget.origin === 'store') ? 'store' : 'brand';
+        const sameOriginDocs = getSopDocs().filter(d => ((d && d.origin === 'store') ? 'store' : 'brand') === editDocOrigin);
+        if (typeof findSopByTitle === 'function' && findSopByTitle(sameOriginDocs, docTitle, editId)) {
           showToast(`已存在同名备料「${docTitle}」，请换个名称`);
           return;
         }
@@ -1735,7 +1869,7 @@
           if (typeof markUserSyncPending === 'function') markUserSyncPending('profile');
           cloudUpdateProfile({ displayName: nextUserName, phone: nextPhone, avatar: nextAvatar }).catch(() => {});
         }
-        if (cloudSigned && typeof isCloudOwner === 'function' && isCloudOwner() && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
+        if (cloudSigned && typeof hasCloudPermission === 'function' && hasCloudPermission('storeManage') && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
           cloudUpdateStoreName(nextStoreName).then(() => render()).catch(() => {});
         }
         return;
@@ -1931,6 +2065,166 @@
         return;
       }
 
+      if (mode === 'cloud-create-store') {
+        const box = document.getElementById('cloud-status-box');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const storeName = String(fd.get('storeName') || '').trim();
+        if (!storeName) return;
+        if (submitBtn) submitBtn.disabled = true;
+        cloudCreateStore(storeName).then((res) => {
+          if (!res.ok) {
+            if (submitBtn) submitBtn.disabled = false;
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '创建门店失败';
+            }
+            showToast(res.error || '创建门店失败', true);
+            return;
+          }
+          const newId = res.store && res.store.storeId;
+          if (newId) {
+            cloudSwitchStore(newId).then(() => {
+              closeModal();
+              render();
+              showToast(`已创建并切换至「${storeName}」`);
+            });
+          } else {
+            showToast(`已创建门店「${storeName}」`);
+            openAccountModal('edit');
+          }
+        }).catch(() => {
+          if (submitBtn) submitBtn.disabled = false;
+          showToast('网络请求失败，请稍后重试', true);
+        });
+        return;
+      }
+
+      if (mode === 'cloud-transfer-owner') {
+        const box = document.getElementById('cloud-status-box');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const toUserId = String(fd.get('toUserId') || '').trim();
+        const password = String(fd.get('password') || '');
+        if (!toUserId || !password) return;
+        if (submitBtn) submitBtn.disabled = true;
+        cloudTransferBrandOwner(toUserId, password).then((res) => {
+          if (submitBtn) submitBtn.disabled = false;
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '转移失败';
+            }
+            showToast(res.error || '转移失败', true);
+            return;
+          }
+          cloudRefreshSession().then(() => {
+            showToast('品牌总账号已转移');
+            openAccountModal('edit');
+          });
+        }).catch(() => {
+          if (submitBtn) submitBtn.disabled = false;
+          showToast('网络请求失败，请稍后重试', true);
+        });
+        return;
+      }
+
+      if (mode === 'cloud-member-perms') {
+        const box = document.getElementById('cloud-status-box');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const userId = String(fd.get('userId') || e.target.dataset.editId || e.target.dataset.userId || '').trim();
+        const storeId = String(fd.get('storeId') || e.target.dataset.storeId || '').trim();
+        const memberRole = String(fd.get('role') || e.target.dataset.memberRole || 'viewer').trim();
+        if (!userId) return;
+        const baseArr = (typeof CLOUD_ROLE_DEFAULT_PERMS !== 'undefined' && CLOUD_ROLE_DEFAULT_PERMS[memberRole])
+          ? CLOUD_ROLE_DEFAULT_PERMS[memberRole]
+          : [];
+        const baseSet = new Set(baseArr);
+        const overrides = {};
+        e.target.querySelectorAll('input[type="checkbox"][data-perm-key]').forEach((cb) => {
+          const pk = cb.dataset.permKey;
+          if (!pk) return;
+          const checked = Boolean(cb.checked);
+          const defaultOn = baseSet.has(pk);
+          if (checked !== defaultOn) {
+            overrides[pk] = checked;
+          }
+        });
+        if (submitBtn) submitBtn.disabled = true;
+        cloudUpdateMember({ userId, storeId: storeId || undefined, permissions: overrides }).then((res) => {
+          if (submitBtn) submitBtn.disabled = false;
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '保存权限失败';
+            }
+            showToast(res.error || '保存权限失败', true);
+            return;
+          }
+          showToast('成员权限已更新');
+          openAccountModal('edit');
+        }).catch(() => {
+          if (submitBtn) submitBtn.disabled = false;
+          showToast('网络请求失败，请稍后重试', true);
+        });
+        return;
+      }
+
+      if (mode === 'material-catalog-add') {
+        const name = String(fd.get('name') || '').trim();
+        if (!name) {
+          showToast('物料名称不能为空');
+          return;
+        }
+        if (!Array.isArray(state.materialCatalog)) state.materialCatalog = [];
+        const item = {
+          id: createId('mc'),
+          name,
+          category: String(fd.get('category') || '').trim() || (getInventoryCategories()[0] || '其他'),
+          unit: String(fd.get('unit') || '').trim() || '袋',
+          spec: String(fd.get('spec') || '').trim(),
+          shelfLife: String(fd.get('shelfLife') || '').trim(),
+          minQty: Math.max(0, Number(fd.get('minQty')) || 0),
+          note: String(fd.get('note') || '').trim(),
+          updatedAt: offsetDate(0)
+        };
+        state.materialCatalog.unshift(item);
+        saveState();
+        renderProfile();
+        if (typeof openMaterialCatalogModal === 'function') openMaterialCatalogModal();
+        showToast(`已添加到总部物料库：${name}`);
+        return;
+      }
+
+      if (mode === 'cloud-delete-account') {
+        const box = document.getElementById('cloud-status-box');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const deleteMode = fd.get('deleteMode') === 'dissolveBrand' ? 'dissolveBrand' : 'self';
+        const password = String(fd.get('password') || '');
+        const confirmBrandName = String(fd.get('confirmBrandName') || '').trim();
+        if (submitBtn) submitBtn.disabled = true;
+        cloudDeleteAccount({ mode: deleteMode, password, confirmBrandName }).then((res) => {
+          if (submitBtn) submitBtn.disabled = false;
+          if (!res.ok) {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '注销失败';
+            }
+            showToast(res.error || '注销失败', true);
+            return;
+          }
+          closeModal();
+          render();
+          showToast(deleteMode === 'dissolveBrand' ? '品牌已解散，账号已注销' : '账号已注销');
+        }).catch(() => {
+          if (submitBtn) submitBtn.disabled = false;
+          showToast('网络请求失败，请稍后重试', true);
+        });
+        return;
+      }
+
       if (mode === 'webdav-settings') {
         saveWebDavConfig(readDraftWebDavFromForm());
         closeModal();
@@ -1976,7 +2270,9 @@
           showToast('备料名称不能为空');
           return;
         }
-        if (typeof findSopByTitle === 'function' && findSopByTitle(getSopDocs(), docTitle, editId)) {
+        const targetOrigin = (target && target.origin === 'store') ? 'store' : 'brand';
+        const sameOriginDocs = getSopDocs().filter(d => ((d && d.origin === 'store') ? 'store' : 'brand') === targetOrigin);
+        if (typeof findSopByTitle === 'function' && findSopByTitle(sameOriginDocs, docTitle, editId)) {
           showToast(`已存在同名备料「${docTitle}」，请换个名称`);
           return;
         }
@@ -2036,7 +2332,11 @@
           tips: String(fd.get('tips') || '').trim(),
           variants: createdVars
         };
-        const existingDoc = typeof findSopByTitle === 'function' ? findSopByTitle(getSopDocs(), docTitle) : null;
+        const sopOrigin = (typeof isCloudSignedIn === 'function' && isCloudSignedIn() && !(typeof hasCloudPermission === 'function' && hasCloudPermission('sopWrite')))
+          ? 'store'
+          : 'brand';
+        const sameOriginDocs = getSopDocs().filter(d => ((d && d.origin === 'store') ? 'store' : 'brand') === sopOrigin);
+        const existingDoc = typeof findSopByTitle === 'function' ? findSopByTitle(sameOriginDocs, docTitle) : null;
         if (existingDoc) {
           if (typeof isSameSopContent === 'function' && isSameSopContent(existingDoc, kbPayload)) {
             showToast(`备料库中已存在完全相同的「${existingDoc.title}」，无需重复添加`);
@@ -2069,6 +2369,7 @@
         const docId = createId('bl');
         getSopDocs().unshift({
           id: docId,
+          origin: sopOrigin,
           ...kbPayload,
           updatedAt: offsetDate(0)
         });
@@ -2092,7 +2393,9 @@
           showToast('饮品名称不能为空');
           return;
         }
-        if (typeof findRecipeByName === 'function' && findRecipeByName(state.recipes, name, editId)) {
+        const targetOrigin = (target && target.origin === 'store') ? 'store' : 'brand';
+        const sameOriginRecipes = state.recipes.filter(r => ((r && r.origin === 'store') ? 'store' : 'brand') === targetOrigin);
+        if (typeof findRecipeByName === 'function' && findRecipeByName(sameOriginRecipes, name, editId)) {
           showToast(`已存在同名配方「${name}」，请换个名称`);
           return;
         }
@@ -2179,7 +2482,11 @@
         const newUntilVal = isNewFlag
           ? (String(fd.get('newUntil') || '').trim().slice(0, 10) || offsetDate(30))
           : '';
-        const existingRecipe = typeof findRecipeByName === 'function' ? findRecipeByName(state.recipes, name) : null;
+        const recipeOrigin = (typeof isCloudSignedIn === 'function' && isCloudSignedIn() && !(typeof hasCloudPermission === 'function' && hasCloudPermission('recipeWrite')))
+          ? 'store'
+          : 'brand';
+        const sameOriginRecipes = state.recipes.filter(r => ((r && r.origin === 'store') ? 'store' : 'brand') === recipeOrigin);
+        const existingRecipe = typeof findRecipeByName === 'function' ? findRecipeByName(sameOriginRecipes, name) : null;
         if (existingRecipe) {
           if (typeof isSameRecipeContent === 'function' && isSameRecipeContent(existingRecipe, { category: finalCat, variants: finalVars })) {
             showToast(`配方库中已存在完全相同的「${existingRecipe.name}」，无需重复添加`);
@@ -2214,6 +2521,7 @@
         }
         state.recipes.unshift({
           id,
+          origin: recipeOrigin,
           name,
           category: finalCat,
           favorite: favFlag,

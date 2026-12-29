@@ -216,8 +216,21 @@
       const q = searchQuery.trim().toLowerCase();
       const cat = filters.recipes;
       const todayStr = offsetDate(0);
+      const cloudOn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const canBrandWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('recipeWrite'));
+      const canStoreWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('storeRecipeWrite'));
+      const canHideBrand = cloudOn && !canBrandWrite && typeof hasCloudPermission === 'function' && hasCloudPermission('storeSettingsManage');
+      const isHiddenFn = typeof isBrandItemHidden === 'function' ? isBrandItemHidden : () => false;
+
+      let hiddenCount = 0;
       const filtered = state.recipes.filter(r => {
+        const isStoreOrigin = r.origin === 'store';
+        const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('recipe', r.id);
         if (!q) {
+          if (isHidden && !canBrandWrite) {
+            hiddenCount += 1;
+            return false;
+          }
           if (cat === '全部') return true;
           if (cat === '收藏') return Boolean(r.favorite);
           if (cat === '上新') return isRecipeNew(r, todayStr);
@@ -227,9 +240,13 @@
         return [r.name, r.category, r.size, ...vList.flatMap(v => [v.size, v.ingredients, v.steps])].some(v => String(v || '').toLowerCase().includes(q));
       });
 
+      const hiddenHintHtml = (!q && hiddenCount > 0)
+        ? `<div class="text-center text-[11.5px] py-1.5 px-3" style="color: var(--muted);">已隐藏 ${hiddenCount} 款总部配方，搜索名称可找回并恢复显示</div>`
+        : '';
+
       if (filtered.length === 0) {
         const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', []) : '';
-        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的配方，换个关键词或分类试试。</div>`;
+        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的配方，换个关键词或分类试试。</div>` + hiddenHintHtml;
         return;
       }
 
@@ -238,6 +255,17 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', visibleIds) : '';
 
       container.innerHTML = batchHeaderHtml + filtered.map(r => {
+        const isStoreOrigin = r.origin === 'store';
+        const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('recipe', r.id);
+        const canEditThis = isStoreOrigin ? canStoreWrite : canBrandWrite;
+        const originBadgeHtml = cloudOn
+          ? (isStoreOrigin
+            ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">本店自建</span>`
+            : `<span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--muted);">总部</span>`)
+          : '';
+        const hiddenBadgeHtml = isHidden
+          ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已隐藏</span>`
+          : '';
         const isSelected = batchOn && typeof isBatchItemSelected === 'function' && isBatchItemSelected('recipes', r.id);
         const expanded = !batchOn && expandedRecipeId === r.id;
         const variants = getRecipeVariants(r);
@@ -260,6 +288,8 @@
                   <div class="flex items-center gap-2 flex-wrap">
                     <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(r.name)}</h3>
                     <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(r.category)}</span>
+                    ${originBadgeHtml}
+                    ${hiddenBadgeHtml}
                     ${isRecipeNew(r, todayStr) ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">上新</span>` : ''}
                     ${r.favorite ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已收藏</span>` : ''}
                   </div>
@@ -276,6 +306,8 @@
                 <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" class="w-full text-left flex items-center gap-2 flex-wrap">
                   <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(r.name)}</h3>
                   <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(r.category)}</span>
+                  ${originBadgeHtml}
+                  ${hiddenBadgeHtml}
                 </button>
                 ${pillsHtml}
               </div>
@@ -304,20 +336,27 @@
                   <button type="button" data-action="recipe-history" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
                     <i data-lucide="history" class="w-3.5 h-3.5"></i> v${getItemVersion(r)} · 历史${Array.isArray(r.revisions) && r.revisions.length > 0 ? ` (${r.revisions.length})` : ''}
                   </button>
-                  <div class="flex items-center gap-2 shrink-0">
-                    <button type="button" data-action="edit-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
-                      <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑配方
-                    </button>
-                    <button type="button" data-action="delete-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
-                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除配方
-                    </button>
+                  <div class="flex items-center gap-2 shrink-0 flex-wrap">
+                    ${canHideBrand && !isStoreOrigin ? `
+                      <button type="button" data-action="toggle-hide-brand-recipe" data-id="${escapeHtml(r.id)}" data-hidden="${isHidden ? '0' : '1'}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">
+                        <i data-lucide="${isHidden ? 'eye' : 'eye-off'}" class="w-3.5 h-3.5"></i> ${isHidden ? '恢复显示' : '本店隐藏'}
+                      </button>
+                    ` : ''}
+                    ${canEditThis ? `
+                      <button type="button" data-action="edit-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--accent-deep);">
+                        <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑配方
+                      </button>
+                      <button type="button" data-action="delete-recipe" data-id="${escapeHtml(r.id)}" class="btn-tap btn-danger-soft inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 删除配方
+                      </button>
+                    ` : ''}
                   </div>
                 </div>
               </div>
             ` : ''}
           </article>
         `;
-      }).join('');
+      }).join('') + hiddenHintHtml;
     }
 
     function renderSnippetBarHtml(target) {
@@ -546,6 +585,10 @@
 
       const curVer = getItemVersion(recipe);
       const revisions = Array.isArray(recipe.revisions) ? recipe.revisions : [];
+      const cloudOn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      const canBrandWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('recipeWrite'));
+      const canStoreWrite = !cloudOn || (typeof hasCloudPermission === 'function' && hasCloudPermission('storeRecipeWrite'));
+      const canEditThis = recipe.origin === 'store' ? canStoreWrite : canBrandWrite;
       form.dataset.mode = 'recipe-history';
       delete form.dataset.editId;
       title.textContent = `版本历史 · ${recipe.name}`;
@@ -579,11 +622,11 @@
                 </div>
                 <div id="rev-preview-${escapeHtml(rev.id)}" class="hidden pt-2 border-t space-y-2" style="border-color: var(--divider);">
                   ${previewHtml}
-                  <div class="flex justify-end pt-1">
+                  ${canEditThis ? `<div class="flex justify-end pt-1">
                     <button type="button" data-action="restore-recipe-rev" data-id="${escapeHtml(recipe.id)}" data-rev="${escapeHtml(rev.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">
                       <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> 恢复此版本
                     </button>
-                  </div>
+                  </div>` : ''}
                 </div>
               </div>
             `;

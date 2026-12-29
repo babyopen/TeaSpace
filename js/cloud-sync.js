@@ -1,18 +1,49 @@
 /**
- * cloud-sync.js — Tea Space 腾讯云开发 CloudBase V2 多端账号、角色权限与云同步模块
+ * cloud-sync.js — Tea Space 腾讯云开发 CloudBase v3.0 多门店 B1 架构与角色权限模块
  * ----------------------------------------------------------------------
- * - owner（店长）：全部读写权限，可创建/管理店员角色账号、推送数据快照
- * - viewer（只读）：仅可拉取查看与搜索门店数据，隐藏/拦截所有写入入口
+ * - brand 作用域（brand_<brandId>）：配方 recipe、SOP sopDoc、品牌设置 brand_settings
+ * - store 作用域（<storeId>）：库存 inventory、批次 batch、盘点 stocktakeLog、门店设置 store_settings
+ * - 角色：brand_owner（总账号）/ owner（店长）/ manager（主管）/ staff（店员）/ viewer（只读）
  */
 
 const CLOUD_DEFAULT_API_URL = 'https://teaspace-prod-d0gb6l2x57ad15e75-1583681022.ap-shanghai.app.tcloudbase.com/api';
 const CLOUD_CONFIG_KEY = 'teaspace_cloud_v1';
 const CLOUD_ENTITY_MAP = [
-  { key: 'recipes', entityType: 'recipe' },
-  { key: 'inventory', entityType: 'inventory' },
-  { key: 'batches', entityType: 'batch' },
-  { key: 'sopDocs', entityType: 'sopDoc' },
-  { key: 'stocktakeLogs', entityType: 'stocktakeLog' }
+  { key: 'recipes', entityType: 'recipe', scope: 'brand', writePerm: 'recipeWrite', originFilter: 'brand' },
+  { key: 'recipes', entityType: 'storeRecipe', scope: 'store', writePerm: 'storeRecipeWrite', originFilter: 'store' },
+  { key: 'inventory', entityType: 'inventory', scope: 'store', writePerm: 'inventoryWrite' },
+  { key: 'batches', entityType: 'batch', scope: 'store', writePerm: 'batchWrite' },
+  { key: 'sopDocs', entityType: 'sopDoc', scope: 'brand', writePerm: 'sopWrite', originFilter: 'brand' },
+  { key: 'sopDocs', entityType: 'storeSopDoc', scope: 'store', writePerm: 'storeSopWrite', originFilter: 'store' },
+  { key: 'materialCatalog', entityType: 'materialCatalog', scope: 'brand', writePerm: 'brandSettingsWrite' },
+  { key: 'stocktakeLogs', entityType: 'stocktakeLog', scope: 'store', writePerm: 'stocktakeSubmit' }
+];
+const CLOUD_ENTITY_SCOPE_MAP = {
+  recipe: { scope: 'brand', writePerm: 'recipeWrite' },
+  sopDoc: { scope: 'brand', writePerm: 'sopWrite' },
+  brand_settings: { scope: 'brand', writePerm: 'brandSettingsWrite' },
+  materialCatalog: { scope: 'brand', writePerm: 'brandSettingsWrite' },
+  storeRecipe: { scope: 'store', writePerm: 'storeRecipeWrite' },
+  storeSopDoc: { scope: 'store', writePerm: 'storeSopWrite' },
+  inventory: { scope: 'store', writePerm: 'inventoryWrite' },
+  batch: { scope: 'store', writePerm: 'batchWrite' },
+  stocktakeLog: { scope: 'store', writePerm: 'stocktakeSubmit' },
+  store_settings: { scope: 'store', writePerm: 'storeSettingsManage' }
+};
+
+const BRAND_SETTING_KEYS = [
+  'recipeCategories',
+  'inventoryCategories',
+  'prepCategories',
+  'ingredientSnippets',
+  'stepSnippets'
+];
+const STORE_SETTING_KEYS = [
+  'expiryWarningMinutes',
+  'expiryWarningDays',
+  'hiddenBrandRecipeIds',
+  'hiddenBrandSopIds',
+  'printer'
 ];
 
 let __cloudAutoPushTimer = null;
@@ -26,16 +57,45 @@ let __authGateTab = 'login';
 let __authGateRequestSeq = 0;
 
 function loadCloudConfig() {
+  const empty = {
+    apiUrl: CLOUD_DEFAULT_API_URL,
+    token: '',
+    user: null,
+    brand: null,
+    store: null,
+    stores: [],
+    role: '',
+    permissions: [],
+    lastStoreId: '',
+    dataVersion: 0,
+    brandRev: 0,
+    storeRev: 0,
+    lastSyncAt: '',
+    autoSync: true,
+    pendingPush: false,
+    pendingAt: '',
+    lastPushError: '',
+    conflictVersion: 0,
+    clientId: '',
+    syncRev: 0,
+    syncMode: 'incremental'
+  };
   try {
     const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
     const p = raw ? JSON.parse(raw) : {};
     return {
-      apiUrl: CLOUD_DEFAULT_API_URL,
+      ...empty,
       token: String(p.token || '').trim(),
       user: p.user && typeof p.user === 'object' ? p.user : null,
+      brand: p.brand && typeof p.brand === 'object' ? p.brand : null,
       store: p.store && typeof p.store === 'object' ? p.store : null,
+      stores: Array.isArray(p.stores) ? p.stores : [],
+      role: String(p.role || (p.user && p.user.role) || '').trim(),
+      permissions: Array.isArray(p.permissions) ? p.permissions : [],
       lastStoreId: String(p.lastStoreId || '').trim(),
       dataVersion: Number.isFinite(Number(p.dataVersion)) ? Number(p.dataVersion) : 0,
+      brandRev: Number.isFinite(Number(p.brandRev)) ? Number(p.brandRev) : 0,
+      storeRev: Number.isFinite(Number(p.storeRev)) ? Number(p.storeRev) : 0,
       lastSyncAt: String(p.lastSyncAt || ''),
       autoSync: p.autoSync !== false,
       pendingPush: Boolean(p.pendingPush),
@@ -44,26 +104,10 @@ function loadCloudConfig() {
       conflictVersion: Number.isFinite(Number(p.conflictVersion)) ? Number(p.conflictVersion) : 0,
       clientId: String(p.clientId || '').trim(),
       syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
-      syncMode: String(p.syncMode || '')
+      syncMode: String(p.syncMode || 'incremental')
     };
   } catch (e) {
-    return {
-      apiUrl: CLOUD_DEFAULT_API_URL,
-      token: '',
-      user: null,
-      store: null,
-      lastStoreId: '',
-      dataVersion: 0,
-      lastSyncAt: '',
-      autoSync: true,
-      pendingPush: false,
-      pendingAt: '',
-      lastPushError: '',
-      conflictVersion: 0,
-      clientId: '',
-      syncRev: 0,
-      syncMode: ''
-    };
+    return empty;
   }
 }
 
@@ -288,24 +332,57 @@ function isCloudSignedIn() {
   return Boolean(cfg.token && cfg.user && cfg.store);
 }
 
-function isCloudOwner() {
+function hasCloudPermission(permKey) {
   const cfg = loadCloudConfig();
-  return Boolean(cfg.token && cfg.user && cfg.user.role === 'owner');
+  if (!isCloudSignedIn()) return true; // 离线本地模式不拦截
+  const perms = Array.isArray(cfg.permissions) ? cfg.permissions : [];
+  if (perms.length > 0) return perms.includes(permKey);
+  const role = cfg.role || (cfg.user && cfg.user.role) || 'viewer';
+  if (role === 'brand_owner') return true;
+  if (role === 'owner') return ['storeManage', 'memberManage', 'storeRecipeWrite', 'storeSopWrite', 'inventoryWrite', 'stocktakeSubmit', 'batchWrite', 'storeSettingsManage', 'printerBind', 'labelPrint', 'dataRead'].includes(permKey);
+  if (role === 'manager') return ['inventoryWrite', 'stocktakeSubmit', 'batchWrite', 'labelPrint', 'dataRead'].includes(permKey);
+  if (role === 'staff') return ['stocktakeSubmit', 'batchWrite', 'labelPrint', 'dataRead'].includes(permKey);
+  return permKey === 'dataRead';
+}
+
+function isCloudBrandOwner() {
+  const cfg = loadCloudConfig();
+  return Boolean(isCloudSignedIn() && (cfg.role === 'brand_owner' || (cfg.user && cfg.user.role === 'brand_owner') || hasCloudPermission('brandManage')));
+}
+
+function isCloudOwner() {
+  if (!isCloudSignedIn()) return false;
+  return hasCloudPermission('storeManage') || hasCloudPermission('brandManage');
 }
 
 function isCloudReadOnly() {
-  const cfg = loadCloudConfig();
-  return Boolean(cfg.token && cfg.user && cfg.user.role !== 'owner');
+  if (!isCloudSignedIn()) return false;
+  return !hasCloudPermission('recipeWrite')
+    && !hasCloudPermission('sopWrite')
+    && !hasCloudPermission('storeRecipeWrite')
+    && !hasCloudPermission('storeSopWrite')
+    && !hasCloudPermission('inventoryWrite')
+    && !hasCloudPermission('batchWrite')
+    && !hasCloudPermission('stocktakeSubmit')
+    && !hasCloudPermission('storeSettingsManage');
 }
 
 function getCloudRoleLabel(role) {
-  return role === 'owner' ? '店长' : '只读';
+  const map = {
+    brand_owner: '总账号',
+    owner: '店长',
+    manager: '主管',
+    staff: '店员',
+    viewer: '只读'
+  };
+  return map[String(role || '')] || '只读';
 }
 
-function guardCloudWritable(actionDesc) {
-  if (!isCloudReadOnly()) return true;
+function guardCloudWritable(actionDesc, permKey) {
+  if (!isCloudSignedIn()) return true;
+  if (permKey ? hasCloudPermission(permKey) : !isCloudReadOnly()) return true;
   if (typeof showToast === 'function') {
-    showToast(`当前为只读账号，无权${actionDesc || '修改门店数据'}`);
+    showToast(`当前账号（${getCloudRoleLabel(loadCloudConfig().role)}）无权${actionDesc || '执行此操作'}`);
   }
   return false;
 }
@@ -372,21 +449,29 @@ async function cloudCall(action, body = {}, opts = {}) {
   }
 }
 
-async function cloudRegisterOwner({ apiUrl, storeName, username, password, displayName, deferHideAuthGate = false }) {
-  const res = await cloudCall('registerOwner', { storeName, username, password, displayName }, { apiUrl, token: '' });
+async function cloudRegisterOwner({ apiUrl, brandName, storeName, username, password, displayName, deferHideAuthGate = false }) {
+  const res = await cloudCall('registerOwner', { brandName: brandName || storeName, storeName, username, password, displayName }, { apiUrl, token: '' });
   if (res.ok) {
     const newStoreId = String((res.store && res.store.storeId) || '').trim();
     switchToStoreSandbox(newStoreId, true);
     setOfflineGuestMode(false);
     hideCloudOfflineBanner();
+    const role = res.role || (res.user && res.user.role) || 'brand_owner';
     saveCloudConfig({
       apiUrl: CLOUD_DEFAULT_API_URL,
       token: res.token,
       user: res.user,
+      brand: res.brand || null,
       store: res.store,
+      stores: Array.isArray(res.stores) ? res.stores : (res.store ? [res.store] : []),
+      role,
+      permissions: Array.isArray(res.permissions) ? res.permissions : [],
       lastStoreId: newStoreId,
       dataVersion: 0,
+      brandRev: 0,
+      storeRev: 0,
       syncRev: 0,
+      syncMode: 'incremental',
       lastSyncAt: '',
       pendingPush: false,
       pendingAt: '',
@@ -394,8 +479,8 @@ async function cloudRegisterOwner({ apiUrl, storeName, username, password, displ
       conflictVersion: 0
     });
     state.account.storeName = (res.store && res.store.name) || storeName || '';
-    state.account.userName = (res.user && res.user.displayName) || displayName || '店长';
-    state.account.role = '店长';
+    state.account.userName = (res.user && res.user.displayName) || displayName || '品牌主';
+    state.account.role = getCloudRoleLabel(role);
     state.account.phone = '';
     state.account.avatar = '';
     state.account.loggedIn = true;
@@ -815,18 +900,24 @@ function applyCloudAuthSession(res, deferHideAuthGate = false) {
   setOfflineGuestMode(false);
   hideCloudOfflineBanner();
   const meta = restoreCloudMeta(newStoreId);
+  const role = res.role || (res.user && res.user.role) || 'viewer';
   saveCloudConfig({
     ...meta,
     apiUrl: CLOUD_DEFAULT_API_URL,
     token: res.token,
     user: res.user,
+    brand: res.brand || null,
     store: res.store,
+    stores: Array.isArray(res.stores) ? res.stores : (res.store ? [res.store] : []),
+    role,
+    permissions: Array.isArray(res.permissions) ? res.permissions : [],
     lastStoreId: newStoreId,
+    syncMode: 'incremental',
     dataVersion: Math.max(meta.dataVersion || 0, Number((res.store && res.store.dataVersion) || 0))
   });
   state.account.storeName = (res.store && res.store.name) || state.account.storeName;
   state.account.userName = (res.user && res.user.displayName) || (res.user && res.user.username) || state.account.userName;
-  state.account.role = getCloudRoleLabel(res.user && res.user.role);
+  state.account.role = getCloudRoleLabel(role);
   state.account.loggedIn = true;
   applySelfUserPayload(res.user);
   __skipCloudAutoPush = true;
@@ -850,9 +941,14 @@ async function cloudRefreshSession() {
   const res = await cloudCall('me');
   if (res.ok) {
     const newStoreId = String((res.store && res.store.storeId) || '').trim();
+    const role = res.role || (res.user && res.user.role) || cfg.role || 'viewer';
     saveCloudConfig({
       user: res.user,
+      brand: res.brand || cfg.brand || null,
       store: res.store,
+      stores: Array.isArray(res.stores) ? res.stores : cfg.stores,
+      role,
+      permissions: Array.isArray(res.permissions) ? res.permissions : cfg.permissions,
       lastStoreId: newStoreId || cfg.lastStoreId || '',
       dataVersion: Number((res.store && res.store.dataVersion) || cfg.dataVersion || 0)
     });
@@ -929,22 +1025,99 @@ async function cloudLoginByEmailCode({ apiUrl, email, code, deferHideAuthGate = 
   return res;
 }
 
-async function cloudListMembers() {
-  const res = await cloudCall('listMembers');
+async function cloudListMyStores() {
+  const res = await cloudCall('listMyStores');
+  if (res.ok && Array.isArray(res.stores)) {
+    saveCloudConfig({ stores: res.stores, brand: res.brand || loadCloudConfig().brand });
+  }
+  return res;
+}
+
+async function cloudCreateStore(name) {
+  const res = await cloudCall('createStore', { name });
+  if (res.ok && res.store) {
+    const cfg = loadCloudConfig();
+    saveCloudConfig({ stores: [...(cfg.stores || []), res.store] });
+  }
+  return res;
+}
+
+async function cloudUpdateStoreStatus(storeId, status) {
+  return cloudCall('updateStoreStatus', { storeId, status });
+}
+
+async function cloudSwitchStore(storeId) {
+  const res = await cloudCall('switchStore', { storeId });
+  if (!res.ok) return res;
+  const newStoreId = String((res.store && res.store.storeId) || storeId).trim();
+  switchToStoreSandbox(newStoreId, false);
+  const meta = restoreCloudMeta(newStoreId);
+  saveCloudConfig({
+    ...meta,
+    brand: res.brand || loadCloudConfig().brand,
+    store: res.store,
+    stores: Array.isArray(res.stores) ? res.stores : loadCloudConfig().stores,
+    role: res.role || loadCloudConfig().role,
+    permissions: Array.isArray(res.permissions) ? res.permissions : loadCloudConfig().permissions,
+    lastStoreId: newStoreId,
+    brandRev: 0,
+    storeRev: 0
+  });
+  state.account.storeName = (res.store && res.store.name) || state.account.storeName;
+  state.account.role = getCloudRoleLabel(res.role);
+  __skipCloudAutoPush = true;
+  saveState(newStoreId);
+  __skipCloudAutoPush = false;
+  await cloudIncrementalPull({ preferRemote: true }).catch(() => {});
+  applyReadOnlyChrome();
+  return res;
+}
+
+async function cloudListMembers(storeId) {
+  const res = await cloudCall('listMembers', storeId ? { storeId } : {});
   if (res.ok) __cloudCachedMembers = Array.isArray(res.members) ? res.members : [];
   return res;
 }
 
-async function cloudCreateMember({ username, password, displayName, role }) {
-  return cloudCall('createMember', { username, password, displayName, role });
+async function cloudListBrandMembers(storeId) {
+  const res = await cloudCall('listBrandMembers', storeId ? { storeId } : {});
+  if (res.ok) __cloudCachedMembers = Array.isArray(res.members) ? res.members : [];
+  return res;
+}
+
+async function cloudCreateMember({ username, password, displayName, role, storeId, permissions }) {
+  return cloudCall('createMember', { username, password, displayName, role, storeId, permissions });
 }
 
 async function cloudUpdateMember(patch) {
   return cloudCall('updateMember', patch);
 }
 
-async function cloudUpdateStoreName(name) {
-  const res = await cloudCall('updateStoreName', { name });
+async function cloudTransferBrandOwner(toUserId, password) {
+  return cloudCall('transferBrandOwner', { toUserId, password });
+}
+
+async function cloudDeleteAccount({ mode = 'self', password, confirmBrandName = '' }) {
+  const res = await cloudCall('deleteAccount', { mode, password, confirmBrandName });
+  if (res.ok) {
+    clearCloudSession();
+    switchToStoreSandbox('guest', false);
+    if (typeof state !== 'undefined' && state && state.account) {
+      state.account.loggedIn = false;
+      __skipCloudAutoPush = true;
+      if (typeof saveState === 'function') saveState('guest');
+      __skipCloudAutoPush = false;
+    }
+    setOfflineGuestMode(false);
+    hideCloudOfflineBanner();
+    applyReadOnlyChrome();
+    showAuthGate('login');
+  }
+  return res;
+}
+
+async function cloudUpdateStoreName(name, storeId) {
+  const res = await cloudCall('updateStoreName', storeId ? { name, storeId } : { name });
   if (res.ok && res.store) {
     saveCloudConfig({ store: res.store });
     state.account.storeName = res.store.name;
@@ -974,10 +1147,13 @@ function buildCloudSyncPayload() {
     inventory: Array.isArray(clone.inventory) ? clone.inventory : [],
     batches: Array.isArray(clone.batches) ? clone.batches : [],
     sopDocs: Array.isArray(clone.sopDocs) ? clone.sopDocs : [],
+    materialCatalog: Array.isArray(clone.materialCatalog) ? clone.materialCatalog : [],
     stocktakeLogs: Array.isArray(clone.stocktakeLogs) ? clone.stocktakeLogs : [],
     settings: {
       expiryWarningMinutes: settings.expiryWarningMinutes,
       expiryWarningDays: settings.expiryWarningDays,
+      hiddenBrandRecipeIds: Array.isArray(settings.hiddenBrandRecipeIds) ? settings.hiddenBrandRecipeIds : [],
+      hiddenBrandSopIds: Array.isArray(settings.hiddenBrandSopIds) ? settings.hiddenBrandSopIds : [],
       recipeCategories: settings.recipeCategories,
       inventoryCategories: settings.inventoryCategories,
       prepCategories: settings.prepCategories,
@@ -1028,6 +1204,7 @@ function applyCloudSyncPayload(payload) {
     inventory: Array.isArray(payload.inventory) ? payload.inventory : state.inventory,
     batches: Array.isArray(payload.batches) ? payload.batches : state.batches,
     sopDocs: Array.isArray(payload.sopDocs) ? payload.sopDocs : state.sopDocs,
+    materialCatalog: Array.isArray(payload.materialCatalog) ? payload.materialCatalog : state.materialCatalog,
     stocktakeLogs: Array.isArray(payload.stocktakeLogs) ? payload.stocktakeLogs : state.stocktakeLogs,
     settings: {
       ...(state.settings || {}),
@@ -1155,6 +1332,8 @@ function isUnknownCloudActionError(res) {
 const SYNCED_SETTING_KEYS = [
   'expiryWarningMinutes',
   'expiryWarningDays',
+  'hiddenBrandRecipeIds',
+  'hiddenBrandSopIds',
   'recipeCategories',
   'inventoryCategories',
   'prepCategories',
@@ -1200,14 +1379,43 @@ function sanitizeSyncedSettings(raw) {
   return clean;
 }
 
+function sanitizeScopedSettings(raw, keys) {
+  if (!raw || typeof raw !== 'object') return {};
+  const clean = {};
+  (keys || []).forEach((k) => {
+    if (!Object.prototype.hasOwnProperty.call(raw, k) || raw[k] === undefined) return;
+    if (k === 'printer' && raw.printer && typeof raw.printer === 'object') {
+      const p = raw.printer;
+      clean.printer = {
+        enabled: Boolean(p.enabled),
+        region: p.region === 'intl' ? 'intl' : 'cn',
+        sn: String(p.sn || '').trim(),
+        paperWidth: Number.isFinite(Number(p.paperWidth)) ? Number(p.paperWidth) : 40,
+        paperHeight: Number.isFinite(Number(p.paperHeight)) ? Number(p.paperHeight) : 30,
+        direction: Number(p.direction) === 0 ? 0 : 1,
+        copies: Number.isFinite(Number(p.copies)) ? Number(p.copies) : 1
+      };
+    } else {
+      clean[k] = raw[k];
+    }
+  });
+  return clean;
+}
+
 function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
   const changes = [];
   const base = baselinePayload && typeof baselinePayload === 'object' ? baselinePayload : {};
   const revs = itemRevs && typeof itemRevs === 'object' ? itemRevs : {};
 
   for (const cfg of CLOUD_ENTITY_MAP) {
-    const prevArr = Array.isArray(base[cfg.key]) ? base[cfg.key] : [];
-    const curArr = Array.isArray(currentPayload[cfg.key]) ? currentPayload[cfg.key] : [];
+    if (isCloudSignedIn() && !hasCloudPermission(cfg.writePerm)) continue;
+    const matchOrigin = (it) => {
+      if (!cfg.originFilter) return true;
+      const o = it && it.origin === 'store' ? 'store' : 'brand';
+      return o === cfg.originFilter;
+    };
+    const prevArr = (Array.isArray(base[cfg.key]) ? base[cfg.key] : []).filter(matchOrigin);
+    const curArr = (Array.isArray(currentPayload[cfg.key]) ? currentPayload[cfg.key] : []).filter(matchOrigin);
     const prevMap = new Map();
     const curMap = new Map();
     prevArr.forEach((it) => { if (it && it.id) prevMap.set(String(it.id), it); });
@@ -1218,6 +1426,7 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
       if (!prevItem || stableStringify(prevItem) !== stableStringify(item)) {
         const revKey = `${cfg.entityType}:${itemId}`;
         changes.push({
+          scope: cfg.scope,
           entityType: cfg.entityType,
           itemId,
           data: item,
@@ -1231,6 +1440,7 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
       if (!curMap.has(itemId)) {
         const revKey = `${cfg.entityType}:${itemId}`;
         changes.push({
+          scope: cfg.scope,
           entityType: cfg.entityType,
           itemId,
           data: null,
@@ -1241,17 +1451,36 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
     });
   }
 
-  const prevSettings = base.settings && typeof base.settings === 'object' ? sanitizeSyncedSettings(base.settings) : null;
-  const curSettings = currentPayload.settings && typeof currentPayload.settings === 'object' ? sanitizeSyncedSettings(currentPayload.settings) : null;
-  if (curSettings && (!prevSettings || stableStringify(prevSettings) !== stableStringify(curSettings))) {
-    const revKey = 'settings:store_settings';
-    changes.push({
-      entityType: 'settings',
-      itemId: 'store_settings',
-      data: curSettings,
-      deleted: false,
-      baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
-    });
+  // 分层同步设置：brand_settings（分类/常用语）与 store_settings（打印机/效期预警）
+  if (!isCloudSignedIn() || hasCloudPermission('brandSettingsWrite')) {
+    const prevBrandSet = base.settings && typeof base.settings === 'object' ? sanitizeScopedSettings(base.settings, BRAND_SETTING_KEYS) : null;
+    const curBrandSet = currentPayload.settings && typeof currentPayload.settings === 'object' ? sanitizeScopedSettings(currentPayload.settings, BRAND_SETTING_KEYS) : null;
+    if (curBrandSet && Object.keys(curBrandSet).length > 0 && (!prevBrandSet || stableStringify(prevBrandSet) !== stableStringify(curBrandSet))) {
+      const revKey = 'brand_settings:brand_settings';
+      changes.push({
+        scope: 'brand',
+        entityType: 'brand_settings',
+        itemId: 'brand_settings',
+        data: curBrandSet,
+        deleted: false,
+        baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
+      });
+    }
+  }
+  if (!isCloudSignedIn() || hasCloudPermission('storeSettingsManage')) {
+    const prevStoreSet = base.settings && typeof base.settings === 'object' ? sanitizeScopedSettings(base.settings, STORE_SETTING_KEYS) : null;
+    const curStoreSet = currentPayload.settings && typeof currentPayload.settings === 'object' ? sanitizeScopedSettings(currentPayload.settings, STORE_SETTING_KEYS) : null;
+    if (curStoreSet && Object.keys(curStoreSet).length > 0 && (!prevStoreSet || stableStringify(prevStoreSet) !== stableStringify(curStoreSet))) {
+      const revKey = 'store_settings:store_settings';
+      changes.push({
+        scope: 'store',
+        entityType: 'store_settings',
+        itemId: 'store_settings',
+        data: curStoreSet,
+        deleted: false,
+        baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
+      });
+    }
   }
 
   return changes;
@@ -1268,11 +1497,14 @@ function createEmptyCloudBaselinePayload() {
 
 function applyItemToCloudBaseline(baselinePayload, entityType, itemId, deleted, data) {
   if (!baselinePayload || typeof baselinePayload !== 'object') return;
-  if (entityType === 'settings') {
+  if (entityType === 'brand_settings' || entityType === 'store_settings' || entityType === 'settings') {
     if (!deleted && data && typeof data === 'object') {
+      const allowedKeys = entityType === 'brand_settings'
+        ? BRAND_SETTING_KEYS
+        : (entityType === 'store_settings' ? STORE_SETTING_KEYS : SYNCED_SETTING_KEYS);
       baselinePayload.settings = {
         ...(baselinePayload.settings && typeof baselinePayload.settings === 'object' ? sanitizeSyncedSettings(baselinePayload.settings) : {}),
-        ...sanitizeSyncedSettings(data)
+        ...sanitizeScopedSettings(data, allowedKeys)
       };
     }
     return;
@@ -1281,12 +1513,19 @@ function applyItemToCloudBaseline(baselinePayload, entityType, itemId, deleted, 
   if (!map) return;
   if (!Array.isArray(baselinePayload[map.key])) baselinePayload[map.key] = [];
   const arr = baselinePayload[map.key];
-  const idx = arr.findIndex((x) => x && String(x.id) === itemId);
+  const expectedOrigin = map.originFilter || '';
+  const idx = arr.findIndex((x) => {
+    if (!x || String(x.id) !== itemId) return false;
+    if (!expectedOrigin) return true;
+    const o = x.origin === 'store' ? 'store' : 'brand';
+    return o === expectedOrigin;
+  });
   if (deleted) {
     if (idx !== -1) arr.splice(idx, 1);
   } else if (data && typeof data === 'object') {
-    if (idx !== -1) arr[idx] = data;
-    else arr.unshift(data);
+    const stamped = expectedOrigin ? { ...data, origin: expectedOrigin } : data;
+    if (idx !== -1) arr[idx] = stamped;
+    else arr.unshift(stamped);
   }
 }
 
@@ -1302,8 +1541,8 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
   let changed = false;
   let skippedDirtyCount = 0;
 
-  const typeToKey = {};
-  CLOUD_ENTITY_MAP.forEach((m) => { typeToKey[m.entityType] = m.key; });
+  const typeToMap = {};
+  CLOUD_ENTITY_MAP.forEach((m) => { typeToMap[m.entityType] = m; });
 
   const localBg = state.settings && state.settings.customBg ? state.settings.customBg : '';
   const localBgCleared = Boolean(state.settings && state.settings.customBgCleared);
@@ -1329,11 +1568,17 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
     nextRevs[revKey] = Number(row.rev || 0);
     applyItemToCloudBaseline(nextBaseline, entityType, itemId, Boolean(row.deleted), row.data);
 
-    if (entityType === 'settings' && !row.deleted && row.data && typeof row.data === 'object') {
+    if ((entityType === 'brand_settings' || entityType === 'store_settings' || entityType === 'settings') && !row.deleted && row.data && typeof row.data === 'object') {
+      const allowedKeys = entityType === 'brand_settings'
+        ? BRAND_SETTING_KEYS
+        : (entityType === 'store_settings' ? STORE_SETTING_KEYS : SYNCED_SETTING_KEYS);
+      const cleanPatch = sanitizeScopedSettings(row.data, allowedKeys);
       draft.settings = {
         ...(draft.settings || {}),
-        ...row.data,
-        printer: mergeSyncedPrinterSettings(localPrinter, row.data.printer),
+        ...cleanPatch,
+        printer: Object.prototype.hasOwnProperty.call(cleanPatch, 'printer')
+          ? mergeSyncedPrinterSettings(localPrinter, cleanPatch.printer)
+          : (draft.settings && draft.settings.printer ? draft.settings.printer : localPrinter),
         ai: localAi,
         themeMode: localThemeMode,
         accentColor: localAccent,
@@ -1344,20 +1589,28 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
       continue;
     }
 
-    const key = typeToKey[entityType];
-    if (!key) continue;
+    const map = typeToMap[entityType];
+    if (!map) continue;
+    const key = map.key;
+    const expectedOrigin = map.originFilter || '';
     if (!Array.isArray(draft[key])) draft[key] = [];
-    const idx = draft[key].findIndex((x) => x && String(x.id) === itemId);
+    const idx = draft[key].findIndex((x) => {
+      if (!x || String(x.id) !== itemId) return false;
+      if (!expectedOrigin) return true;
+      const o = x.origin === 'store' ? 'store' : 'brand';
+      return o === expectedOrigin;
+    });
     if (row.deleted) {
       if (idx !== -1) {
         draft[key].splice(idx, 1);
         changed = true;
       }
     } else if (row.data && typeof row.data === 'object') {
+      const stamped = expectedOrigin ? { ...row.data, origin: expectedOrigin } : row.data;
       if (idx !== -1) {
-        draft[key][idx] = row.data;
+        draft[key][idx] = stamped;
       } else {
-        draft[key].unshift(row.data);
+        draft[key].unshift(stamped);
       }
       changed = true;
     }
@@ -1378,21 +1631,28 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
 async function cloudIncrementalPull(opts = {}) {
   const preferRemote = Boolean(opts && opts.preferRemote);
   const cfg = loadCloudConfig();
-  let sinceRev = preferRemote ? 0 : Number(cfg.syncRev || 0);
-  let sinceEntityType = '';
-  let sinceItemId = '';
-  let hasMore = true;
+  let brandSinceRev = preferRemote ? 0 : Number(cfg.brandRev || 0);
+  let brandSinceEntityType = '';
+  let brandSinceItemId = '';
+  let storeSinceRev = preferRemote ? 0 : Number(cfg.storeRev || cfg.syncRev || 0);
+  let storeSinceEntityType = '';
+  let storeSinceItemId = '';
+  let hasMoreBrand = true;
+  let hasMoreStore = true;
   let totalItems = 0;
   let totalSkippedDirty = 0;
-  let currentRev = sinceRev;
+  let currentBrandRev = brandSinceRev;
+  let currentStoreRev = storeSinceRev;
   let storeName = cfg.store && cfg.store.name ? cfg.store.name : '';
+  let nextRole = cfg.role;
+  let nextPermissions = cfg.permissions;
   const baseline = loadCloudBaseline();
   let itemRevs = preferRemote ? {} : { ...(baseline.itemRevs || {}) };
   let nextBaseline = (!preferRemote && baseline.payload && typeof baseline.payload === 'object')
     ? JSON.parse(JSON.stringify(baseline.payload))
     : createEmptyCloudBaselinePayload();
   const dirtyKeys = new Set();
-  if (!preferRemote && isCloudOwner() && cfg.pendingPush) {
+  if (!preferRemote && !isCloudReadOnly() && cfg.pendingPush) {
     const localChanges = computeCloudSyncChanges(baseline.payload, buildCloudSyncPayload(), baseline.itemRevs);
     localChanges.forEach((ch) => {
       if (ch && ch.entityType && ch.itemId) {
@@ -1402,49 +1662,73 @@ async function cloudIncrementalPull(opts = {}) {
   }
   let guardPages = 0;
 
-  while (hasMore && guardPages < 20) {
+  while ((hasMoreBrand || hasMoreStore) && guardPages < 20) {
     guardPages += 1;
-    const reqBody = { sinceRev, limit: CLOUD_SYNC_BATCH_SIZE };
-    if (sinceItemId) {
-      reqBody.sinceEntityType = sinceEntityType;
-      reqBody.sinceItemId = sinceItemId;
+    const reqBody = {
+      brandSinceRev,
+      storeSinceRev,
+      limit: CLOUD_SYNC_BATCH_SIZE
+    };
+    if (brandSinceItemId) {
+      reqBody.brandSinceEntityType = brandSinceEntityType;
+      reqBody.brandSinceItemId = brandSinceItemId;
+    }
+    if (storeSinceItemId) {
+      reqBody.storeSinceEntityType = storeSinceEntityType;
+      reqBody.storeSinceItemId = storeSinceItemId;
     }
     const res = await cloudCall('syncPull', reqBody);
-    if (!res.ok) {
-      if (isUnknownCloudActionError(res)) {
-        // 云端尚未升级 v2.1.0，自动回退为快照拉取
-        saveCloudConfig({ syncMode: 'snapshot' });
-        return cloudPullData();
-      }
-      return res;
-    }
-    const items = Array.isArray(res.items) ? res.items : [];
-    totalItems += items.length;
+    if (!res.ok) return res;
+
+    if (res.role) nextRole = res.role;
+    if (Array.isArray(res.permissions)) nextPermissions = res.permissions;
     if (res.storeName) storeName = res.storeName;
-    if (items.length > 0) {
-      const applied = applyCloudIncrementalItems(items, itemRevs, nextBaseline, dirtyKeys);
+
+    const brandItems = Array.isArray(res.brandItems) ? res.brandItems : [];
+    const storeItems = Array.isArray(res.storeItems) ? res.storeItems : (Array.isArray(res.items) ? res.items : []);
+    const allItems = [...brandItems, ...storeItems];
+    totalItems += allItems.length;
+
+    if (allItems.length > 0) {
+      const applied = applyCloudIncrementalItems(allItems, itemRevs, nextBaseline, dirtyKeys);
       itemRevs = applied.itemRevs;
       nextBaseline = applied.baselinePayload;
       totalSkippedDirty += applied.skippedDirtyCount;
     }
-    currentRev = Math.max(currentRev, Number(res.currentRev || 0));
-    const nextSince = Number(res.nextSinceRev || sinceRev);
-    const nextEntityType = String(res.nextSinceEntityType || sinceEntityType);
-    const nextItemId = String(res.nextSinceItemId || sinceItemId);
-    const cursorAdvanced = nextSince > sinceRev || (nextSince === sinceRev && nextItemId && (nextItemId !== sinceItemId || nextEntityType !== sinceEntityType));
-    hasMore = Boolean(res.hasMore) && cursorAdvanced;
-    sinceRev = nextSince;
-    sinceEntityType = nextEntityType;
-    sinceItemId = nextItemId;
+
+    currentBrandRev = Math.max(currentBrandRev, Number(res.brandRev || 0));
+    currentStoreRev = Math.max(currentStoreRev, Number(res.storeRev || res.currentRev || 0));
+
+    const nb = res.nextBrandCursor || {};
+    const nextBrandSince = Number(nb.sinceRev !== undefined ? nb.sinceRev : brandSinceRev);
+    const nextBrandET = String(nb.sinceEntityType || brandSinceEntityType);
+    const nextBrandID = String(nb.sinceItemId || brandSinceItemId);
+    const brandAdvanced = nextBrandSince > brandSinceRev || (nextBrandSince === brandSinceRev && nextBrandID && (nextBrandID !== brandSinceItemId || nextBrandET !== brandSinceEntityType));
+    hasMoreBrand = Boolean(res.hasMoreBrand) && brandAdvanced;
+    brandSinceRev = nextBrandSince;
+    brandSinceEntityType = nextBrandET;
+    brandSinceItemId = nextBrandID;
+
+    const ns = res.nextStoreCursor || {};
+    const nextStoreSince = Number(ns.sinceRev !== undefined ? ns.sinceRev : (res.nextSinceRev !== undefined ? res.nextSinceRev : storeSinceRev));
+    const nextStoreET = String(ns.sinceEntityType || res.nextSinceEntityType || storeSinceEntityType);
+    const nextStoreID = String(ns.sinceItemId || res.nextSinceItemId || storeSinceItemId);
+    const storeAdvanced = nextStoreSince > storeSinceRev || (nextStoreSince === storeSinceRev && nextStoreID && (nextStoreID !== storeSinceItemId || nextStoreET !== storeSinceEntityType));
+    hasMoreStore = Boolean(res.hasMoreStore !== undefined ? res.hasMoreStore : res.hasMore) && storeAdvanced;
+    storeSinceRev = nextStoreSince;
+    storeSinceEntityType = nextStoreET;
+    storeSinceItemId = nextStoreID;
   }
 
-  if (hasMore) {
+  if (hasMoreBrand || hasMoreStore) {
     return {
       ok: false,
       mode: 'incremental',
       truncated: true,
-      dataVersion: currentRev,
-      error: `云端数据量较大，本次拉取未完成（已同步至 v${currentRev}），请再次拉取`
+      dataVersion: currentStoreRev,
+      brandRev: currentBrandRev,
+      storeRev: currentStoreRev,
+      error: `云端数据量较大，本次拉取未完成（品牌 v${currentBrandRev} / 门店 v${currentStoreRev}），请再次拉取`
     };
   }
   if (preferRemote) {
@@ -1454,9 +1738,13 @@ async function cloudIncrementalPull(opts = {}) {
   const keepPending = dirtyKeys.size > 0;
   saveCloudConfig({
     syncMode: 'incremental',
-    syncRev: currentRev,
-    dataVersion: currentRev,
-    store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentRev },
+    brandRev: currentBrandRev,
+    storeRev: currentStoreRev,
+    syncRev: currentStoreRev,
+    dataVersion: currentStoreRev,
+    role: nextRole,
+    permissions: nextPermissions,
+    store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentStoreRev },
     lastSyncAt: formatCloudTime(new Date().toISOString()),
     pendingPush: keepPending,
     ...(keepPending ? {} : {
@@ -1465,12 +1753,15 @@ async function cloudIncrementalPull(opts = {}) {
       conflictVersion: 0
     })
   });
+  if (typeof applyReadOnlyChrome === 'function') applyReadOnlyChrome();
   if (!keepPending) hideCloudOfflineBanner();
   return {
     ok: true,
     mode: 'incremental',
-    dataVersion: currentRev,
-    hasPayload: totalItems > 0 || currentRev > 0,
+    brandRev: currentBrandRev,
+    storeRev: currentStoreRev,
+    dataVersion: currentStoreRev,
+    hasPayload: totalItems > 0 || currentBrandRev > 0 || currentStoreRev > 0,
     count: totalItems,
     skippedDirtyCount: totalSkippedDirty
   };
@@ -1478,8 +1769,8 @@ async function cloudIncrementalPull(opts = {}) {
 
 async function cloudIncrementalPush(opts = {}) {
   const force = Boolean(opts && opts.force);
-  if (!isCloudOwner()) {
-    return { ok: false, error: '当前为只读账号，仅店长可推送云端数据' };
+  if (isCloudReadOnly()) {
+    return { ok: false, error: '当前为只读账号，无权推送数据' };
   }
   if (__cloudPushInFlight) {
     return { ok: false, error: '正在同步中，请稍候' };
@@ -1501,7 +1792,7 @@ async function cloudIncrementalPush(opts = {}) {
     if (changes.length === 0) {
       saveCloudConfig({ pendingPush: false, pendingAt: '', lastPushError: '', conflictVersion: 0 });
       hideCloudOfflineBanner();
-      return { ok: true, mode: 'incremental', dataVersion: Number(cfg.syncRev || cfg.dataVersion || 0), appliedCount: 0, conflicts: [] };
+      return { ok: true, mode: 'incremental', brandRev: Number(cfg.brandRev || 0), storeRev: Number(cfg.storeRev || cfg.syncRev || 0), dataVersion: Number(cfg.storeRev || cfg.syncRev || 0), appliedCount: 0, conflicts: [] };
     }
 
     const clientId = getCloudClientId();
@@ -1509,7 +1800,8 @@ async function cloudIncrementalPush(opts = {}) {
     const nextBaseline = baseline.payload && typeof baseline.payload === 'object'
       ? JSON.parse(JSON.stringify(baseline.payload))
       : createEmptyCloudBaselinePayload();
-    let currentRev = Number(cfg.syncRev || 0);
+    let currentBrandRev = Number(cfg.brandRev || 0);
+    let currentStoreRev = Number(cfg.storeRev || cfg.syncRev || 0);
     let totalApplied = 0;
     const allConflicts = [];
     let lastUpdatedAt = new Date().toISOString();
@@ -1528,19 +1820,16 @@ async function cloudIncrementalPush(opts = {}) {
         changes: batch
       });
       if (!res.ok) {
-        if (offset === 0 && isUnknownCloudActionError(res)) {
-          saveCloudConfig({ syncMode: 'snapshot' });
-          __cloudPushInFlight = false;
-          return cloudPushData();
-        }
         if (totalApplied > 0) {
           saveCloudBaseline(nextBaseline, nextRevs);
         }
         if (res.status !== 401 && res.status !== 403) {
           saveCloudConfig({
             syncMode: 'incremental',
-            syncRev: currentRev,
-            dataVersion: currentRev,
+            brandRev: currentBrandRev,
+            storeRev: currentStoreRev,
+            syncRev: currentStoreRev,
+            dataVersion: currentStoreRev,
             pendingPush: true,
             pendingAt: cfg.pendingAt || new Date().toISOString(),
             lastPushError: res.error || '网络异常，待稍后自动同步'
@@ -1562,27 +1851,32 @@ async function cloudIncrementalPush(opts = {}) {
       const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
       totalApplied += appliedList.length;
       allConflicts.push(...conflicts);
-      currentRev = Math.max(currentRev, Number(res.currentRev || 0));
+      currentBrandRev = Math.max(currentBrandRev, Number(res.brandRev || 0));
+      currentStoreRev = Math.max(currentStoreRev, Number(res.storeRev || res.currentRev || 0));
       if (res.updatedAt) lastUpdatedAt = res.updatedAt;
       saveCloudBaseline(nextBaseline, nextRevs);
     }
 
     saveCloudConfig({
       syncMode: 'incremental',
-      syncRev: currentRev,
-      dataVersion: currentRev,
-      store: { ...(cfg.store || {}), dataVersion: currentRev },
+      brandRev: currentBrandRev,
+      storeRev: currentStoreRev,
+      syncRev: currentStoreRev,
+      dataVersion: currentStoreRev,
+      store: { ...(cfg.store || {}), dataVersion: currentStoreRev },
       lastSyncAt: formatCloudTime(lastUpdatedAt),
       pendingPush: allConflicts.length > 0,
       pendingAt: allConflicts.length > 0 ? (cfg.pendingAt || new Date().toISOString()) : '',
       lastPushError: allConflicts.length > 0 ? `${allConflicts.length} 条记录存在并发冲突` : '',
-      conflictVersion: allConflicts.length > 0 ? currentRev : 0
+      conflictVersion: allConflicts.length > 0 ? currentStoreRev : 0
     });
     if (allConflicts.length === 0) hideCloudOfflineBanner();
     return {
       ok: true,
       mode: 'incremental',
-      dataVersion: currentRev,
+      brandRev: currentBrandRev,
+      storeRev: currentStoreRev,
+      dataVersion: currentStoreRev,
       appliedCount: totalApplied,
       conflicts: allConflicts
     };
@@ -1594,7 +1888,7 @@ async function cloudIncrementalPush(opts = {}) {
 function scheduleCloudAutoPush() {
   if (__skipCloudAutoPush) return;
   const cfg = loadCloudConfig();
-  if (!isCloudOwner()) return;
+  if (!isCloudSignedIn() || isCloudReadOnly()) return;
   // 店长本地改动立即标记为待同步（Outbox），避免离线修改后被启动拉取覆盖
   saveCloudConfig({
     pendingPush: true,
@@ -1621,10 +1915,10 @@ function scheduleCloudAutoPush() {
 let __cloudListenersBound = false;
 async function flushPendingCloudPush(opts = {}) {
   const cfg = loadCloudConfig();
-  if (!isCloudSignedIn() || !isCloudOwner() || !hasPendingCloudPush()) {
+  if (!isCloudSignedIn() || isCloudReadOnly() || !hasPendingCloudPush()) {
     return { ok: true, skipped: true };
   }
-  if (Number(cfg.conflictVersion || 0) > 0 || Number(cfg.syncRev || 0) === 0) {
+  if (Number(cfg.conflictVersion || 0) > 0 || (Number(cfg.storeRev || 0) === 0 && Number(cfg.brandRev || 0) === 0 && Number(cfg.syncRev || 0) === 0)) {
     return { ok: true, skipped: true, reason: 'awaiting_pull_or_resolution' };
   }
   const res = await cloudIncrementalPush();
@@ -1649,7 +1943,8 @@ function initCloudSyncListeners() {
       flushPendingUserSyncFields({ silent: true }).catch(() => {});
     }
     const cfg = loadCloudConfig();
-    if (isCloudOwner() && hasPendingCloudPush() && !(Number(cfg.conflictVersion || 0) > 0) && Number(cfg.syncRev || 0) > 0) {
+    const hasSynced = Number(cfg.storeRev || 0) > 0 || Number(cfg.brandRev || 0) > 0 || Number(cfg.syncRev || 0) > 0;
+    if (!isCloudReadOnly() && hasPendingCloudPush() && !(Number(cfg.conflictVersion || 0) > 0) && hasSynced) {
       flushPendingCloudPush({ silent: false }).catch(() => {});
     }
   };
@@ -1659,30 +1954,154 @@ function initCloudSyncListeners() {
   });
 }
 
+const CLOUD_BRAND_SCOPED_PERMS = new Set([
+  'brandManage',
+  'storeCreate',
+  'recipeWrite',
+  'sopWrite',
+  'brandSettingsWrite'
+]);
+
+const CLOUD_ROLE_DEFAULT_PERMS = {
+  brand_owner: [
+    'brandManage', 'storeCreate', 'storeManage', 'memberManage',
+    'recipeWrite', 'sopWrite', 'brandSettingsWrite',
+    'storeRecipeWrite', 'storeSopWrite',
+    'inventoryWrite', 'stocktakeSubmit', 'batchWrite',
+    'storeSettingsManage', 'printerBind', 'labelPrint', 'dataRead'
+  ],
+  owner: [
+    'storeManage', 'memberManage',
+    'storeRecipeWrite', 'storeSopWrite',
+    'inventoryWrite', 'stocktakeSubmit', 'batchWrite',
+    'storeSettingsManage', 'printerBind', 'labelPrint', 'dataRead'
+  ],
+  manager: ['inventoryWrite', 'stocktakeSubmit', 'batchWrite', 'labelPrint', 'dataRead'],
+  staff: ['stocktakeSubmit', 'batchWrite', 'labelPrint', 'dataRead'],
+  viewer: ['dataRead']
+};
+
+const CLOUD_PERMISSION_META = [
+  { key: 'storeRecipeWrite', label: '本店自建配方编辑', group: 'store' },
+  { key: 'storeSopWrite', label: '本店自建备料/SOP编辑', group: 'store' },
+  { key: 'inventoryWrite', label: '仓库库存修改', group: 'store' },
+  { key: 'batchWrite', label: '效期批次修改', group: 'store' },
+  { key: 'stocktakeSubmit', label: '提交盘点', group: 'store' },
+  { key: 'printerBind', label: '绑定/管理打印机', group: 'store' },
+  { key: 'labelPrint', label: '打印标签', group: 'store' },
+  { key: 'storeSettingsManage', label: '门店设置（预警/隐藏总部条目）', group: 'store' },
+  { key: 'storeManage', label: '修改门店名称', group: 'store' },
+  { key: 'memberManage', label: '管理本店成员', group: 'store' },
+  { key: 'recipeWrite', label: '总部配方编辑/推送', group: 'brand' },
+  { key: 'sopWrite', label: '总部备料/SOP编辑/推送', group: 'brand' },
+  { key: 'brandSettingsWrite', label: '品牌分类与总部物料库', group: 'brand' },
+  { key: 'storeCreate', label: '新建门店', group: 'brand' },
+  { key: 'brandManage', label: '品牌级管理（停用门店等）', group: 'brand' }
+];
+
+function computeRoleEffectivePermSet(role, overrides) {
+  const set = new Set(CLOUD_ROLE_DEFAULT_PERMS[role] || ['dataRead']);
+  const ov = overrides && typeof overrides === 'object' ? overrides : {};
+  Object.entries(ov).forEach(([k, v]) => {
+    if (v === true) set.add(k);
+    else if (v === false) set.delete(k);
+  });
+  return set;
+}
+
+function openCloudMemberPermissionsModal(userId) {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const member = (__cloudCachedMembers || []).find((m) => m && m.userId === userId);
+  if (!member) {
+    if (typeof showToast === 'function') showToast('未找到该成员信息，请先刷新列表');
+    return;
+  }
+  const canBrandAdmin = isCloudBrandOwner();
+  const baseDefaults = new Set(CLOUD_ROLE_DEFAULT_PERMS[member.role] || ['dataRead']);
+  const effective = computeRoleEffectivePermSet(member.role, member.permissions);
+  const visiblePerms = CLOUD_PERMISSION_META.filter((p) => canBrandAdmin || p.group === 'store');
+
+  form.dataset.mode = 'cloud-member-perms';
+  form.dataset.editId = member.userId;
+  form.dataset.memberRole = member.role || 'viewer';
+  form.dataset.storeId = member.scopeId || '';
+  title.textContent = `权限设置 · ${member.displayName || member.username}`;
+
+  const renderGroup = (groupKey, groupTitle) => {
+    const items = visiblePerms.filter((p) => p.group === groupKey);
+    if (items.length === 0) return '';
+    return `
+      <div class="variant-editor-card space-y-2">
+        <p class="text-[12px] font-semibold" style="color: var(--muted);">${groupTitle}</p>
+        ${items.map((p) => {
+          const checked = effective.has(p.key);
+          const isDefault = baseDefaults.has(p.key);
+          const disabledBrand = !canBrandAdmin && CLOUD_BRAND_SCOPED_PERMS.has(p.key);
+          return `
+            <label class="flex items-center justify-between gap-2 py-1.5 border-t cursor-pointer" style="border-color: rgba(120,120,128,0.12);">
+              <span class="text-[13px] font-medium">${escapeHtml(p.label)} ${isDefault ? '<span class="text-[10.5px]" style="color: var(--muted);">（角色默认）</span>' : ''}</span>
+              <input type="checkbox" name="perm_${p.key}" data-perm-key="${p.key}" ${checked ? 'checked' : ''} ${disabledBrand ? 'disabled' : ''} class="w-4 h-4 accent-blue-600" />
+            </label>
+          `;
+        }).join('')}
+      </div>
+    `;
+  };
+
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <p class="text-[12px] leading-relaxed" style="color: var(--muted);">当前角色：<strong>${getCloudRoleLabel(member.role)}</strong>。勾选或取消勾选会以「个人覆盖」方式保存，未改动的项仍跟随角色默认权限。</p>
+    ${renderGroup('store', '门店级权限（仅作用于该门店）')}
+    ${canBrandAdmin ? renderGroup('brand', '品牌级权限（仅总账号可授权）') : ''}
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">保存权限</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
 function renderCloudMembersHtml(members, currentUserId) {
   if (!Array.isArray(members) || members.length === 0) {
     return `<p class="text-[12px] text-center py-2" style="color: var(--muted);">暂无成员数据，点击上方「刷新」读取</p>`;
   }
+  const roleOptions = [
+    { value: 'owner', label: '店长' },
+    { value: 'manager', label: '主管' },
+    { value: 'staff', label: '店员' },
+    { value: 'viewer', label: '只读' }
+  ];
   return members.map((m) => {
     const isSelf = m.userId === currentUserId;
+    const isBrandOwner = m.role === 'brand_owner';
     const active = m.active !== false;
     const roleLabel = getCloudRoleLabel(m.role);
+    const badgeCls = (m.role === 'brand_owner' || m.role === 'owner') ? 'num-ok' : '';
+    const overrideCount = m.permissions && typeof m.permissions === 'object' ? Object.keys(m.permissions).length : 0;
+    const selectHtml = (!isSelf && !isBrandOwner)
+      ? `<select data-action="cloud-change-member-role" data-user-id="${escapeHtml(m.userId)}" class="glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep); border: 0; outline: none; background: rgba(120,120,128,0.12);">${roleOptions.map(opt => `<option value="${opt.value}" ${m.role === opt.value ? 'selected' : ''}>${opt.label}</option>`).join('')}</select>`
+      : '';
     return `
       <div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 flex-wrap">
             <p class="text-[13px] font-semibold truncate">${escapeHtml(m.displayName || m.username)}${isSelf ? '（我）' : ''}</p>
-            <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${m.role === 'owner' ? 'num-ok' : ''}" ${m.role === 'owner' ? '' : 'style="color: var(--muted);"'}>${roleLabel}</span>
+            <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${badgeCls}" ${badgeCls ? '' : 'style="color: var(--muted);"'}>${roleLabel}</span>
+            ${overrideCount > 0 ? `<span class="glass-chip px-1.5 py-0.5 rounded-full text-[10px] font-semibold" style="color: var(--accent-deep);">已自定义 ${overrideCount} 项</span>` : ''}
             ${active ? '' : `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">已停用</span>`}
           </div>
           <p class="text-[11px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(m.username)}</p>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          ${!isSelf ? `
-            <button type="button" data-action="cloud-toggle-member-role" data-user-id="${escapeHtml(m.userId)}" data-next-role="${m.role === 'owner' ? 'viewer' : 'owner'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">${m.role === 'owner' ? '设为只读' : '设为店长'}</button>
+        <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          ${selectHtml}
+          ${(!isSelf && !isBrandOwner) ? `
+            <button type="button" data-action="cloud-open-member-perms" data-user-id="${escapeHtml(m.userId)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">权限</button>
             <button type="button" data-action="cloud-toggle-member-active" data-user-id="${escapeHtml(m.userId)}" data-next-active="${active ? '0' : '1'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${active ? 'num-danger' : 'num-ok'}">${active ? '停用' : '启用'}</button>
           ` : ''}
-          <button type="button" data-action="cloud-reset-member-pwd" data-user-id="${escapeHtml(m.userId)}" data-username="${escapeHtml(m.username)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">改密</button>
+          ${!isBrandOwner || isSelf ? `<button type="button" data-action="cloud-reset-member-pwd" data-user-id="${escapeHtml(m.userId)}" data-username="${escapeHtml(m.username)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">改密</button>` : ''}
         </div>
       </div>
     `;
@@ -1706,9 +2125,12 @@ function openCloudSyncModal(initialTab) {
     return;
   }
 
+  const canPush = !(typeof isCloudReadOnly === 'function' && isCloudReadOnly());
   const owner = isCloudOwner();
   const user = cfg.user || {};
   const store = cfg.store || {};
+  const brandRev = Number(cfg.brandRev || 0);
+  const storeRev = Number(cfg.storeRev || cfg.dataVersion || 0);
   form.dataset.mode = 'cloud-settings';
   delete form.dataset.editId;
   title.textContent = '门店云同步';
@@ -1719,36 +2141,36 @@ function openCloudSyncModal(initialTab) {
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <h3 class="text-[16px] font-bold truncate">${escapeHtml(store.name || '未命名门店')}</h3>
-            <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${owner ? 'num-ok' : ''}" ${owner ? '' : 'style="color: var(--muted);"'}>${getCloudRoleLabel(user.role)}</span>
+            <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${canPush ? 'num-ok' : ''}" ${canPush ? '' : 'style="color: var(--muted);"'}>${getCloudRoleLabel(cfg.role || user.role)}</span>
           </div>
           <p class="text-[12px] mt-0.5" style="color: var(--muted);">账号：${escapeHtml(user.displayName || user.username)}（${escapeHtml(user.username || '')}）</p>
         </div>
-        <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">${cfg.syncMode === 'incremental' ? '增量 ' : ''}v${Number(cfg.dataVersion || 0)}</span>
+        <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">品牌 v${brandRev} · 门店 v${storeRev}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
-      ${owner && cfg.pendingPush && cfg.conflictVersion > 0 ? `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请选择保留哪一端的数据。</p><div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>` : ''}
-      ${owner && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
-      ${!owner ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
+      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请选择保留哪一端的数据。</p><div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>` : ''}
+      ${canPush && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
+      ${!canPush ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>
 
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
 
-    <div class="grid ${owner ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
+    <div class="grid ${canPush ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
       <button type="button" data-action="cloud-pull" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);">
         <i data-lucide="cloud-download" class="w-4 h-4"></i> 拉取最新数据
       </button>
-      ${owner ? `
+      ${canPush ? `
         <button type="button" data-action="cloud-push" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13px] font-semibold text-white inline-flex items-center justify-center gap-1.5">
           <i data-lucide="cloud-upload" class="w-4 h-4"></i> ${cfg.pendingPush ? '立即补传' : '推送当前数据'}
         </button>
       ` : ''}
     </div>
 
-    ${owner ? `
+    ${canPush ? `
       <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
         <div>
           <p class="text-[13.5px] font-semibold">自动同步到云端</p>
-          <p class="text-[11px]" style="color: var(--muted);">店长修改数据后自动推送</p>
+          <p class="text-[11px]" style="color: var(--muted);">修改有权限的数据后自动推送</p>
         </div>
         <button type="button" role="switch" aria-checked="${cfg.autoSync ? 'true' : 'false'}" data-action="cloud-toggle-auto-sync" class="ios-switch ${cfg.autoSync ? 'is-on' : ''}">
           <span class="ios-switch-thumb"></span>
@@ -1788,10 +2210,12 @@ function openCloudCreateMemberModal() {
       <label class="field-label">账号权限</label>
       ${renderSelectShell({
         name: 'role',
-        selected: 'viewer',
+        selected: 'staff',
         options: [
-          { value: 'viewer', label: '只读（查看配方 / 仓库 / 效期 / 备料）' },
-          { value: 'owner', label: '店长（全部读写 + 成员管理）' }
+          { value: 'staff', label: '店员（效期批次、盘点提交、打印标签）' },
+          { value: 'manager', label: '主管（库存/效期/盘点读写、打印标签）' },
+          { value: 'viewer', label: '只读（仅查看配方 / 仓库 / 效期 / 备料）' },
+          { value: 'owner', label: '店长（本店全部管理 + 绑定打印 + 成员管理）' }
         ]
       })}
     </div>
@@ -1857,6 +2281,109 @@ function openCloudBindEmailModal() {
     <div class="grid grid-cols-2 gap-2.5">
       <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
       <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">确认绑定</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudCreateStoreModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  form.dataset.mode = 'cloud-create-store';
+  delete form.dataset.editId;
+  title.textContent = '新建门店';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <p class="text-[12px]" style="color: var(--muted);">新门店将自动共享当前品牌的配方、SOP 与分类设置，库存与效期记录按门店独立管理。</p>
+    <div>
+      <label class="field-label">门店名称 *</label>
+      <input name="storeName" required maxlength="60" placeholder="例如：浦东世纪大道店" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">创建并切换</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudTransferBrandOwnerModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  const selfId = (cfg.user && cfg.user.userId) || '';
+  const candidates = (__cloudCachedMembers || []).filter(m => m && m.userId !== selfId && m.active !== false);
+  form.dataset.mode = 'cloud-transfer-owner';
+  delete form.dataset.editId;
+  title.textContent = '转移品牌总账号';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <p class="text-[12px] leading-relaxed" style="color: #B45309;">转移后对方将成为品牌总账号（拥有全部门店与配方管理权限），你的账号将降级为当前门店店长。请谨慎操作。</p>
+    ${candidates.length === 0
+      ? `<p class="text-[12.5px] text-center py-3" style="color: var(--muted);">暂无可转移的启用成员，请先在成员列表新增账号或点击刷新。</p>`
+      : `<div>
+          <label class="field-label">接收成员 *</label>
+          ${renderSelectShell({
+            name: 'toUserId',
+            selected: candidates[0].userId,
+            options: candidates.map(m => ({
+              value: m.userId,
+              label: `${m.displayName || m.username}（${m.username} · ${getCloudRoleLabel(m.role)}）`
+            }))
+          })}
+        </div>
+        <div>
+          <label class="field-label">输入当前登录密码确认 *</label>
+          <input name="password" type="password" required autocomplete="current-password" placeholder="请输入当前密码" class="glass-input w-full text-[13.5px]" />
+        </div>`}
+    <div class="grid ${candidates.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      ${candidates.length > 0 ? `<button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: #DC2626;">确认转移</button>` : ''}
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudDeleteAccountModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const isBrandOwner = isCloudBrandOwner();
+  const brandName = (loadCloudConfig().brand && loadCloudConfig().brand.name) || '';
+  form.dataset.mode = 'cloud-delete-account';
+  delete form.dataset.editId;
+  title.textContent = '注销账号';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    ${isBrandOwner ? `
+      <div class="variant-editor-card space-y-1.5 text-[12px] leading-relaxed" style="color: #C81E1E;">
+        <p class="font-semibold">当前账号为品牌总账号</p>
+        <p>如仅想退出品牌管理，请先「转移品牌总账号」。若继续注销并解散品牌，将永久删除品牌、全部门店、业务数据及关联成员账号，且无法恢复。</p>
+      </div>
+      <input type="hidden" name="deleteMode" value="dissolveBrand" />
+      <div>
+        <label class="field-label">请输入品牌名称「${escapeHtml(brandName || '当前品牌')}」确认 *</label>
+        <input name="confirmBrandName" required placeholder="${escapeHtml(brandName)}" autocomplete="off" class="glass-input w-full text-[13.5px]" />
+      </div>
+    ` : `
+      <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
+        <p class="font-semibold" style="color: var(--ink);">仅注销个人账号</p>
+        <p>注销后将删除你的登录凭证与个人偏好/AI 对话记录，门店的配方、库存与效期数据会完整保留。</p>
+      </div>
+      <input type="hidden" name="deleteMode" value="self" />
+    `}
+    <div>
+      <label class="field-label">输入登录密码确认 *</label>
+      <input name="password" type="password" required autocomplete="current-password" placeholder="请输入当前密码" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: #DC2626;">${isBrandOwner ? '确认解散并注销' : '确认注销'}</button>
     </div>
   `;
   showModal();

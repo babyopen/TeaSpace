@@ -1846,7 +1846,7 @@
       __bootFlush.then(() => cloudRefreshSession()).then((res) => {
         if (res && res.ok) {
           if (typeof hideCloudOfflineBanner === 'function') hideCloudOfflineBanner();
-          if (typeof hasPendingCloudPush === 'function' && typeof isCloudOwner === 'function' && isCloudOwner() && hasPendingCloudPush()) {
+          if (typeof hasPendingCloudPush === 'function' && typeof isCloudReadOnly === 'function' && !isCloudReadOnly() && hasPendingCloudPush()) {
             flushPendingCloudPush({ silent: false }).then(() => render());
           } else if (typeof cloudIncrementalPull === 'function') {
             cloudIncrementalPull().then((pullRes) => {

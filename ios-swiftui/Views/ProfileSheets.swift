@@ -280,7 +280,11 @@ struct AccountEditorSheet: View {
     @State private var showChangePwdSheet = false
     @State private var showBindEmailSheet = false
     @State private var showCreateMemberSheet = false
+    @State private var showCreateStoreSheet = false
+    @State private var showTransferOwnerSheet = false
+    @State private var showDeleteAccountSheet = false
     @State private var members: [CloudMember] = []
+    @State private var permEditMember: CloudMember? = nil
     @State private var resetPwdMember: CloudMember? = nil
     @State private var resetPwdText = ""
     @State private var memberStatusMsg: (ok: Bool, text: String)? = nil
@@ -423,16 +427,91 @@ struct AccountEditorSheet: View {
                         } label: {
                             Label("修改登录密码", systemImage: "key")
                         }
+                        Button(role: .destructive) {
+                            showDeleteAccountSheet = true
+                        } label: {
+                            Label("注销账号", systemImage: "person.crop.circle.badge.xmark")
+                        }
                     }
                     .glassSheetRowBackground()
                 }
 
-                if store.isCloudSignedIn, store.isCloudOwner, let user = store.cloudUser {
+                if store.isCloudSignedIn && (store.cloudStores.count > 1 || store.hasCloudPermission("storeCreate")) {
+                    Section("多门店管理") {
+                        if let brandName = store.cloudBrand?.name ?? store.cloudConfig.brandName, !brandName.isEmpty {
+                            HStack {
+                                Label("所属品牌", systemImage: "building.2")
+                                Spacer()
+                                Text(brandName)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        ForEach(store.cloudStores) { s in
+                            HStack {
+                                Button {
+                                    guard s.storeId != store.cloudStore?.storeId else { return }
+                                    Task {
+                                        let r = await store.cloudSwitchStore(storeId: s.storeId)
+                                        if r.ok {
+                                            account.storeName = store.cloudStore?.name ?? account.storeName
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: s.storeId == store.cloudStore?.storeId ? "checkmark.circle.fill" : "storefront")
+                                            .foregroundStyle(s.storeId == store.cloudStore?.storeId ? AppTheme.brand(for: scheme) : .secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(s.name)
+                                                .foregroundStyle(.primary)
+                                            if !s.isActive {
+                                                Text("已停用")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.red)
+                                            }
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if store.hasCloudPermission("brandManage") && s.storeId != store.cloudStore?.storeId {
+                                    Button(s.isActive ? "停用" : "恢复") {
+                                        let nextStatus = s.isActive ? "archived" : "active"
+                                        Task { _ = await store.cloudUpdateStoreStatus(storeId: s.storeId, status: nextStatus) }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(s.isActive ? Color.orange : Color.green)
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                        if store.hasCloudPermission("storeCreate") {
+                            Button {
+                                showCreateStoreSheet = true
+                            } label: {
+                                Label("新建门店", systemImage: "plus.circle")
+                            }
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+
+                if store.isCloudSignedIn, store.hasCloudPermission("memberManage"), let user = store.cloudUser {
                     Section("成员与角色管理") {
                         Button {
                             showCreateMemberSheet = true
                         } label: {
                             Label("新增成员 / 角色账号", systemImage: "person.badge.plus")
+                        }
+
+                        if store.isCloudBrandOwner {
+                            Button {
+                                showTransferOwnerSheet = true
+                            } label: {
+                                Label("转移品牌总账号", systemImage: "arrow.left.arrow.right.circle")
+                            }
                         }
 
                         Button {
@@ -466,6 +545,14 @@ struct AccountEditorSheet: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background((m.isOwner ? AppTheme.brand(for: scheme) : Color.secondary).opacity(0.14), in: Capsule())
+                                        if m.overrideCount > 0 {
+                                            Text("自定义 \(m.overrideCount)")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(AppTheme.brand(for: scheme).opacity(0.12), in: Capsule())
+                                        }
                                         if !m.active {
                                             Text("已停用")
                                                 .font(.caption2)
@@ -476,17 +563,34 @@ struct AccountEditorSheet: View {
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
-                                    if m.userId != user.userId {
+                                    if m.userId != user.userId && !m.isBrandOwner {
                                         HStack(spacing: 12) {
-                                            Button(m.isOwner ? "设为只读" : "设为店长") {
-                                                let nextRole = m.isOwner ? "viewer" : "owner"
-                                                Task {
-                                                    let r = await store.cloudUpdateMember(userId: m.userId, role: nextRole)
-                                                    memberStatusMsg = (r.ok, r.message)
-                                                    if r.ok { await refreshMembers() }
+                                            Menu {
+                                                ForEach(["owner", "manager", "staff", "viewer"], id: \.self) { roleKey in
+                                                    Button {
+                                                        Task {
+                                                            let r = await store.cloudUpdateMember(userId: m.userId, role: roleKey)
+                                                            memberStatusMsg = (r.ok, r.message)
+                                                            if r.ok { await refreshMembers() }
+                                                        }
+                                                    } label: {
+                                                        if m.role == roleKey {
+                                                            Label(ShopStore.cloudRoleLabel(roleKey), systemImage: "checkmark")
+                                                        } else {
+                                                            Text(ShopStore.cloudRoleLabel(roleKey))
+                                                        }
+                                                    }
                                                 }
+                                            } label: {
+                                                Text("调整角色")
+                                                    .font(.caption)
+                                            }
+
+                                            Button("权限") {
+                                                permEditMember = m
                                             }
                                             .font(.caption)
+                                            .foregroundStyle(AppTheme.brand(for: scheme))
                                             .buttonStyle(.borderless)
 
                                             Button(m.active ? "停用" : "启用") {
@@ -544,7 +648,7 @@ struct AccountEditorSheet: View {
                                 _ = await store.cloudUpdateProfile(displayName: nextName, phone: nextPhone)
                             }
                         }
-                        if store.isCloudSignedIn && store.isCloudOwner && !nextStoreName.isEmpty && nextStoreName != oldCloudStoreName {
+                        if store.isCloudSignedIn && store.hasCloudPermission("storeManage") && !nextStoreName.isEmpty && nextStoreName != oldCloudStoreName {
                             Task {
                                 _ = await store.cloudUpdateStoreName(nextStoreName)
                             }
@@ -554,8 +658,11 @@ struct AccountEditorSheet: View {
                 }
             }
             .onAppear {
-                if store.isCloudSignedIn && store.isCloudOwner {
-                    Task { await refreshMembers() }
+                if store.isCloudSignedIn {
+                    Task { _ = await store.cloudListMyStores() }
+                    if store.hasCloudPermission("memberManage") {
+                        Task { await refreshMembers() }
+                    }
                 }
             }
             .onChange(of: pickedAvatar) { _, item in
@@ -570,6 +677,34 @@ struct AccountEditorSheet: View {
             .sheet(isPresented: $showCreateMemberSheet) {
                 CloudCreateMemberSheet {
                     Task { await refreshMembers() }
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(item: $permEditMember) { member in
+                CloudMemberPermissionsSheet(member: member) {
+                    Task { await refreshMembers() }
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showCreateStoreSheet) {
+                CloudCreateStoreSheet {
+                    account.storeName = store.cloudStore?.name ?? account.storeName
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showTransferOwnerSheet) {
+                CloudTransferBrandOwnerSheet {
+                    Task { await refreshMembers() }
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showDeleteAccountSheet) {
+                CloudDeleteAccountSheet {
+                    dismiss()
                 }
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
@@ -673,7 +808,7 @@ struct PrinterSettingsSheet: View {
     @State private var testResult: (ok: Bool, message: String)? = nil
 
     private var canEditBinding: Bool {
-        !store.isCloudSignedIn || store.isCloudOwner
+        !store.isCloudSignedIn || store.hasCloudPermission("printerBind")
     }
 
     private var hasDirectCreds: Bool {
@@ -738,8 +873,8 @@ struct PrinterSettingsSheet: View {
                         }
                     }
                 } footer: {
-                    if store.isCloudSignedIn && !store.isCloudOwner {
-                        Text("当前为只读成员，仅可查询状态与发送打印任务；绑定或修改节点需由店长操作。")
+                    if store.isCloudSignedIn && !store.hasCloudPermission("printerBind") {
+                        Text("当前账号无绑定权限，仅可查询状态与发送打印任务；绑定或修改节点需由店长或总账号操作。")
                     } else {
                         Text("开发者账号与密钥已托管于云端，无需在此填写；首次使用请填入机身背面的 SN 与 KEY 点击「绑定并测试」。")
                     }
@@ -786,7 +921,7 @@ struct PrinterSettingsSheet: View {
                 }
 
                 Section {
-                    if store.isCloudSignedIn && store.isCloudOwner {
+                    if store.isCloudSignedIn && store.hasCloudPermission("printerBind") {
                         Button {
                             runBindAndTest()
                         } label: {
@@ -806,7 +941,7 @@ struct PrinterSettingsSheet: View {
                     } label: {
                         HStack {
                             Label("测试连接（查询状态）", systemImage: "wifi")
-                            if isTesting && (!store.isCloudOwner || bindKey.isEmpty) {
+                            if isTesting && (!store.hasCloudPermission("printerBind") || bindKey.isEmpty) {
                                 Spacer()
                                 ProgressView()
                             }

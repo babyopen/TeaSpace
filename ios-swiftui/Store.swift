@@ -300,10 +300,13 @@ final class ShopStore: ObservableObject {
     /// 备料份量选择 { [docId]: size }，供列表与 AI 助手共享
     @Published var selectedPortions: [String: String] = [:]
 
-    // MARK: - CloudBase V2 云同步状态
+    // MARK: - CloudBase V3 多门店云同步状态
     @Published var cloudConfig: CloudSyncConfig = CloudSyncConfig()
+    @Published var cloudBrand: CloudBrandInfo? = nil
     @Published var cloudUser: CloudUser? = nil
     @Published var cloudStore: CloudStoreInfo? = nil
+    @Published var cloudStores: [CloudStoreInfo] = []
+    @Published var cloudPermissions: [String] = []
     @Published var cloudSyncBusy: Bool = false
     @Published var offlineGuestMode: Bool = false
     @Published var cloudOfflineBanner: String? = nil
@@ -1852,8 +1855,8 @@ final class ShopStore: ObservableObject {
         guard isCloudSignedIn else {
             return (false, "请先登录门店账号后再绑定打印机", false)
         }
-        guard isCloudOwner else {
-            return (false, "仅店长可绑定或修改打印机", false)
+        guard hasCloudPermission("printerBind") else {
+            return (false, "无绑定或修改打印机权限", false)
         }
         let cleanSn = sn.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -329,10 +329,11 @@ struct ProfileView: View {
 
                     // 数据管理
                     profileSection("数据管理") {
-                        if store.isCloudSignedIn, let u = store.cloudUser {
+                        if store.isCloudSignedIn {
                             let lastSync = store.cloudConfig.lastSyncAt
                             let pending = store.cloudConfig.hasPendingPush ? " · 待同步" : ""
-                            let subtitle = "v\(store.cloudConfig.dataVersion) · \(lastSync.isEmpty ? "尚未同步" : lastSync)\(pending)"
+                            let verLabel = "品牌 v\(store.cloudConfig.brandRev ?? 0) · 门店 v\(store.cloudConfig.storeRev ?? store.cloudConfig.dataVersion)"
+                            let subtitle = "\(verLabel) · \(lastSync.isEmpty ? "尚未同步" : lastSync)\(pending)"
                             HStack(spacing: 12) {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                                     .font(.system(size: 16, weight: .semibold))
@@ -355,7 +356,7 @@ struct ProfileView: View {
                                 Button {
                                     Task {
                                         let pullRes = await store.cloudIncrementalPull()
-                                        if pullRes.ok && u.isOwner {
+                                        if pullRes.ok && !store.isCloudReadOnly {
                                             let pushRes = await store.cloudIncrementalPush()
                                             if pushRes.conflictCount > 0 {
                                                 conflictRemoteVersion = store.cloudConfig.conflictVersion
@@ -386,7 +387,7 @@ struct ProfileView: View {
                                     } label: {
                                         Label("立即拉取云端增量", systemImage: "icloud.and.arrow.down")
                                     }
-                                    if u.isOwner {
+                                    if !store.isCloudReadOnly {
                                         Button {
                                             Task {
                                                 let r = await store.cloudIncrementalPush()

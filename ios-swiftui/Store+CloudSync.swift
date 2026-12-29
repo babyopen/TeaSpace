@@ -64,11 +64,13 @@ struct CloudMember: Codable, Equatable, Identifiable {
     var scopeType: String?
     var scopeId: String?
     var storeName: String?
+    var permissionOverrides: [String: Bool]?
     var createdAt: String?
 
     var isBrandOwner: Bool { role == "brand_owner" }
     var isOwner: Bool { role == "brand_owner" || role == "owner" }
     var roleLabel: String { ShopStore.cloudRoleLabel(role) }
+    var overrideCount: Int { permissionOverrides?.count ?? 0 }
 }
 
 struct CloudSyncConfig: Codable, Equatable {
@@ -109,7 +111,7 @@ extension ShopStore {
     private static let cloudBrandCacheKey = "teaspace_cloud_brand_cache_v1"
     private static let cloudStoresCacheKey = "teaspace_cloud_stores_cache_v1"
 
-    static let cloudRoleLabels: [String: String] = [
+    nonisolated static let cloudRoleLabels: [String: String] = [
         "brand_owner": "总账号",
         "owner": "店长",
         "manager": "主管",
@@ -127,25 +129,33 @@ extension ShopStore {
         "ingredientSnippets", "stepSnippets"
     ]
     static let storeSettingKeys: Set<String> = [
-        "expiryWarningMinutes", "expiryWarningDays", "printer"
+        "expiryWarningMinutes", "expiryWarningDays",
+        "hiddenBrandRecipeIds", "hiddenBrandSopIds",
+        "printer"
     ]
     private static let userScopedSettingKeys: Set<String> = [
         "themeMode", "accentColor", "customBg", "ai", "ambientAnim"
     ]
     private static let syncedSettingKeys: Set<String> = brandSettingKeys.union(storeSettingKeys)
 
-    private static let cloudEntityMap: [(key: String, entityType: String)] = [
-        ("recipes", "recipe"),
-        ("inventory", "inventory"),
-        ("batches", "batch"),
-        ("sopDocs", "sopDoc"),
-        ("stocktakeLogs", "stocktakeLog")
+    private static let cloudEntityMap: [(key: String, entityType: String, originFilter: String?)] = [
+        ("recipes", "recipe", "brand"),
+        ("recipes", "storeRecipe", "store"),
+        ("sopDocs", "sopDoc", "brand"),
+        ("sopDocs", "storeSopDoc", "store"),
+        ("materialCatalog", "materialCatalog", nil),
+        ("inventory", "inventory", nil),
+        ("batches", "batch", nil),
+        ("stocktakeLogs", "stocktakeLog", nil)
     ]
 
     private static let cloudEntityScopeMap: [String: String] = [
         "recipe": "brand",
         "sopDoc": "brand",
+        "materialCatalog": "brand",
         "brand_settings": "brand",
+        "storeRecipe": "store",
+        "storeSopDoc": "store",
         "inventory": "store",
         "batch": "store",
         "stocktakeLog": "store",
@@ -155,7 +165,10 @@ extension ShopStore {
     private static let cloudEntityPermMap: [String: String] = [
         "recipe": "recipeWrite",
         "sopDoc": "sopWrite",
+        "materialCatalog": "brandSettingsWrite",
         "brand_settings": "brandSettingsWrite",
+        "storeRecipe": "storeRecipeWrite",
+        "storeSopDoc": "storeSopWrite",
         "inventory": "inventoryWrite",
         "batch": "batchWrite",
         "stocktakeLog": "stocktakeSubmit",
@@ -164,8 +177,85 @@ extension ShopStore {
 
     private static let writablePermissionKeys: [String] = [
         "recipeWrite", "sopWrite", "brandSettingsWrite",
+        "storeRecipeWrite", "storeSopWrite",
         "inventoryWrite", "batchWrite", "stocktakeSubmit", "storeSettingsManage"
     ]
+
+    nonisolated static let brandScopedPermissions: Set<String> = [
+        "brandManage", "storeCreate", "recipeWrite", "sopWrite", "brandSettingsWrite"
+    ]
+
+    nonisolated static let roleDefaultPermissions: [String: [String]] = [
+        "brand_owner": [
+            "brandManage", "storeCreate", "storeManage", "memberManage",
+            "recipeWrite", "sopWrite", "brandSettingsWrite",
+            "storeRecipeWrite", "storeSopWrite",
+            "inventoryWrite", "batchWrite", "stocktakeSubmit",
+            "printerBind", "labelPrint", "storeSettingsManage"
+        ],
+        "owner": [
+            "storeManage", "memberManage",
+            "storeRecipeWrite", "storeSopWrite",
+            "inventoryWrite", "batchWrite", "stocktakeSubmit",
+            "printerBind", "labelPrint", "storeSettingsManage"
+        ],
+        "manager": [
+            "inventoryWrite", "batchWrite", "stocktakeSubmit", "labelPrint"
+        ],
+        "staff": [
+            "batchWrite", "stocktakeSubmit", "labelPrint"
+        ],
+        "viewer": []
+    ]
+
+    nonisolated static let permissionMeta: [(key: String, label: String, scope: String)] = [
+        ("recipeWrite", "编辑总部配方", "brand"),
+        ("sopWrite", "编辑总部备料 / SOP", "brand"),
+        ("brandSettingsWrite", "总部设置与物料库", "brand"),
+        ("storeCreate", "创建新门店", "brand"),
+        ("brandManage", "品牌全局管理", "brand"),
+        ("storeRecipeWrite", "本店自建配方", "store"),
+        ("storeSopWrite", "本店自建备料 / SOP", "store"),
+        ("inventoryWrite", "编辑本店仓库", "store"),
+        ("batchWrite", "编辑本店效期", "store"),
+        ("stocktakeSubmit", "提交盘点记录", "store"),
+        ("printerBind", "绑定本店打印机", "store"),
+        ("labelPrint", "使用标签打印", "store"),
+        ("storeSettingsManage", "门店设置（含隐藏总部配方）", "store"),
+        ("storeManage", "修改门店信息", "store"),
+        ("memberManage", "管理本店成员", "store")
+    ]
+
+    nonisolated static func effectivePermissionSet(role: String, overrides: [String: Bool]?) -> Set<String> {
+        var set = Set(roleDefaultPermissions[role] ?? [])
+        if let overrides {
+            for (k, v) in overrides {
+                if v { set.insert(k) } else { set.remove(k) }
+            }
+        }
+        return set
+    }
+
+    func isBrandItemHidden(type: String, id: String) -> Bool {
+        let list = (type == "sop" ? state.settings.hiddenBrandSopIds : state.settings.hiddenBrandRecipeIds) ?? []
+        return list.contains(id)
+    }
+
+    func setBrandItemHidden(type: String, id: String, hidden: Bool) {
+        guard guardCloudWritable(hidden ? "隐藏总部条目" : "恢复总部条目", permKey: "storeSettingsManage") else { return }
+        var list = (type == "sop" ? state.settings.hiddenBrandSopIds : state.settings.hiddenBrandRecipeIds) ?? []
+        if hidden {
+            if !list.contains(id) { list.append(id) }
+        } else {
+            list.removeAll { $0 == id }
+        }
+        if type == "sop" {
+            state.settings.hiddenBrandSopIds = list
+        } else {
+            state.settings.hiddenBrandRecipeIds = list
+        }
+        saveNow()
+    }
 
     var isCloudSignedIn: Bool {
         guard let token = KeychainHelper.read(account: Self.cloudTokenAccount), !token.isEmpty else {
@@ -880,7 +970,7 @@ extension ShopStore {
         ])
         guard res.ok else { return (false, res.error) }
         _ = await cloudListMyStores()
-        let msg = status == "disabled" ? "门店已停用" : "门店已恢复营业"
+        let msg = (status == "archived" || status == "disabled") ? "门店已停用" : "门店已恢复营业"
         showToast(msg)
         return (true, msg)
     }
@@ -954,6 +1044,16 @@ extension ShopStore {
         return raw.compactMap { item in
             guard let userId = item["userId"] as? String,
                   let username = item["username"] as? String else { return nil }
+            var overrides: [String: Bool]? = nil
+            if let rawOv = item["permissions"] as? [String: Any], !rawOv.isEmpty {
+                var parsed: [String: Bool] = [:]
+                for (k, v) in rawOv {
+                    if let b = v as? Bool {
+                        parsed[k] = b
+                    }
+                }
+                if !parsed.isEmpty { overrides = parsed }
+            }
             return CloudMember(
                 userId: userId,
                 username: username,
@@ -963,6 +1063,7 @@ extension ShopStore {
                 scopeType: item["scopeType"] as? String,
                 scopeId: item["scopeId"] as? String,
                 storeName: item["storeName"] as? String,
+                permissionOverrides: overrides,
                 createdAt: item["createdAt"] as? String
             )
         }
@@ -995,7 +1096,8 @@ extension ShopStore {
         role: String? = nil,
         active: Bool? = nil,
         password: String? = nil,
-        storeId: String? = nil
+        storeId: String? = nil,
+        permissionOverrides: [String: Bool]? = nil
     ) async -> (ok: Bool, message: String) {
         guard hasCloudPermission("memberManage") else { return (false, "无权修改成员") }
         var body: [String: Any] = ["userId": userId]
@@ -1004,6 +1106,7 @@ extension ShopStore {
         if let active { body["active"] = active }
         if let password, !password.isEmpty { body["password"] = password }
         if let storeId, !storeId.isEmpty { body["storeId"] = storeId }
+        if let permissionOverrides { body["permissions"] = permissionOverrides }
         let res = await cloudPost(action: "updateMember", body: body)
         return (res.ok, res.ok ? "已更新成员" : res.error)
     }
@@ -1129,6 +1232,7 @@ extension ShopStore {
             "inventory": (obj["inventory"] as? [[String: Any]]) ?? [],
             "batches": (obj["batches"] as? [[String: Any]]) ?? [],
             "sopDocs": (obj["sopDocs"] as? [[String: Any]]) ?? [],
+            "materialCatalog": (obj["materialCatalog"] as? [[String: Any]]) ?? [],
             "stocktakeLogs": (obj["stocktakeLogs"] as? [[String: Any]]) ?? [],
             "settings": syncedSettings
         ]
@@ -1141,9 +1245,9 @@ extension ShopStore {
               var mergedObj = try? JSONSerialization.jsonObject(with: localData) as? [String: Any] else {
             return false
         }
-        for map in Self.cloudEntityMap {
-            if let arr = payload[map.key] {
-                mergedObj[map.key] = arr
+        for key in ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"] {
+            if let arr = payload[key] {
+                mergedObj[key] = arr
             }
         }
         if let remoteSettings = payload["settings"] as? [String: Any] {
@@ -1242,6 +1346,14 @@ extension ShopStore {
         return str
     }
 
+    private func filterItemsByOrigin(_ arr: [[String: Any]], originFilter: String?) -> [[String: Any]] {
+        guard let originFilter else { return arr }
+        return arr.filter { item in
+            let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+            return itemOrigin == originFilter
+        }
+    }
+
     private func computeIncrementalChanges(
         baseline: [String: Any]?,
         current: [String: Any],
@@ -1255,8 +1367,8 @@ extension ShopStore {
             if onlyPermitted, let perm = Self.cloudEntityPermMap[map.entityType], !hasCloudPermission(perm) {
                 continue
             }
-            let prevArr = (base[map.key] as? [[String: Any]]) ?? []
-            let curArr = (current[map.key] as? [[String: Any]]) ?? []
+            let prevArr = filterItemsByOrigin((base[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
+            let curArr = filterItemsByOrigin((current[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
             var prevById: [String: [String: Any]] = [:]
             var curById: [String: [String: Any]] = [:]
             for item in prevArr {
@@ -1332,6 +1444,13 @@ extension ShopStore {
         return changes
     }
 
+    private func stampedOriginData(_ data: [String: Any], originFilter: String?) -> [String: Any] {
+        guard let originFilter else { return data }
+        var copy = data
+        copy["origin"] = originFilter
+        return copy
+    }
+
     private func applyItemToBaselinePayload(
         _ baselinePayload: inout [String: Any],
         entityType: String,
@@ -1359,18 +1478,28 @@ extension ShopStore {
         }
         guard let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }) else { return }
         var arr = (baselinePayload[map.key] as? [[String: Any]]) ?? []
-        let idx = arr.firstIndex { ($0["id"] as? String) == itemId }
+        let idx = arr.firstIndex { item in
+            guard (item["id"] as? String) == itemId else { return false }
+            if let originFilter = map.originFilter {
+                let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                return itemOrigin == originFilter
+            }
+            return true
+        }
         if deleted {
             if let idx { arr.remove(at: idx) }
         } else if let data {
-            if let idx { arr[idx] = data } else { arr.insert(data, at: 0) }
+            let stamped = stampedOriginData(data, originFilter: map.originFilter)
+            if let idx { arr[idx] = stamped } else { arr.insert(stamped, at: 0) }
         }
         baselinePayload[map.key] = arr
     }
 
     private func emptyBaselinePayload() -> [String: Any] {
         var empty: [String: Any] = [:]
-        for map in Self.cloudEntityMap { empty[map.key] = [[String: Any]]() }
+        for key in ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"] {
+            empty[key] = [[String: Any]]()
+        }
         empty["settings"] = [String: Any]()
         return empty
     }
@@ -1387,8 +1516,6 @@ extension ShopStore {
         var changed = false
         var skippedDirtyCount = 0
         guard var draft = buildCloudPayload() else { return (false, itemRevs, baselinePayload, 0) }
-        var typeToKey: [String: String] = [:]
-        for map in Self.cloudEntityMap { typeToKey[map.entityType] = map.key }
 
         for row in items {
             guard let entityType = row["entityType"] as? String,
@@ -1424,16 +1551,24 @@ extension ShopStore {
                 }
                 continue
             }
-            guard let key = typeToKey[entityType] else { continue }
-            var arr = (draft[key] as? [[String: Any]]) ?? []
-            let idx = arr.firstIndex { ($0["id"] as? String) == itemId }
+            guard let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }) else { continue }
+            var arr = (draft[map.key] as? [[String: Any]]) ?? []
+            let idx = arr.firstIndex { item in
+                guard (item["id"] as? String) == itemId else { return false }
+                if let originFilter = map.originFilter {
+                    let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                    return itemOrigin == originFilter
+                }
+                return true
+            }
             if deleted {
                 if let idx { arr.remove(at: idx); changed = true }
             } else if let data {
-                if let idx { arr[idx] = data } else { arr.insert(data, at: 0) }
+                let stamped = stampedOriginData(data, originFilter: map.originFilter)
+                if let idx { arr[idx] = stamped } else { arr.insert(stamped, at: 0) }
                 changed = true
             }
-            draft[key] = arr
+            draft[map.key] = arr
         }
 
         if changed {
