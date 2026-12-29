@@ -1,6 +1,6 @@
 # TeaSpace PRD 与需求规格（V4.0）
 
-- 基线版本：`v3.25`（`package.json`: `3.25.0`，构建日期 `2026-12-29`）
+- 基线版本：`v3.26`（`package.json`: `3.26.0`，构建日期 `2026-12-30`）
 - 关联约束：[`PROJECT_RULES.md`](../PROJECT_RULES.md)、[`DESIGN_GUIDELINES.md`](../DESIGN_GUIDELINES.md)
 - 事实源索引：[`manifest.yaml`](./manifest.yaml)
 
