@@ -38,6 +38,7 @@ targets:
       - path: .
         excludes:
           - "Components/**"
+          - "Services/**"
           - "Views/**"
           - "Tests/**"
           - Resources/**
@@ -49,6 +50,8 @@ targets:
         name: App
       - path: Components
         name: Components
+      - path: Services
+        name: Services
       - path: Views
         name: Views
       - path: Resources/Assets.xcassets

@@ -278,10 +278,10 @@ tasks:
     status: "completed"
     depends_on: ["TASK-002"]
   - id: "TASK-006"
-    title: "iOS 大文件垂直切片拆分（计划已归档，待 Xcode 基线通过后实施）"
+    title: "iOS 大文件垂直切片拆分（已完成切片 1：Services/CategoryService.swift）"
     requirement_ids: ["REQ-001", "REQ-002", "REQ-008"]
     platform: "ios"
-    status: "planned"
+    status: "in_progress"
     depends_on: ["TASK-005"]
   - id: "TASK-007"
     title: "Android 路线决策与规范化落地（ADR-004）"

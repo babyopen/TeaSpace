@@ -86,4 +86,41 @@ final class TeaSpaceCoreTests: XCTestCase {
         XCTAssertEqual(decoded.settings.ai.replyMode, "auto")
         XCTAssertEqual(decoded.settings.printer.regionValue, "cn")
     }
+
+    // MARK: - CategoryService
+
+    func testCategoryMergeDeduplicatesAndPreservesOrder() {
+        let merged = CategoryService.mergeCategories(
+            configured: [" 奶茶系列 ", "", "果茶系列", "奶茶系列"],
+            used: ["果茶系列", "  限定季 ", "   ", "咖啡系列"]
+        )
+        XCTAssertEqual(merged, ["奶茶系列", "果茶系列", "限定季", "咖啡系列"])
+    }
+
+    func testCategoryAddHandlesEmptyAndDuplicate() {
+        XCTAssertEqual(CategoryService.add("   ", to: ["奶茶"]), .empty)
+        XCTAssertEqual(CategoryService.add(" 奶茶 ", to: ["奶茶"]), .duplicate("奶茶"))
+        XCTAssertEqual(CategoryService.add(" 果茶 ", to: ["奶茶"]), .added(["奶茶", "果茶"], name: "果茶"))
+    }
+
+    func testCategoryRenameAndDeleteEdgeCases() {
+        XCTAssertEqual(
+            CategoryService.rename(from: "奶茶", to: "鲜奶茶", in: ["奶茶", "果茶"]),
+            .renamed(["鲜奶茶", "果茶"], oldName: "奶茶", newName: "鲜奶茶")
+        )
+        XCTAssertEqual(CategoryService.rename(from: "奶茶", to: "果茶", in: ["奶茶", "果茶"]), .duplicate("果茶"))
+        XCTAssertEqual(CategoryService.rename(from: "奶茶", to: "奶茶", in: ["奶茶", "果茶"]), .unchanged)
+        XCTAssertEqual(CategoryService.rename(from: "不存在", to: "新类", in: ["奶茶", "果茶"]), .notFound)
+
+        XCTAssertEqual(CategoryService.delete("奶茶", from: ["奶茶"]), .lastCategory)
+        XCTAssertEqual(
+            CategoryService.delete("奶茶", from: ["奶茶", "果茶", "冰沙"]),
+            .deleted(["果茶", "冰沙"], target: "奶茶", fallback: "果茶")
+        )
+    }
+
+    func testCategoryMoveReordersCorrectly() {
+        let moved = CategoryService.move(from: IndexSet(integer: 0), to: 3, in: ["奶茶", "果茶", "冰沙"])
+        XCTAssertEqual(moved, ["果茶", "冰沙", "奶茶"])
+    }
 }

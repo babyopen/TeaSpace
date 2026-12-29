@@ -1424,94 +1424,74 @@ final class ShopStore: ObservableObject {
             configured = state.settings.prepCategories
             used = state.sopDocs.map(\.category)
         }
-        var seen = Set<String>()
-        var result: [String] = []
-        for raw in configured {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-            result.append(trimmed)
-        }
-        for raw in used {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-            result.append(trimmed)
-        }
-        return result
+        return CategoryService.mergeCategories(configured: configured, used: used)
     }
 
     func addCategory(_ name: String, domain: CategoryDomain) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var list = categories(for: domain)
-        guard !list.contains(trimmed) else {
-            showToast("分类「\(trimmed)」已存在", isError: true)
+        switch CategoryService.add(name, to: categories(for: domain)) {
+        case .empty:
             return
+        case .duplicate(let dup):
+            showToast("分类「\(dup)」已存在", isError: true)
+        case .added(let updated, let addedName):
+            setCategories(updated, domain: domain)
+            showToast("已新增分类「\(addedName)」")
         }
-        list.append(trimmed)
-        setCategories(list, domain: domain)
-        showToast("已新增分类「\(trimmed)」")
     }
 
     func renameCategory(from oldName: String, to newName: String, domain: CategoryDomain) {
-        let oldTrimmed = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !oldTrimmed.isEmpty, !trimmed.isEmpty, trimmed != oldTrimmed else { return }
-        var list = categories(for: domain)
-        guard !list.contains(trimmed) else {
-            showToast("分类「\(trimmed)」已存在", isError: true)
+        switch CategoryService.rename(from: oldName, to: newName, in: categories(for: domain)) {
+        case .unchanged, .notFound:
             return
+        case .duplicate(let dup):
+            showToast("分类「\(dup)」已存在", isError: true)
+        case .renamed(let updated, let oldTrimmed, let trimmed):
+            setCategories(updated, domain: domain)
+            switch domain {
+            case .recipe:
+                for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
+                    state.recipes[i].category = trimmed
+                }
+            case .inventory:
+                for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
+                    state.inventory[i].category = trimmed
+                }
+            case .prep:
+                for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
+                    state.sopDocs[i].category = trimmed
+                }
+            }
+            showToast("已重命名为「\(trimmed)」")
         }
-        guard let idx = list.firstIndex(of: oldTrimmed) else { return }
-        list[idx] = trimmed
-        setCategories(list, domain: domain)
-        switch domain {
-        case .recipe:
-            for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
-                state.recipes[i].category = trimmed
-            }
-        case .inventory:
-            for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
-                state.inventory[i].category = trimmed
-            }
-        case .prep:
-            for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
-                state.sopDocs[i].category = trimmed
-            }
-        }
-        showToast("已重命名为「\(trimmed)」")
     }
 
     func deleteCategory(_ name: String, domain: CategoryDomain) {
-        let target = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var list = categories(for: domain)
-        guard list.count > 1 else {
+        switch CategoryService.delete(name, from: categories(for: domain)) {
+        case .lastCategory:
             showToast("至少保留一个分类", isError: true)
-            return
+        case .deleted(let updated, let target, let fallback):
+            setCategories(updated, domain: domain)
+            switch domain {
+            case .recipe:
+                for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
+                    state.recipes[i].category = fallback
+                }
+            case .inventory:
+                for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
+                    state.inventory[i].category = fallback
+                }
+            case .prep:
+                for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
+                    state.sopDocs[i].category = fallback
+                }
+            }
+            showToast("已删除分类，原数据已迁至「\(fallback)」")
         }
-        list.removeAll { $0 == target }
-        let fallback = list[0]
-        setCategories(list, domain: domain)
-        switch domain {
-        case .recipe:
-            for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
-                state.recipes[i].category = fallback
-            }
-        case .inventory:
-            for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
-                state.inventory[i].category = fallback
-            }
-        case .prep:
-            for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
-                state.sopDocs[i].category = fallback
-            }
-        }
-        showToast("已删除分类，原数据已迁至「\(fallback)」")
     }
 
     func moveCategories(from source: IndexSet, to destination: Int, domain: CategoryDomain) {
-        var list = categories(for: domain)
-        list.move(fromOffsets: source, toOffset: destination)
-        setCategories(list, domain: domain)
+        let updated = CategoryService.move(from: source, to: destination, in: categories(for: domain))
+        setCategories(updated, domain: domain)
     }
 
     private func setCategories(_ list: [String], domain: CategoryDomain) {
