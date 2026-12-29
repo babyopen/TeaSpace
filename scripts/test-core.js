@@ -368,7 +368,8 @@
     });
 
     test('cloud-sync computeCloudSyncChanges handles >500 items, deletes, and baseRev', () => {
-      assertEq(CLOUD_SYNC_BATCH_SIZE, 500, 'batch size matches backend limit');
+      assertEq(CLOUD_SYNC_PULL_BATCH_SIZE, 100, 'pull batch size tuned for 3s function timeout');
+      assertEq(CLOUD_SYNC_PUSH_BATCH_SIZE, 25, 'push batch size tuned for 3s function timeout');
       const base = createEmptyCloudBaselinePayload();
       base.recipes.push({ id: 'r_del', name: '待删配方', category: '奶茶系列' });
       base.recipes.push({ id: 'r_upd', name: '旧名', category: '奶茶系列' });
@@ -385,7 +386,7 @@
       assertEq(delCh.deleted, true, 'delete flag set');
       assertEq(delCh.baseRev, 4, 'delete carries baseRev');
       assertEq(updCh.baseRev, 7, 'update carries baseRev');
-      assertEq(Math.ceil(changes.length / CLOUD_SYNC_BATCH_SIZE), 2, 'splits into 2 batches');
+      assertEq(Math.ceil(changes.length / CLOUD_SYNC_PUSH_BATCH_SIZE), 21, 'splits into 21 batches of 25');
     });
 
     test('cloud-sync applyCloudIncrementalItems skips dirty local items and advances only applied', () => {
