@@ -29,6 +29,7 @@ struct ProfileView: View {
     @State private var showResetConfirm = false
     @State private var showAbout = false
     @State private var showUpdateSheet = false
+    @State private var showMaterialCatalogSheet = false
     @State private var pickedPhoto: PhotosPickerItem?
 
     private let warnOptions: [(label: String, minutes: Int)] = [
@@ -315,6 +316,16 @@ struct ProfileView: View {
                     menuRow(icon: "tray.full", color: .indigo, title: "备料设置 · 分类管理") {
                         activeCategoryDomain = CategoryDomainSheet(domain: .prep, title: "备料分类管理")
                     }
+                    if store.isCloudSignedIn && store.hasCloudPermission("brandSettingsWrite") {
+                        menuRow(
+                            icon: "shippingbox.and.arrow.backward",
+                            color: .cyan,
+                            title: "总部物料库",
+                            badge: "\((store.state.materialCatalog ?? []).count) 项"
+                        ) {
+                            showMaterialCatalogSheet = true
+                        }
+                    }
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -577,6 +588,10 @@ struct ProfileView: View {
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
         }
+        .sheet(isPresented: $showMaterialCatalogSheet) {
+            MaterialCatalogManagerSheet()
+                .environmentObject(store)
+        }
         .sheet(isPresented: $showUpdateSheet) {
             AppUpdateSheet()
                 .presentationDetents([.medium, .large])
@@ -805,3 +820,142 @@ private struct JSONDocumentPicker: UIViewControllerRepresentable {
 
 
 
+
+
+private struct MaterialCatalogManagerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ShopStore
+
+    @State private var name = ""
+    @State private var category = ""
+    @State private var unit = "袋"
+    @State private var spec = ""
+    @State private var shelfLife = ""
+    @State private var minQtyText = "3"
+    @State private var note = ""
+
+    private var catalog: [MaterialCatalogItem] {
+        store.state.materialCatalog ?? []
+    }
+
+    private var categories: [String] {
+        let list = store.inventoryCategories
+        return list.isEmpty ? ["小料"] : list
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("新增总部标准物料") {
+                    TextField("物料名称 *", text: $name)
+                    Picker("分类", selection: $category) {
+                        ForEach(categories, id: \.self) { cat in
+                            Text(cat).tag(cat)
+                        }
+                    }
+                    TextField("单位（如：袋/瓶/盒）", text: $unit)
+                    TextField("规格（选填）", text: $spec)
+                    TextField("保质期（选填）", text: $shelfLife)
+                    HStack {
+                        Text("建议预警值")
+                        Spacer()
+                        TextField("3", text: $minQtyText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    TextField("备注（选填）", text: $note)
+                    Button {
+                        addItem()
+                    } label: {
+                        Text("添加到总部物料库")
+                            .frame(maxWidth: .infinity)
+                            .fontWeight(.semibold)
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Section("已维护物料（\(catalog.count)）") {
+                    if catalog.isEmpty {
+                        Text("暂无标准物料。添加后，各门店可在仓库中一键拉取与导入。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(catalog) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(item.name)
+                                        .font(.body.weight(.semibold))
+                                    Spacer()
+                                    Text(item.category)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(.secondary.opacity(0.14), in: Capsule())
+                                }
+                                Text(metaLine(for: item))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .onDelete(perform: deleteItems)
+                    }
+                }
+            }
+            .navigationTitle("总部物料库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                if category.isEmpty {
+                    category = categories.first ?? "小料"
+                }
+            }
+        }
+    }
+
+    private func metaLine(for item: MaterialCatalogItem) -> String {
+        var parts = ["单位：\(item.unit.isEmpty ? "袋" : item.unit)"]
+        if !item.spec.isEmpty { parts.append("规格：\(item.spec)") }
+        if !item.shelfLife.isEmpty { parts.append("保质期：\(item.shelfLife)") }
+        if item.minQty > 0 {
+            let q = item.minQty.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(item.minQty)) : String(item.minQty)
+            parts.append("预警≤\(q)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func addItem() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let newItem = MaterialCatalogItem(
+            id: "mc_\(UUID().uuidString.prefix(8))",
+            name: trimmed,
+            category: category.isEmpty ? (categories.first ?? "小料") : category,
+            unit: unit.trimmingCharacters(in: .whitespaces).isEmpty ? "袋" : unit.trimmingCharacters(in: .whitespaces),
+            spec: spec.trimmingCharacters(in: .whitespaces),
+            shelfLife: shelfLife.trimmingCharacters(in: .whitespaces),
+            minQty: max(0, Double(minQtyText) ?? 0),
+            note: note.trimmingCharacters(in: .whitespaces)
+        )
+        var list = store.state.materialCatalog ?? []
+        list.insert(newItem, at: 0)
+        store.state.materialCatalog = list
+        store.saveNow(triggerCloudPush: true)
+        name = ""
+        spec = ""
+        shelfLife = ""
+        note = ""
+        store.showToast("已添加到总部物料库：\(trimmed)")
+    }
+
+    private func deleteItems(at offsets: IndexSet) {
+        var list = store.state.materialCatalog ?? []
+        list.remove(atOffsets: offsets)
+        store.state.materialCatalog = list
+        store.saveNow(triggerCloudPush: true)
+        store.showToast("已删除总部物料")
+    }
+}

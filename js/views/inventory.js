@@ -482,6 +482,20 @@
             </button>
           </div>
           ${(() => {
+            const catList = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
+            const signed = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+            if (catList.length === 0 && !signed) return '';
+            const label = catList.length > 0
+              ? `一键批量导入总部物料（${catList.length} 项）`
+              : '同步并批量导入总部物料';
+            return `
+              <button type="button" data-action="batch-import-material-catalog" class="col-span-2 btn-tap card glass px-3 py-2.5 flex items-center justify-center gap-1.5 text-[13px] font-semibold" style="color: var(--accent-deep);">
+                <i data-lucide="package-plus" class="w-4 h-4"></i>
+                <span>${escapeHtml(label)}</span>
+              </button>
+            `;
+          })()}
+          ${(() => {
             const draft = loadStocktakeDraft();
             if (!draft) return '';
             const dc = countStocktakeDraftEntries(draft);

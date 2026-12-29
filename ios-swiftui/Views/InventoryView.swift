@@ -661,6 +661,7 @@ struct InventoryView: View {
 
 struct InventoryEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ShopStore
 
     let existing: InventoryItem?
     let categories: [String]
@@ -672,6 +673,12 @@ struct InventoryEditorSheet: View {
     @State private var qtyText: String
     @State private var unit: String
     @State private var minQtyText: String
+    @State private var showCatalogPicker = false
+    @State private var isSyncingCatalog = false
+
+    private var materialCatalog: [MaterialCatalogItem] {
+        store.state.materialCatalog ?? []
+    }
     
 
     private var isDirty: Bool {
@@ -686,10 +693,14 @@ struct InventoryEditorSheet: View {
     }
 
     private var displayCategories: [String] {
-        if let existing, !existing.category.isEmpty, !categories.contains(existing.category) {
-            return [existing.category] + categories
+        var list = categories.isEmpty ? ["小料"] : categories
+        if let existing, !existing.category.isEmpty, !list.contains(existing.category) {
+            list.insert(existing.category, at: 0)
         }
-        return categories.isEmpty ? ["小料"] : categories
+        if !category.isEmpty, !list.contains(category) {
+            list.insert(category, at: 0)
+        }
+        return list
     }
 
     init(
@@ -729,6 +740,47 @@ struct InventoryEditorSheet: View {
             onSave: submitSave,
             onDelete: existing.map { item in { onDelete(item.id) } }
         ) {
+                if existing == nil && (!materialCatalog.isEmpty || store.isCloudSignedIn) {
+                    Section("总部物料库") {
+                        if !materialCatalog.isEmpty {
+                            Button {
+                                showCatalogPicker = true
+                            } label: {
+                                HStack {
+                                    Label("从总部物料库获取参数", systemImage: "shippingbox.and.arrow.backward")
+                                        .font(.subheadline.weight(.medium))
+                                    Spacer()
+                                    Text("\(materialCatalog.count) 项")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        } else {
+                            Button {
+                                syncCatalogFromCloud()
+                            } label: {
+                                HStack {
+                                    if isSyncingCatalog {
+                                        ProgressView()
+                                            .scaleEffect(0.85)
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                    }
+                                    Text(isSyncingCatalog ? "正在同步总部物料…" : "暂无本地总部物料 · 点击同步")
+                                        .font(.subheadline)
+                                    Spacer()
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                            .disabled(isSyncingCatalog)
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+
                 Section("原料信息") {
                     TextField("原料名称 *", text: $name)
                     Picker("分类", selection: $category) {
@@ -758,6 +810,46 @@ struct InventoryEditorSheet: View {
                 }
 
                 .glassSheetRowBackground()
+        }
+        .sheet(isPresented: $showCatalogPicker) {
+            MaterialCatalogPickerSheet { mat in
+                applyCatalogItem(mat)
+            }
+            .environmentObject(store)
+        }
+    }
+
+    private func applyCatalogItem(_ mat: MaterialCatalogItem) {
+        name = mat.name
+        unit = mat.unit.trimmingCharacters(in: .whitespaces).isEmpty ? "袋" : mat.unit
+        if !mat.category.trimmingCharacters(in: .whitespaces).isEmpty {
+            category = mat.category
+        }
+        if mat.minQty.truncatingRemainder(dividingBy: 1) == 0 {
+            minQtyText = String(Int(mat.minQty))
+        } else {
+            minQtyText = String(mat.minQty)
+        }
+        store.showToast("已填入「\(mat.name)」参数")
+    }
+
+    private func syncCatalogFromCloud() {
+        guard !isSyncingCatalog else { return }
+        Task {
+            isSyncingCatalog = true
+            defer { isSyncingCatalog = false }
+            let res = await store.cloudIncrementalPull(silent: true, preferRemote: true)
+            if !res.ok {
+                store.showToast(res.message.isEmpty ? "同步总部物料失败，请重试" : res.message, isError: true)
+                return
+            }
+            let cnt = (store.state.materialCatalog ?? []).count
+            if cnt > 0 {
+                store.showToast("已同步总部物料库（共 \(cnt) 项）")
+                showCatalogPicker = true
+            } else {
+                store.showToast("同步完成，云端总部物料库暂无数据")
+            }
         }
     }
 
@@ -1334,6 +1426,146 @@ private struct StocktakeHistorySheet: View {
         } message: {
             if let target = pendingDelete {
                 Text("\(target.savedAt) · \(target.scopeLabel)")
+            }
+        }
+    }
+}
+
+
+private struct MaterialCatalogPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ShopStore
+
+    let onSelect: (MaterialCatalogItem) -> Void
+
+    @State private var searchText = ""
+    @State private var isSyncing = false
+
+    private var filteredItems: [MaterialCatalogItem] {
+        let all = store.state.materialCatalog ?? []
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter {
+            $0.name.lowercased().contains(q)
+                || $0.category.lowercased().contains(q)
+                || $0.spec.lowercased().contains(q)
+                || $0.note.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if filteredItems.isEmpty {
+                    ContentUnavailableView {
+                        Label(
+                            searchText.isEmpty ? "暂无总部标准物料" : "未找到匹配物料",
+                            systemImage: "shippingbox"
+                        )
+                    } description: {
+                        Text(searchText.isEmpty ? "确认总部已推送物料库后，可点击下方按钮重新拉取。" : "请尝试其他关键词搜索。")
+                    } actions: {
+                        if searchText.isEmpty && store.isCloudSignedIn {
+                            Button {
+                                refreshCatalog()
+                            } label: {
+                                if isSyncing {
+                                    ProgressView()
+                                } else {
+                                    Text("从云端同步")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isSyncing)
+                        }
+                    }
+                } else {
+                    List(filteredItems) { item in
+                        Button {
+                            onSelect(item)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(metaLine(for: item))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if !item.note.trimmingCharacters(in: .whitespaces).isEmpty {
+                                        Text(item.note)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Text("填入")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.tint.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.tint)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("从总部物料库获取")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "搜索物料名称、分类或规格")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if store.isCloudSignedIn {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            refreshCatalog()
+                        } label: {
+                            if isSyncing {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        .disabled(isSyncing)
+                        .accessibilityLabel("同步总部物料")
+                    }
+                }
+            }
+        }
+    }
+
+    private func metaLine(for item: MaterialCatalogItem) -> String {
+        var parts = [
+            item.category.isEmpty ? "其他" : item.category,
+            item.unit.isEmpty ? "袋" : item.unit
+        ]
+        if !item.spec.trimmingCharacters(in: .whitespaces).isEmpty {
+            parts.append(item.spec)
+        }
+        if !item.shelfLife.trimmingCharacters(in: .whitespaces).isEmpty {
+            parts.append("保质期 \(item.shelfLife)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func refreshCatalog() {
+        guard !isSyncing else { return }
+        Task {
+            isSyncing = true
+            defer { isSyncing = false }
+            let res = await store.cloudIncrementalPull(silent: true, preferRemote: true)
+            if !res.ok {
+                store.showToast(res.message.isEmpty ? "同步总部物料失败，请重试" : res.message, isError: true)
+            } else {
+                let cnt = (store.state.materialCatalog ?? []).count
+                store.showToast(cnt > 0 ? "已同步总部物料库（共 \(cnt) 项）" : "同步完成，云端总部物料库暂无数据")
             }
         }
     }

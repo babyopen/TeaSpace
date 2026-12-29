@@ -1238,6 +1238,69 @@
         }
       } else if (action === 'open-stocktake-history') {
         openStocktakeHistoryModal();
+      } else if (action === 'open-material-catalog') {
+        if (typeof openMaterialCatalogModal === 'function') openMaterialCatalogModal();
+      } else if (action === 'batch-import-material-catalog') {
+        const doImport = () => {
+          const catalog = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
+          if (!Array.isArray(catalog) || catalog.length === 0) {
+            showToast('云端总部物料库暂无可导入数据');
+            return;
+          }
+          const existingNames = new Set(
+            (Array.isArray(state.inventory) ? state.inventory : [])
+              .map(i => (typeof normalizeEntityName === 'function' ? normalizeEntityName(i && i.name) : String((i && i.name) || '').trim().toLowerCase()))
+              .filter(Boolean)
+          );
+          const toAdd = [];
+          let skipped = 0;
+          catalog.forEach(mat => {
+            const name = String((mat && mat.name) || '').trim();
+            if (!name) return;
+            const key = typeof normalizeEntityName === 'function' ? normalizeEntityName(name) : name.toLowerCase();
+            if (existingNames.has(key)) {
+              skipped += 1;
+              return;
+            }
+            existingNames.add(key);
+            toAdd.push({
+              id: createId('i'),
+              name,
+              category: String((mat && mat.category) || '').trim() || (getInventoryCategories()[0] || '小料'),
+              qty: 0,
+              unit: String((mat && mat.unit) || '').trim() || '袋',
+              minQty: Math.max(0, Number(mat && mat.minQty) || 0)
+            });
+          });
+          if (toAdd.length === 0) {
+            showToast(`总部物料均已在本店仓库中（跳过 ${skipped} 项）`);
+            return;
+          }
+          state.inventory = [...toAdd, ...(Array.isArray(state.inventory) ? state.inventory : [])];
+          saveState();
+          render();
+          showToast(`已导入 ${toAdd.length} 项总部物料（初始库存 0${skipped > 0 ? `，跳过重复 ${skipped} 项` : ''}）`);
+        };
+        const catalogNow = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
+        if (catalogNow.length === 0 && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof cloudIncrementalPull === 'function') {
+          btn.disabled = true;
+          btn.classList.add('opacity-60');
+          cloudIncrementalPull({ preferRemote: true })
+            .then((res) => {
+              if (!res || !res.ok) {
+                showToast((res && res.error) || '同步总部物料失败，请重试', true);
+                return;
+              }
+              doImport();
+            })
+            .catch(() => showToast('同步总部物料异常，请检查网络', true))
+            .finally(() => {
+              btn.disabled = false;
+              btn.classList.remove('opacity-60');
+            });
+        } else {
+          doImport();
+        }
       } else if (action === 'stocktake-cancel') {
         if (__stocktakeState && getStocktakeStats().counted > 0) {
           openConfirmDialog({
