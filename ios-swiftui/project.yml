@@ -65,6 +65,7 @@ targets:
       - target: TeaSpace
     settings:
       base:
+        PRODUCT_NAME: TeaSpaceTests
         PRODUCT_BUNDLE_IDENTIFIER: com.teaspace.app.tests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.9"
