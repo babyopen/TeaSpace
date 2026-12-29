@@ -123,4 +123,75 @@ final class TeaSpaceCoreTests: XCTestCase {
         let moved = CategoryService.move(from: IndexSet(integer: 0), to: 3, in: ["奶茶", "果茶", "冰沙"])
         XCTAssertEqual(moved, ["果茶", "冰沙", "奶茶"])
     }
+
+    // MARK: - BackupCodec
+
+    func testBackupCodecStripsSecretsOnExport() throws {
+        var state = ShopState.defaultState
+        state.settings.printer.ukey = "printer-secret"
+        state.settings.ai.apiKey = "ai-secret"
+        state.settings.customBg = "__store_bg__"
+
+        let exported = try XCTUnwrap(
+            BackupCodec.encode(
+                state: state,
+                includePrinterSecret: false,
+                includeCustomBg: true,
+                bgFileSentinel: "__store_bg__",
+                bgData: Data("fake".utf8)
+            )
+        )
+        let data = try XCTUnwrap(exported.data(using: .utf8))
+        guard case .full(let decoded) = try BackupCodec.parse(data).get() else {
+            return XCTFail("Expected full backup payload")
+        }
+        XCTAssertEqual(decoded.settings.printer.ukey, "")
+        XCTAssertEqual(decoded.settings.ai.apiKey, "")
+        XCTAssertTrue(decoded.settings.customBg.hasPrefix("data:image/jpeg;base64,"))
+    }
+
+    func testBackupCodecDetectsPartialModulesAndSanitizesInputs() throws {
+        let partialJSON = """
+        {
+          "_backupModules": [" recipes ", "batches"],
+          "recipes": [{ "id": "r1", "name": "模块测试饮品" }],
+          "settings": { "recipeCategories": ["果茶"] }
+        }
+        """
+        let data = try XCTUnwrap(partialJSON.data(using: .utf8))
+        guard case let .partial(modules, rootDict, settingsDict) = try BackupCodec.parse(data).get() else {
+            return XCTFail("Expected partial backup payload")
+        }
+        XCTAssertEqual(modules, Set(["recipes", "batches"]))
+        let recipes = BackupCodec.decodeValue(rootDict["recipes"], as: [Recipe].self)
+        XCTAssertEqual(recipes?.first?.name, "模块测试饮品")
+        XCTAssertEqual(settingsDict["recipeCategories"] as? [String], ["果茶"])
+
+        let insecureUrl = ["http", "://localhost/api"].joined()
+        XCTAssertEqual(
+            BackupCodec.sanitizePrinterApiUrl(insecureUrl),
+            BackupCodec.defaultFeieApiUrl
+        )
+        XCTAssertEqual(
+            BackupCodec.sanitizePrinterApiUrl(BackupCodec.defaultFeieApiUrl),
+            BackupCodec.defaultFeieApiUrl
+        )
+        XCTAssertEqual(BackupCodec.sanitizeCustomBg("not-a-data-uri"), "")
+        XCTAssertEqual(BackupCodec.sanitizeCustomBg("data:image/png;base64,abc"), "data:image/png;base64,abc")
+    }
+
+    func testBackupCodecRejectsOversizedAndInvalidData() {
+        let invalid = Data("not-json".utf8)
+        if case .failure(.invalidFormat) = BackupCodec.parse(invalid) {
+            // ok
+        } else {
+            XCTFail("Expected invalidFormat")
+        }
+        let oversized = Data(repeating: 0x41, count: 64)
+        if case .failure(.tooLarge) = BackupCodec.parse(oversized, maxBytes: 16) {
+            // ok
+        } else {
+            XCTFail("Expected tooLarge")
+        }
+    }
 }

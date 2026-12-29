@@ -76,6 +76,18 @@ function isValidUsername(u) {
   return /^[a-z0-9._@-]{3,40}$/.test(u);
 }
 
+function isDuplicateKeyError(err) {
+  if (!err) return false;
+  const code = String(err.code || err.errCode || (err.originalError && err.originalError.code) || '');
+  const msg = String(err.message || err.errMsg || (err.originalError && err.originalError.message) || '');
+  return (
+    code === '11000' ||
+    code === '23505' ||
+    code === 'DUPLICATE_KEY' ||
+    /E11000|23505|duplicate key|unique constraint/i.test(msg)
+  );
+}
+
 function normalizeEmail(raw) {
   return String(raw || '').trim().toLowerCase();
 }
@@ -558,6 +570,9 @@ exports.main = async (event) => {
           await db.collection('stores').doc(storeAddRes.id).remove().catch((rbErr) => {
             console.warn('[teaspace-api] registerOwner rollback store failed:', rbErr && rbErr.message ? rbErr.message : rbErr);
           });
+        }
+        if (isDuplicateKeyError(userAddErr)) {
+          return formatResponse({ ok: false, error: '该账号已存在，请更换账号或直接登录' }, 409, httpMode);
         }
         throw userAddErr;
       }
@@ -1362,7 +1377,14 @@ exports.main = async (event) => {
         createdAt: now,
         updatedAt: now
       };
-      await db.collection('users').add(userDoc);
+      try {
+        await db.collection('users').add(userDoc);
+      } catch (memberAddErr) {
+        if (isDuplicateKeyError(memberAddErr)) {
+          return formatResponse({ ok: false, error: '该账号已存在，请换一个账号名' }, 409, httpMode);
+        }
+        throw memberAddErr;
+      }
       return formatResponse({ ok: true, member: sanitizeUser(userDoc) }, 200, httpMode);
     }
 

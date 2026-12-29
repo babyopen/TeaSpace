@@ -440,15 +440,18 @@ final class ShopStore: ObservableObject {
 
     private func scheduleSave() {
         guard !isBootstrapping else { return }
+        // 在状态实际变更的当下捕获是否允许触发云端自动推送，
+        // 避免 220ms 异步延迟后 isApplyingCloudPull/suppressCloudAutoPush 已被重置导致误标 pendingPush
+        let shouldTriggerCloudPush = !isApplyingCloudPull && !suppressCloudAutoPush
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard let self, !Task.isCancelled else { return }
-            self.saveNow()
+            self.saveNow(triggerCloudPush: shouldTriggerCloudPush)
         }
     }
 
-    func saveNow() {
+    func saveNow(triggerCloudPush: Bool = true) {
         saveTask?.cancel()
         saveTask = nil
 
@@ -492,7 +495,9 @@ final class ShopStore: ObservableObject {
                 UserDefaults.standard.set(data, forKey: storageKey)
             }
         }
-        scheduleCloudAutoPush()
+        if triggerCloudPush {
+            scheduleCloudAutoPush()
+        }
     }
 
     func refreshCustomBgImage(from raw: String) {
@@ -1505,50 +1510,38 @@ final class ShopStore: ObservableObject {
     // MARK: - 备份导出 / 导入 / 合并 / 重置
 
     func exportJSONString(includePrinterSecret: Bool = false, includeCustomBg: Bool = true) -> String? {
-        var exportState = state
-        if !includePrinterSecret {
-            exportState.settings.printer.ukey = ""
-        }
-        exportState.settings.ai.apiKey = ""
-        if !includeCustomBg {
-            exportState.settings.customBg = ""
-        } else if exportState.settings.customBg == Self.bgFileSentinel,
-                  let fileData = Self.readBgData(storeId: activeStoreId) {
-            exportState.settings.customBg = "data:image/jpeg;base64,\(fileData.base64EncodedString())"
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(exportState) else { return nil }
-        return String(data: data, encoding: .utf8)
+        let bgData = (includeCustomBg && state.settings.customBg == Self.bgFileSentinel)
+            ? Self.readBgData(storeId: activeStoreId)
+            : nil
+        return BackupCodec.encode(
+            state: state,
+            includePrinterSecret: includePrinterSecret,
+            includeCustomBg: includeCustomBg,
+            bgFileSentinel: Self.bgFileSentinel,
+            bgData: bgData
+        )
     }
 
     func importJSON(_ data: Data, merge: Bool) -> Bool {
-        let maxImportBytes = 15 * 1024 * 1024
-        guard data.count <= maxImportBytes else {
+        let parsed: BackupCodec.ParsedPayload
+        switch BackupCodec.parse(data) {
+        case .failure(.tooLarge):
             showToast("备份文件过大（超过 15MB），请检查后重试", isError: true)
             return false
-        }
-        guard let rootDict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        case .failure(.invalidFormat):
             showToast("备份文件格式无效", isError: true)
             return false
+        case .success(let payload):
+            parsed = payload
         }
 
         let decoder = JSONDecoder()
         func decodeValue<T: Decodable>(_ obj: Any?, as type: T.Type) -> T? {
-            guard let obj, !(obj is NSNull),
-                  JSONSerialization.isValidJSONObject(obj) else { return nil }
-            guard let sub = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-            return try? decoder.decode(T.self, from: sub)
+            BackupCodec.decodeValue(obj, as: type, decoder: decoder)
         }
 
-        let rawModules = (rootDict["_backupModules"] as? [String])?
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let partialSet: Set<String>? = rawModules.flatMap { $0.isEmpty ? nil : Set($0) }
-
         // 分模块备份（兼容 iOS 全键与 Web 省略未选键两种格式）
-        if let partialSet {
-            let inSettings = (rootDict["settings"] as? [String: Any]) ?? [:]
+        if case let .partial(partialSet, rootDict, inSettings) = parsed {
             var restoredLabels: [String] = []
             var addedRecipes = 0
             var updatedRecipes = 0
@@ -1713,12 +1706,7 @@ final class ShopStore: ObservableObject {
             }
 
             if partialSet.contains("printerConfig"), var inPrinter = decodeValue(inSettings["printer"], as: PrinterSettings.self) {
-                let trimmedApiUrl = inPrinter.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedApiUrl.isEmpty,
-                   let parsedUrl = URL(string: trimmedApiUrl),
-                   parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
-                    inPrinter.apiUrl = "https://api.feieyun.cn/Api/Open/"
-                }
+                inPrinter.apiUrl = BackupCodec.sanitizePrinterApiUrl(inPrinter.apiUrl)
                 if inPrinter.ukey.isEmpty {
                     inPrinter.ukey = state.settings.printer.ukey
                 }
@@ -1758,22 +1746,15 @@ final class ShopStore: ObservableObject {
         }
 
         // 旧版全量备份（无 _backupModules）保持原有逻辑不变
-        guard var incoming = try? decoder.decode(ShopState.self, from: data) else {
+        guard case .full(var incoming) = parsed else {
             showToast("备份文件格式无效", isError: true)
             return false
         }
 
         // 安全清洗：仅允许 HTTPS 打印机接口与合法 data:image 背景图
-        let trimmedApiUrl = incoming.settings.printer.apiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedApiUrl.isEmpty,
-           let parsedUrl = URL(string: trimmedApiUrl),
-           parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
-            incoming.settings.printer.apiUrl = "https://api.feieyun.cn/Api/Open/"
-        }
-        let trimmedBg = incoming.settings.customBg.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBg.isEmpty && !trimmedBg.hasPrefix("data:image/") {
-            incoming.settings.customBg = ""
-        }
+        incoming.settings.printer.apiUrl = BackupCodec.sanitizePrinterApiUrl(incoming.settings.printer.apiUrl)
+        let trimmedBg = BackupCodec.sanitizeCustomBg(incoming.settings.customBg)
+        incoming.settings.customBg = trimmedBg
         if incoming.settings.printer.ukey.isEmpty {
             incoming.settings.printer.ukey = state.settings.printer.ukey
         }

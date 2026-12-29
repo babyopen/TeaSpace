@@ -522,16 +522,16 @@ struct ProfileView: View {
                 .tint(AppTheme.brand(for: scheme))
         }
         .alert("云端版本冲突", isPresented: $showSyncConflictAlert) {
-            Button("先拉取云端") {
-                Task { _ = await store.cloudIncrementalPull() }
+            Button("采用云端数据") {
+                Task { _ = await store.cloudIncrementalPull(preferRemote: true) }
             }
             Button("强制覆盖云端", role: .destructive) {
-                Task { _ = await store.cloudPushData(force: true) }
+                Task { _ = await store.cloudIncrementalPush(force: true) }
             }
             Button("取消", role: .cancel) {}
         } message: {
             let remoteVer = conflictRemoteVersion.map { "v\($0)" } ?? "更高版本"
-            Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)。请选择先拉取最新云端数据，或强制用本机数据覆盖云端。")
+            Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)。请选择采用最新云端数据，或强制用本机冲突项覆盖云端。")
         }
         .sheet(isPresented: $showWebDAVSheet) {
             WebDAVSettingsSheet()

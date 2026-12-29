@@ -317,6 +317,45 @@
             showToast(res.error || '推送失败', true);
           }
         });
+      } else if (action === 'cloud-resolve-remote') {
+        const box = document.getElementById('cloud-status-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.style.color = 'var(--muted)';
+          box.textContent = '正在采用云端数据并覆盖本地冲突项…';
+        }
+        cloudIncrementalPull({ preferRemote: true }).then((res) => {
+          if (res.ok) {
+            render();
+            showToast(`已采用云端数据（v${res.dataVersion || 0}）`);
+            openCloudSyncModal();
+          } else {
+            if (box) {
+              box.classList.remove('hidden');
+              box.style.color = '#C81E1E';
+              box.textContent = res.error || '拉取失败';
+            }
+            showToast(res.error || '拉取失败', true);
+          }
+        });
+      } else if (action === 'cloud-resolve-local') {
+        openConfirmDialog({
+          title: '强制覆盖云端',
+          message: '确定强制用本地冲突项覆盖云端吗？此操作将替换云端对应记录。',
+          confirmText: '确认覆盖',
+          icon: 'alert-triangle',
+          onConfirm: () => {
+            cloudIncrementalPush({ force: true }).then((res) => {
+              if (res.ok) {
+                render();
+                showToast(`已强制覆盖云端（v${res.dataVersion || 0}）`);
+                openCloudSyncModal();
+              } else {
+                showToast(res.error || '覆盖失败', true);
+              }
+            });
+          }
+        });
       } else if (action === 'cloud-toggle-auto-sync') {
         const cfg = loadCloudConfig();
         const next = !cfg.autoSync;

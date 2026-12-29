@@ -1152,6 +1152,54 @@ function isUnknownCloudActionError(res) {
   return Boolean(res && !res.ok && /未知的 action/i.test(String(res.error || '')));
 }
 
+const SYNCED_SETTING_KEYS = [
+  'expiryWarningMinutes',
+  'expiryWarningDays',
+  'recipeCategories',
+  'inventoryCategories',
+  'prepCategories',
+  'ingredientSnippets',
+  'stepSnippets',
+  'printer'
+];
+
+function stableStringify(val) {
+  if (val === null || val === undefined || typeof val !== 'object') {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return '[' + val.map((item) => stableStringify(item)).join(',') + ']';
+  }
+  const keys = Object.keys(val).sort();
+  return '{' + keys
+    .filter((k) => val[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(val[k])}`)
+    .join(',') + '}';
+}
+
+function sanitizeSyncedSettings(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const clean = {};
+  SYNCED_SETTING_KEYS.forEach((k) => {
+    if (!Object.prototype.hasOwnProperty.call(raw, k) || raw[k] === undefined) return;
+    if (k === 'printer' && raw.printer && typeof raw.printer === 'object') {
+      const p = raw.printer;
+      clean.printer = {
+        enabled: Boolean(p.enabled),
+        region: p.region === 'intl' ? 'intl' : 'cn',
+        sn: String(p.sn || '').trim(),
+        paperWidth: Number.isFinite(Number(p.paperWidth)) ? Number(p.paperWidth) : 40,
+        paperHeight: Number.isFinite(Number(p.paperHeight)) ? Number(p.paperHeight) : 30,
+        direction: Number(p.direction) === 0 ? 0 : 1,
+        copies: Number.isFinite(Number(p.copies)) ? Number(p.copies) : 1
+      };
+    } else {
+      clean[k] = raw[k];
+    }
+  });
+  return clean;
+}
+
 function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
   const changes = [];
   const base = baselinePayload && typeof baselinePayload === 'object' ? baselinePayload : {};
@@ -1167,7 +1215,7 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
 
     curMap.forEach((item, itemId) => {
       const prevItem = prevMap.get(itemId);
-      if (!prevItem || JSON.stringify(prevItem) !== JSON.stringify(item)) {
+      if (!prevItem || stableStringify(prevItem) !== stableStringify(item)) {
         const revKey = `${cfg.entityType}:${itemId}`;
         changes.push({
           entityType: cfg.entityType,
@@ -1193,9 +1241,9 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
     });
   }
 
-  const prevSettings = base.settings && typeof base.settings === 'object' ? base.settings : null;
-  const curSettings = currentPayload.settings && typeof currentPayload.settings === 'object' ? currentPayload.settings : null;
-  if (curSettings && (!prevSettings || JSON.stringify(prevSettings) !== JSON.stringify(curSettings))) {
+  const prevSettings = base.settings && typeof base.settings === 'object' ? sanitizeSyncedSettings(base.settings) : null;
+  const curSettings = currentPayload.settings && typeof currentPayload.settings === 'object' ? sanitizeSyncedSettings(currentPayload.settings) : null;
+  if (curSettings && (!prevSettings || stableStringify(prevSettings) !== stableStringify(curSettings))) {
     const revKey = 'settings:store_settings';
     changes.push({
       entityType: 'settings',
@@ -1223,8 +1271,8 @@ function applyItemToCloudBaseline(baselinePayload, entityType, itemId, deleted, 
   if (entityType === 'settings') {
     if (!deleted && data && typeof data === 'object') {
       baselinePayload.settings = {
-        ...(baselinePayload.settings && typeof baselinePayload.settings === 'object' ? baselinePayload.settings : {}),
-        ...data
+        ...(baselinePayload.settings && typeof baselinePayload.settings === 'object' ? sanitizeSyncedSettings(baselinePayload.settings) : {}),
+        ...sanitizeSyncedSettings(data)
       };
     }
     return;
@@ -1327,9 +1375,10 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
   return { changed, itemRevs: nextRevs, baselinePayload: nextBaseline, skippedDirtyCount };
 }
 
-async function cloudIncrementalPull() {
+async function cloudIncrementalPull(opts = {}) {
+  const preferRemote = Boolean(opts && opts.preferRemote);
   const cfg = loadCloudConfig();
-  let sinceRev = Number(cfg.syncRev || 0);
+  let sinceRev = preferRemote ? 0 : Number(cfg.syncRev || 0);
   let sinceEntityType = '';
   let sinceItemId = '';
   let hasMore = true;
@@ -1338,12 +1387,12 @@ async function cloudIncrementalPull() {
   let currentRev = sinceRev;
   let storeName = cfg.store && cfg.store.name ? cfg.store.name : '';
   const baseline = loadCloudBaseline();
-  let itemRevs = { ...(baseline.itemRevs || {}) };
-  let nextBaseline = baseline.payload && typeof baseline.payload === 'object'
+  let itemRevs = preferRemote ? {} : { ...(baseline.itemRevs || {}) };
+  let nextBaseline = (!preferRemote && baseline.payload && typeof baseline.payload === 'object')
     ? JSON.parse(JSON.stringify(baseline.payload))
     : createEmptyCloudBaselinePayload();
   const dirtyKeys = new Set();
-  if (isCloudOwner() && cfg.pendingPush) {
+  if (!preferRemote && isCloudOwner() && cfg.pendingPush) {
     const localChanges = computeCloudSyncChanges(baseline.payload, buildCloudSyncPayload(), baseline.itemRevs);
     localChanges.forEach((ch) => {
       if (ch && ch.entityType && ch.itemId) {
@@ -1389,6 +1438,18 @@ async function cloudIncrementalPull() {
     sinceItemId = nextItemId;
   }
 
+  if (hasMore) {
+    return {
+      ok: false,
+      mode: 'incremental',
+      truncated: true,
+      dataVersion: currentRev,
+      error: `云端数据量较大，本次拉取未完成（已同步至 v${currentRev}），请再次拉取`
+    };
+  }
+  if (preferRemote) {
+    applyCloudSyncPayload(nextBaseline);
+  }
   saveCloudBaseline(nextBaseline, itemRevs);
   const keepPending = dirtyKeys.size > 0;
   saveCloudConfig({
@@ -1415,7 +1476,8 @@ async function cloudIncrementalPull() {
   };
 }
 
-async function cloudIncrementalPush() {
+async function cloudIncrementalPush(opts = {}) {
+  const force = Boolean(opts && opts.force);
   if (!isCloudOwner()) {
     return { ok: false, error: '当前为只读账号，仅店长可推送云端数据' };
   }
@@ -1427,7 +1489,14 @@ async function cloudIncrementalPush() {
     const cfg = loadCloudConfig();
     const baseline = loadCloudBaseline();
     const currentPayload = buildCloudSyncPayload();
-    const changes = computeCloudSyncChanges(baseline.payload, currentPayload, baseline.itemRevs);
+    const rawChanges = computeCloudSyncChanges(baseline.payload, currentPayload, baseline.itemRevs);
+    const changes = force
+      ? rawChanges.map((ch) => {
+          const copy = { ...ch, force: true };
+          delete copy.baseRev;
+          return copy;
+        })
+      : rawChanges;
 
     if (changes.length === 0) {
       saveCloudConfig({ pendingPush: false, pendingAt: '', lastPushError: '', conflictVersion: 0 });
@@ -1551,8 +1620,12 @@ function scheduleCloudAutoPush() {
 
 let __cloudListenersBound = false;
 async function flushPendingCloudPush(opts = {}) {
+  const cfg = loadCloudConfig();
   if (!isCloudSignedIn() || !isCloudOwner() || !hasPendingCloudPush()) {
     return { ok: true, skipped: true };
+  }
+  if (Number(cfg.conflictVersion || 0) > 0 || Number(cfg.syncRev || 0) === 0) {
+    return { ok: true, skipped: true, reason: 'awaiting_pull_or_resolution' };
   }
   const res = await cloudIncrementalPush();
   if (res.ok) {
@@ -1575,7 +1648,8 @@ function initCloudSyncListeners() {
     if (typeof flushPendingUserSyncFields === 'function' && typeof hasPendingUserSync === 'function' && hasPendingUserSync()) {
       flushPendingUserSyncFields({ silent: true }).catch(() => {});
     }
-    if (isCloudOwner() && hasPendingCloudPush()) {
+    const cfg = loadCloudConfig();
+    if (isCloudOwner() && hasPendingCloudPush() && !(Number(cfg.conflictVersion || 0) > 0) && Number(cfg.syncRev || 0) > 0) {
       flushPendingCloudPush({ silent: false }).catch(() => {});
     }
   };
@@ -1652,7 +1726,7 @@ function openCloudSyncModal(initialTab) {
         <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">${cfg.syncMode === 'incremental' ? '增量 ' : ''}v${Number(cfg.dataVersion || 0)}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
-      ${owner && cfg.pendingPush && cfg.conflictVersion > 0 ? `<p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请先拉取最新数据或点击推送覆盖。</p>` : ''}
+      ${owner && cfg.pendingPush && cfg.conflictVersion > 0 ? `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请选择保留哪一端的数据。</p><div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>` : ''}
       ${owner && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
       ${!owner ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>

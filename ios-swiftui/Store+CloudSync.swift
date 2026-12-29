@@ -168,7 +168,7 @@ extension ShopStore {
         userAiPushTask = nil
         if activeStoreId != nextSid {
             persistCurrentCloudMeta()
-            saveNow()
+            saveNow(triggerCloudPush: false)
         }
         activeStoreId = nextSid
         defaults.set(nextSid, forKey: Self.activeStoreIdKey)
@@ -210,7 +210,7 @@ extension ShopStore {
         aiLastRecipeId = nil
         refreshCustomBgImage(from: nextState.settings.customBg)
         restoreCloudMeta(for: nextSid)
-        saveNow()
+        saveNow(triggerCloudPush: false)
         isApplyingCloudPull = false
         suppressCloudAutoPush = false
     }
@@ -269,7 +269,9 @@ extension ShopStore {
             await self.flushPendingUserSyncFields()
             let meRes = await self.cloudRefreshSession()
             if meRes.ok {
-                if self.isCloudOwner && self.cloudConfig.hasPendingPush {
+                let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
+                let hasBaseline = (self.cloudConfig.syncRev ?? 0) > 0
+                if self.isCloudOwner && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
                     _ = await self.cloudIncrementalPush(silent: true)
                 } else {
                     _ = await self.cloudIncrementalPull(silent: true)
@@ -283,7 +285,9 @@ extension ShopStore {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.flushPendingUserSyncFields()
-            if self.isCloudOwner && self.cloudConfig.hasPendingPush {
+            let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
+            let hasBaseline = (self.cloudConfig.syncRev ?? 0) > 0
+            if self.isCloudOwner && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
                 let res = await self.cloudIncrementalPush(silent: true)
                 if res.conflictCount > 0 {
                     self.showToast("检测到 \(res.conflictCount) 条云端并发冲突，请在「我的 → 门店云同步」处理", isError: true)
@@ -444,7 +448,7 @@ extension ShopStore {
             state.account.loggedIn = true
             state.account.userName = nextUser?.displayName ?? username
             state.account.role = nextUser?.roleLabel ?? "店长"
-            saveNow()
+            saveNow(triggerCloudPush: false)
             suppressCloudAutoPush = false
         }
         showToast("已创建门店并登录店长账号")
@@ -478,7 +482,7 @@ extension ShopStore {
             state.account.userName = user.displayName
             state.account.role = user.roleLabel
             if let s = nextStore { state.account.storeName = s.name }
-            saveNow()
+            saveNow(triggerCloudPush: false)
             suppressCloudAutoPush = false
             applySelfUserPayload(user)
         }
@@ -687,35 +691,69 @@ extension ShopStore {
         return (res.ok, res.ok ? "已更新成员" : res.error)
     }
 
-    private static let userScopedSettingKeys: Set<String> = ["themeMode", "accentColor", "customBg", "ai"]
+    private static let userScopedSettingKeys: Set<String> = ["themeMode", "accentColor", "customBg", "ai", "ambientAnim"]
+    private static let syncedSettingKeys: Set<String> = [
+        "expiryWarningMinutes", "expiryWarningDays",
+        "recipeCategories", "inventoryCategories", "prepCategories",
+        "ingredientSnippets", "stepSnippets", "printer"
+    ]
 
     private func buildCloudPayload() -> [String: Any]? {
-        var sanitized = state
-        sanitized.settings.printer.ukey = ""
-        sanitized.settings.printer.user = ""
-        sanitized.settings.printer.apiUrl = ""
-        sanitized.settings.ai.apiKey = ""
-        sanitized.settings.customBg = ""
-        guard let data = try? JSONEncoder().encode(sanitized),
-              var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let data = try? JSONEncoder().encode(state),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        // 门店级同步不上传账号级外观/AI 偏好，避免多成员之间互相覆盖
-        if var settingsDict = obj["settings"] as? [String: Any] {
-            for key in Self.userScopedSettingKeys {
-                settingsDict.removeValue(forKey: key)
+        let rawSettings = (obj["settings"] as? [String: Any]) ?? [:]
+        let rawPrinter = (rawSettings["printer"] as? [String: Any]) ?? [:]
+        // 与 Web buildCloudSyncPayload() 保持完全一致的字段白名单，避免跨端 canonicalJSON 差异触发假冲突
+        let safePrinter = sanitizeSyncedPrinter(rawPrinter)
+        var syncedSettings: [String: Any] = ["printer": safePrinter]
+        for key in Self.syncedSettingKeys where key != "printer" {
+            if let val = rawSettings[key] {
+                syncedSettings[key] = val
             }
-            obj["settings"] = settingsDict
         }
-        return obj
+        return [
+            "recipes": (obj["recipes"] as? [[String: Any]]) ?? [],
+            "inventory": (obj["inventory"] as? [[String: Any]]) ?? [],
+            "batches": (obj["batches"] as? [[String: Any]]) ?? [],
+            "sopDocs": (obj["sopDocs"] as? [[String: Any]]) ?? [],
+            "stocktakeLogs": (obj["stocktakeLogs"] as? [[String: Any]]) ?? [],
+            "settings": syncedSettings
+        ]
     }
 
     @discardableResult
     private func applyCloudPayload(_ payload: [String: Any], storeName: String?, version: Int) -> Bool {
         guard JSONSerialization.isValidJSONObject(payload),
-              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let localData = try? JSONEncoder().encode(state),
+              var mergedObj = try? JSONSerialization.jsonObject(with: localData) as? [String: Any] else {
+            return false
+        }
+        for map in Self.cloudEntityMap {
+            if let arr = payload[map.key] {
+                mergedObj[map.key] = arr
+            }
+        }
+        if let remoteSettings = payload["settings"] as? [String: Any] {
+            var mergedSettings = (mergedObj["settings"] as? [String: Any]) ?? [:]
+            for (k, v) in remoteSettings where Self.syncedSettingKeys.contains(k) && k != "printer" {
+                mergedSettings[k] = v
+            }
+            if let remotePrinter = remoteSettings["printer"] as? [String: Any] {
+                var mergedPrinter = (mergedSettings["printer"] as? [String: Any]) ?? [:]
+                for pk in ["enabled", "region", "sn", "paperWidth", "paperHeight", "direction", "copies"] {
+                    if let pv = remotePrinter[pk] {
+                        mergedPrinter[pk] = pv
+                    }
+                }
+                mergedSettings["printer"] = mergedPrinter
+            }
+            mergedObj["settings"] = mergedSettings
+        }
+        guard JSONSerialization.isValidJSONObject(mergedObj),
+              let data = try? JSONSerialization.data(withJSONObject: mergedObj),
               var decoded = try? JSONDecoder().decode(ShopState.self, from: data) else {
-            // 解码失败时返回 false，调用方据此区分"同步成功"与"数据损坏"
             return false
         }
         // 保留本机私有敏感凭证与账号级个人偏好
@@ -726,12 +764,13 @@ extension ShopStore {
         decoded.settings.themeMode = state.settings.themeMode
         decoded.settings.accentColor = state.settings.accentColor
         decoded.settings.customBg = state.settings.customBg
+        decoded.settings.ambientAnim = state.settings.ambientAnim
         if let storeName, !storeName.isEmpty {
             decoded.account.storeName = storeName
         }
         isApplyingCloudPull = true
         state = decoded
-        saveNow()
+        saveNow(triggerCloudPush: false)
         isApplyingCloudPull = false
         var cfg = cloudConfig
         cfg.dataVersion = version
@@ -948,6 +987,45 @@ extension ShopStore {
 
     private static let syncPushBatchSize = 500
 
+    private func intValue(_ value: Any?, default defaultValue: Int) -> Int {
+        if let i = value as? Int { return i }
+        if let d = value as? Double { return Int(d) }
+        return defaultValue
+    }
+
+    private func sanitizeSyncedPrinter(_ rawPrinter: [String: Any]) -> [String: Any] {
+        let enabled: Bool = (rawPrinter["enabled"] as? Bool) ?? false
+        let regionRaw: String = (rawPrinter["region"] as? String) ?? "cn"
+        let region: String = (regionRaw == "intl") ? "intl" : "cn"
+        let snRaw: String = (rawPrinter["sn"] as? String) ?? ""
+        let sn: String = snRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paperWidth: Int = intValue(rawPrinter["paperWidth"], default: 40)
+        let paperHeight: Int = intValue(rawPrinter["paperHeight"], default: 30)
+        let direction: Int = (intValue(rawPrinter["direction"], default: 1) == 0) ? 0 : 1
+        let copies: Int = intValue(rawPrinter["copies"], default: 1)
+        return [
+            "enabled": enabled,
+            "region": region,
+            "sn": sn,
+            "paperWidth": paperWidth,
+            "paperHeight": paperHeight,
+            "direction": direction,
+            "copies": copies
+        ]
+    }
+
+    private func sanitizeSyncedSettings(_ raw: [String: Any]) -> [String: Any] {
+        var clean: [String: Any] = [:]
+        for (k, v) in raw where Self.syncedSettingKeys.contains(k) {
+            if k == "printer", let rawPrinter = v as? [String: Any] {
+                clean["printer"] = sanitizeSyncedPrinter(rawPrinter)
+            } else {
+                clean[k] = v
+            }
+        }
+        return clean
+    }
+
     private func applyItemToBaselinePayload(
         _ baselinePayload: inout [String: Any],
         entityType: String,
@@ -958,7 +1036,8 @@ extension ShopStore {
         if entityType == "settings" {
             if !deleted, let data {
                 var mergedSettings = (baselinePayload["settings"] as? [String: Any]) ?? [:]
-                for (k, v) in data where !Self.userScopedSettingKeys.contains(k) {
+                let clean = sanitizeSyncedSettings(data)
+                for (k, v) in clean {
                     mergedSettings[k] = v
                 }
                 baselinePayload["settings"] = mergedSettings
@@ -1015,7 +1094,8 @@ extension ShopStore {
 
             if entityType == "settings", !deleted, let data {
                 var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
-                for (k, v) in data where !Self.userScopedSettingKeys.contains(k) {
+                let clean = sanitizeSyncedSettings(data)
+                for (k, v) in clean {
                     mergedSettings[k] = v
                 }
                 draft["settings"] = mergedSettings
@@ -1041,22 +1121,22 @@ extension ShopStore {
     }
 
     @discardableResult
-    func cloudIncrementalPull(silent: Bool = false) async -> (ok: Bool, mode: String, message: String) {
+    func cloudIncrementalPull(silent: Bool = false, preferRemote: Bool = false) async -> (ok: Bool, mode: String, message: String) {
         guard isCloudSignedIn else { return (false, "snapshot", "请先登录门店云账号") }
         if !silent { cloudSyncBusy = true }
         defer { if !silent { cloudSyncBusy = false } }
 
-        var sinceRev = cloudConfig.syncRev ?? 0
+        var sinceRev = preferRemote ? 0 : (cloudConfig.syncRev ?? 0)
         var sinceEntityType = ""
         var sinceItemId = ""
         var currentRev = sinceRev
         var hasMore = true
         var guardPages = 0
         let baseline = loadCloudBaseline()
-        var itemRevs = baseline.itemRevs
-        var nextBaseline = baseline.payload ?? emptyBaselinePayload()
+        var itemRevs = preferRemote ? [:] : baseline.itemRevs
+        var nextBaseline = preferRemote ? emptyBaselinePayload() : (baseline.payload ?? emptyBaselinePayload())
         var dirtyKeys = Set<String>()
-        if isCloudOwner && cloudConfig.hasPendingPush, let currentPayload = buildCloudPayload() {
+        if !preferRemote && isCloudOwner && cloudConfig.hasPendingPush, let currentPayload = buildCloudPayload() {
             let localChanges = computeIncrementalChanges(baseline: baseline.payload, current: currentPayload, itemRevs: baseline.itemRevs)
             for ch in localChanges {
                 if let et = ch["entityType"] as? String, let id = ch["itemId"] as? String {
@@ -1110,6 +1190,15 @@ extension ShopStore {
             sinceItemId = nextItemId
         }
 
+        if hasMore {
+            if !silent {
+                showToast("云端数据量较大，本次拉取未完成（已同步至 v\(currentRev)），请再次拉取", isError: true)
+            }
+            return (false, "incremental", "拉取未完成，请重试")
+        }
+        if preferRemote {
+            applyCloudPayload(nextBaseline, storeName: cloudStore?.name, version: currentRev)
+        }
         saveCloudBaseline(payload: nextBaseline, itemRevs: itemRevs)
         let keepPending = !dirtyKeys.isEmpty
         var cfg = cloudConfig
@@ -1126,7 +1215,9 @@ extension ShopStore {
         saveCloudConfig(cfg)
         cloudOfflineBanner = nil
         if !silent {
-            if totalSkippedDirty > 0 {
+            if preferRemote {
+                showToast("已采用云端数据（v\(currentRev)）")
+            } else if totalSkippedDirty > 0 {
                 showToast("已拉取云端更新，保留 \(totalSkippedDirty) 条本地待推送修改")
             } else {
                 showToast(totalItems > 0 ? "已增量同步 \(totalItems) 条数据（v\(currentRev)）" : "已是最新状态（v\(currentRev)）")
@@ -1136,7 +1227,7 @@ extension ShopStore {
     }
 
     @discardableResult
-    func cloudIncrementalPush(silent: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
+    func cloudIncrementalPush(silent: Bool = false, force: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
         guard isCloudSignedIn else { return (false, "snapshot", 0, 0, "请先登录门店云账号") }
         guard isCloudOwner else { return (false, "snapshot", 0, 0, "当前为只读账号，仅店长可推送数据") }
         guard let currentPayload = buildCloudPayload() else {
@@ -1144,7 +1235,15 @@ extension ShopStore {
         }
 
         let baseline = loadCloudBaseline()
-        let changes = computeIncrementalChanges(baseline: baseline.payload, current: currentPayload, itemRevs: baseline.itemRevs)
+        var changes = computeIncrementalChanges(baseline: baseline.payload, current: currentPayload, itemRevs: baseline.itemRevs)
+        if force {
+            changes = changes.map { ch in
+                var copy = ch
+                copy.removeValue(forKey: "baseRev")
+                copy["force"] = true
+                return copy
+            }
+        }
         if changes.isEmpty {
             var cfg = cloudConfig
             cfg.pendingPush = false
@@ -1375,7 +1474,7 @@ extension ShopStore {
             isApplyingCloudPull = true
             state.settings.customBg = Self.bgFileSentinel
             refreshCustomBgImage(from: Self.bgFileSentinel)
-            saveNow()
+            saveNow(triggerCloudPush: false)
             isApplyingCloudPull = prevApplying
             suppressCloudAutoPush = prevSuppress
         } catch {
@@ -1450,7 +1549,7 @@ extension ShopStore {
         }
 
         if changed {
-            saveNow()
+            saveNow(triggerCloudPush: false)
         }
         isApplyingCloudPull = prevApplying
         suppressCloudAutoPush = prevSuppress
