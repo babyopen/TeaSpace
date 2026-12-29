@@ -1486,7 +1486,8 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
   return changes;
 }
 
-const CLOUD_SYNC_BATCH_SIZE = 500;
+const CLOUD_SYNC_PULL_BATCH_SIZE = 100;
+const CLOUD_SYNC_PUSH_BATCH_SIZE = 25;
 
 function createEmptyCloudBaselinePayload() {
   const empty = {};
@@ -1667,7 +1668,7 @@ async function cloudIncrementalPull(opts = {}) {
     const reqBody = {
       brandSinceRev,
       storeSinceRev,
-      limit: CLOUD_SYNC_BATCH_SIZE
+      limit: CLOUD_SYNC_PULL_BATCH_SIZE
     };
     if (brandSinceItemId) {
       reqBody.brandSinceEntityType = brandSinceEntityType;
@@ -1806,8 +1807,8 @@ async function cloudIncrementalPush(opts = {}) {
     const allConflicts = [];
     let lastUpdatedAt = new Date().toISOString();
 
-    for (let offset = 0; offset < changes.length; offset += CLOUD_SYNC_BATCH_SIZE) {
-      const batch = changes.slice(offset, offset + CLOUD_SYNC_BATCH_SIZE);
+    for (let offset = 0; offset < changes.length; offset += CLOUD_SYNC_PUSH_BATCH_SIZE) {
+      const batch = changes.slice(offset, offset + CLOUD_SYNC_PUSH_BATCH_SIZE);
       const batchByKey = new Map();
       batch.forEach((ch) => {
         if (ch && ch.entityType && ch.itemId) {

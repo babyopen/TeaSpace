@@ -1526,6 +1526,9 @@ exports.main = async (event) => {
       const conflicts = [];
       const rejected = [];
 
+      const validChanges = [];
+      const lookupGroups = new Map();
+
       for (const ch of rawChanges) {
         if (!ch || typeof ch !== 'object') continue;
         const entityType = String(ch.entityType || '').trim();
@@ -1541,15 +1544,50 @@ exports.main = async (event) => {
         }
 
         const targetContainerId = rule.scope === 'brand' ? brandContainerId(brandId) : storeId;
+        const groupKey = `${targetContainerId}::${entityType}`;
+        if (!lookupGroups.has(groupKey)) {
+          lookupGroups.set(groupKey, { storeId: targetContainerId, entityType, ids: new Set() });
+        }
+        lookupGroups.get(groupKey).ids.add(itemId);
+        validChanges.push({ ch, entityType, itemId, rule, targetContainerId });
+      }
+
+      // 批量并发查询已存在记录，避免逐条串行 DB 往返突破 3 秒云函数超时
+      const existingMap = new Map();
+      const lookupTasks = [];
+      for (const group of lookupGroups.values()) {
+        const allIds = Array.from(group.ids);
+        for (let i = 0; i < allIds.length; i += 50) {
+          const chunkIds = allIds.slice(i, i + 50);
+          lookupTasks.push(async () => {
+            const existRes = await db.collection('store_items')
+              .where({
+                storeId: group.storeId,
+                entityType: group.entityType,
+                itemId: db.command.in(chunkIds)
+              })
+              .limit(chunkIds.length)
+              .get();
+            for (const doc of (existRes.data || [])) {
+              existingMap.set(`${doc.storeId}::${doc.entityType}::${doc.itemId}`, doc);
+            }
+          });
+        }
+      }
+      for (let i = 0; i < lookupTasks.length; i += 8) {
+        await Promise.all(lookupTasks.slice(i, i + 8).map((fn) => fn()));
+      }
+
+      const writeTasks = [];
+      const seenNewInBatch = new Set();
+
+      for (const entry of validChanges) {
+        const { ch, entityType, itemId, rule, targetContainerId } = entry;
+        const mapKey = `${targetContainerId}::${entityType}::${itemId}`;
+        const existing = existingMap.get(mapKey) || null;
         const deleted = Boolean(ch.deleted);
         const hasBaseRev = ch.baseRev !== undefined && ch.baseRev !== null && Number.isFinite(Number(ch.baseRev));
         const baseRev = hasBaseRev ? Number(ch.baseRev) : null;
-
-        const existRes = await db.collection('store_items')
-          .where({ storeId: targetContainerId, entityType, itemId })
-          .limit(1)
-          .get();
-        const existing = (existRes.data && existRes.data[0]) || null;
         const serverRev = existing ? Number(existing.rev || 0) : 0;
 
         const forceItem = ch.force === true;
@@ -1597,29 +1635,55 @@ exports.main = async (event) => {
         };
 
         if (existing) {
-          await db.collection('store_items').doc(existing._id).update(docPatch);
+          existingMap.set(mapKey, { ...existing, ...docPatch });
+          if (existing._id) {
+            writeTasks.push(() => db.collection('store_items').doc(existing._id).update(docPatch));
+          } else {
+            writeTasks.push(() => db.collection('store_items')
+              .where({ storeId: targetContainerId, entityType, itemId })
+              .update(docPatch));
+          }
+        } else if (seenNewInBatch.has(mapKey)) {
+          writeTasks.push(() => db.collection('store_items')
+            .where({ storeId: targetContainerId, entityType, itemId })
+            .update(docPatch));
         } else {
-          await db.collection('store_items').add({
+          seenNewInBatch.add(mapKey);
+          existingMap.set(mapKey, { storeId: targetContainerId, entityType, itemId, ...docPatch });
+          writeTasks.push(() => db.collection('store_items').add({
             storeId: targetContainerId,
             entityType,
             itemId,
             ...docPatch
-          });
+          }));
         }
         applied.push({ scope: rule.scope, entityType, itemId, rev: newRev, deleted });
       }
 
+      // 分批并发写入（每批 10 条），显著降低总耗时并避免打满连接池
+      for (let i = 0; i < writeTasks.length; i += 10) {
+        await Promise.all(writeTasks.slice(i, i + 10).map((fn) => fn()));
+      }
+
+      const metaUpdates = [];
       if (brandDirty) {
-        await db.collection('brands').doc(auth.brand._id).update({
-          dataVersion: nextBrandRev,
-          updatedAt: now
-        });
+        metaUpdates.push(
+          db.collection('brands').doc(auth.brand._id).update({
+            dataVersion: nextBrandRev,
+            updatedAt: now
+          })
+        );
       }
       if (storeDirty) {
-        await db.collection('stores').doc(auth.store._id).update({
-          dataVersion: nextStoreRev,
-          updatedAt: now
-        });
+        metaUpdates.push(
+          db.collection('stores').doc(auth.store._id).update({
+            dataVersion: nextStoreRev,
+            updatedAt: now
+          })
+        );
+      }
+      if (metaUpdates.length > 0) {
+        await Promise.all(metaUpdates);
       }
 
       if (applied.length === 0 && conflicts.length === 0 && rejected.length > 0 && rejected.every((r) => r.reason === 'FORBIDDEN')) {

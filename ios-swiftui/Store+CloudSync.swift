@@ -776,7 +776,8 @@ extension ShopStore {
             _ = await self?.cloudPullUserAiMessages(silent: true)
         }
         if !pullRes.ok {
-            showToast("登录成功（云端暂无数据或拉取跳过）")
+            let reason = pullRes.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            showToast(reason.isEmpty ? "登录成功，但拉取云端数据失败，请稍后手动同步" : "登录成功，拉取失败：\(reason)", isError: true)
         } else {
             showToast("登录成功并已同步门店数据")
         }
@@ -1166,7 +1167,8 @@ extension ShopStore {
 
     // MARK: - 字段白名单与 B1 作用域工具（保持独立辅助函数避免 Swift 类型检查超时）
 
-    private static let syncPushBatchSize = 500
+    private static let syncPullBatchSize = 100
+    private static let syncPushBatchSize = 25
 
     private func intValue(_ value: Any?, default defaultValue: Int) -> Int {
         if let i = value as? Int { return i }
@@ -1615,12 +1617,12 @@ extension ShopStore {
         var totalItems = 0
         var totalSkippedDirty = 0
 
-        while (hasMoreBrand || hasMoreStore) && guardPages < 20 {
+        while (hasMoreBrand || hasMoreStore) && guardPages < 50 {
             guardPages += 1
             var body: [String: Any] = [
                 "brandSinceRev": brandSinceRev,
                 "storeSinceRev": storeSinceRev,
-                "limit": Self.syncPushBatchSize
+                "limit": Self.syncPullBatchSize
             ]
             if !brandSinceItemId.isEmpty {
                 body["brandSinceEntityType"] = brandSinceEntityType
@@ -1814,7 +1816,8 @@ extension ShopStore {
                 guard let et = a["entityType"] as? String,
                       let id = a["itemId"] as? String else { continue }
                 let revKey = "\(et):\(id)"
-                if let rev = a["rev"] as? Int {
+                let rev = intValue(a["rev"], default: 0)
+                if rev > 0 {
                     nextRevs[revKey] = rev
                 }
                 let deleted = (a["deleted"] as? Bool) ?? false

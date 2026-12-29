@@ -54,35 +54,28 @@ struct ExportBackupSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Toggle("包含自定义背景图（Base64）", isOn: $includeCustomBg)
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 6)
+            Form {
+                Section {
+                    Toggle("包含自定义背景图（Base64）", isOn: $includeCustomBg)
+                    Toggle("包含飞鹅云打印机密钥（UKEY）", isOn: $includePrinterSecret)
+                } header: {
+                    Text("导出选项")
+                } footer: {
+                    Text("默认不包含背景图、AI Key 与飞鹅云 UKEY，避免导出文件过大或泄露密钥。")
+                }
+                .glassSheetRowBackground()
 
-                Toggle("包含飞鹅云打印机密钥（UKEY）", isOn: $includePrinterSecret)
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-
-                Text("默认不包含背景图、AI Key 与飞鹅云 UKEY，避免导出文件过大或泄露密钥。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-
-                Divider()
-
-                ScrollView {
+                Section("内容预览") {
                     Text(cachedPreview)
                         .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
                         .textSelection(.enabled)
+                        .padding(.vertical, 4)
                 }
+                .glassSheetRowBackground()
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("导出 JSON 备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -369,21 +362,23 @@ struct AccountEditorSheet: View {
                         text: $account.userName
                     )
                     if store.isCloudSignedIn {
-                        HStack(spacing: 12) {
-                            Image(systemName: "briefcase.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 28, height: 28)
-                                .background(Color.primary.opacity(scheme == .dark ? 0.1 : 0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            Text("职位/角色")
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                            Spacer()
+                        LabeledContent {
                             Text(store.cloudUser?.roleLabel ?? (account.role.isEmpty ? "店长" : account.role))
-                                .font(.body)
                                 .foregroundStyle(.secondary)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "briefcase.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(
+                                        Color.primary.opacity(scheme == .dark ? 0.14 : 0.07),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                Text("职位/角色")
+                                    .foregroundStyle(.primary)
+                            }
                         }
-                        .padding(.vertical, 2)
                     } else {
                         accountFieldRow(
                             icon: "briefcase.fill",
@@ -404,18 +399,18 @@ struct AccountEditorSheet: View {
 
                 if store.isCloudSignedIn {
                     Section("账号安全") {
-                        HStack {
-                            Label("绑定邮箱", systemImage: "envelope")
-                            Spacer()
+                        LabeledContent {
                             if let email = store.cloudUser?.email, !email.isEmpty, store.cloudUser?.emailVerified == true {
                                 Text(email)
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             } else {
                                 Text("未绑定邮箱")
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
+                        } label: {
+                            Label("绑定邮箱", systemImage: "envelope")
                         }
                         Button {
                             showBindEmailSheet = true
@@ -439,18 +434,18 @@ struct AccountEditorSheet: View {
                 if store.isCloudSignedIn && (store.cloudStores.count > 1 || store.hasCloudPermission("storeCreate")) {
                     Section("多门店管理") {
                         if let brandName = store.cloudBrand?.name ?? store.cloudConfig.brandName, !brandName.isEmpty {
-                            HStack {
-                                Label("所属品牌", systemImage: "building.2")
-                                Spacer()
+                            LabeledContent {
                                 Text(brandName)
-                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                            } label: {
+                                Label("所属品牌", systemImage: "building.2")
                             }
                         }
                         ForEach(store.cloudStores) { s in
-                            HStack {
+                            let isCurrent = s.storeId == store.cloudStore?.storeId
+                            HStack(spacing: 12) {
                                 Button {
-                                    guard s.storeId != store.cloudStore?.storeId else { return }
+                                    guard !isCurrent else { return }
                                     Task {
                                         let r = await store.cloudSwitchStore(storeId: s.storeId)
                                         if r.ok {
@@ -458,32 +453,53 @@ struct AccountEditorSheet: View {
                                         }
                                     }
                                 } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: s.storeId == store.cloudStore?.storeId ? "checkmark.circle.fill" : "storefront")
-                                            .foregroundStyle(s.storeId == store.cloudStore?.storeId ? AppTheme.brand(for: scheme) : .secondary)
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "storefront")
+                                            .font(.body)
+                                            .foregroundStyle(isCurrent ? AppTheme.brand(for: scheme) : .secondary)
+                                            .frame(width: 24)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(s.name)
-                                                .foregroundStyle(.primary)
+                                                .foregroundStyle(s.isActive ? .primary : .secondary)
                                             if !s.isActive {
                                                 Text("已停用")
                                                     .font(.caption2)
-                                                    .foregroundStyle(.red)
+                                                    .foregroundStyle(.secondary)
                                             }
                                         }
-                                        Spacer()
+                                        Spacer(minLength: 4)
+                                        if isCurrent {
+                                            Image(systemName: "checkmark")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                        }
                                     }
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
 
-                                if store.hasCloudPermission("brandManage") && s.storeId != store.cloudStore?.storeId {
-                                    Button(s.isActive ? "停用" : "恢复") {
-                                        let nextStatus = s.isActive ? "archived" : "active"
-                                        Task { _ = await store.cloudUpdateStoreStatus(storeId: s.storeId, status: nextStatus) }
+                                if store.hasCloudPermission("brandManage") && !isCurrent {
+                                    Menu {
+                                        Button(role: s.isActive ? .destructive : nil) {
+                                            let nextStatus = s.isActive ? "archived" : "active"
+                                            Task { _ = await store.cloudUpdateStoreStatus(storeId: s.storeId, status: nextStatus) }
+                                        } label: {
+                                            Label(
+                                                s.isActive ? "停用门店" : "恢复门店",
+                                                systemImage: s.isActive ? "pause.circle" : "checkmark.circle"
+                                            )
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                            .font(.system(size: 18, weight: .regular))
+                                            .symbolRenderingMode(.monochrome)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle().inset(by: -8))
                                     }
-                                    .font(.caption)
-                                    .foregroundStyle(s.isActive ? Color.orange : Color.green)
                                     .buttonStyle(.borderless)
+                                    .tint(.secondary)
+                                    .accessibilityLabel("\(s.name) 更多操作")
                                 }
                             }
                         }
@@ -499,72 +515,61 @@ struct AccountEditorSheet: View {
                 }
 
                 if store.isCloudSignedIn, store.hasCloudPermission("memberManage"), let user = store.cloudUser {
-                    Section("成员与角色管理") {
-                        Button {
-                            showCreateMemberSheet = true
-                        } label: {
-                            Label("新增成员 / 角色账号", systemImage: "person.badge.plus")
-                        }
-
-                        if store.isCloudBrandOwner {
-                            Button {
-                                showTransferOwnerSheet = true
-                            } label: {
-                                Label("转移品牌总账号", systemImage: "arrow.left.arrow.right.circle")
-                            }
-                        }
-
-                        Button {
-                            Task { await refreshMembers() }
-                        } label: {
-                            Label("刷新成员列表", systemImage: "arrow.clockwise")
-                        }
-
+                    Section {
                         if let memberStatusMsg {
                             Label(
                                 memberStatusMsg.text,
                                 systemImage: memberStatusMsg.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                             )
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(memberStatusMsg.ok ? .green : .red)
                         }
 
                         if members.isEmpty {
-                            Text("暂无成员数据，点击「刷新成员列表」或新增成员。")
-                                .font(.caption)
+                            Text("暂无成员数据，可点击右上角刷新或新增成员。")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(members) { m in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 8) {
-                                        Text(m.displayName)
-                                            .font(.subheadline.weight(.medium))
-                                        Text(m.roleLabel)
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(m.isOwner ? AppTheme.brand(for: scheme) : .secondary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background((m.isOwner ? AppTheme.brand(for: scheme) : Color.secondary).opacity(0.14), in: Capsule())
-                                        if m.overrideCount > 0 {
-                                            Text("自定义 \(m.overrideCount)")
+                                let canManage = m.userId != user.userId && !m.isBrandOwner
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(m.displayName)
+                                                .font(.body)
+                                                .foregroundStyle(m.active ? .primary : .secondary)
+                                                .lineLimit(1)
+                                            Text(m.roleLabel)
                                                 .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                                .foregroundStyle(m.isOwner ? AppTheme.brand(for: scheme) : .secondary)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
-                                                .background(AppTheme.brand(for: scheme).opacity(0.12), in: Capsule())
+                                                .background(
+                                                    (m.isOwner ? AppTheme.brand(for: scheme) : Color.secondary).opacity(0.14),
+                                                    in: Capsule()
+                                                )
+                                            if m.overrideCount > 0 {
+                                                Text("自定义 \(m.overrideCount)")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(AppTheme.brand(for: scheme))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(AppTheme.brand(for: scheme).opacity(0.12), in: Capsule())
+                                            }
+                                            if !m.active {
+                                                Text("已停用")
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(.red)
+                                            }
                                         }
-                                        if !m.active {
-                                            Text("已停用")
-                                                .font(.caption2)
-                                                .foregroundStyle(.red)
-                                        }
-                                        Spacer()
                                         Text(m.username)
-                                            .font(.caption2)
+                                            .font(.caption)
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
-                                    if m.userId != user.userId && !m.isBrandOwner {
-                                        HStack(spacing: 12) {
+                                    Spacer(minLength: 8)
+                                    if canManage {
+                                        Menu {
                                             Menu {
                                                 ForEach(["owner", "manager", "staff", "viewer"], id: \.self) { roleKey in
                                                     Button {
@@ -582,38 +587,82 @@ struct AccountEditorSheet: View {
                                                     }
                                                 }
                                             } label: {
-                                                Text("调整角色")
-                                                    .font(.caption)
+                                                Label("调整角色", systemImage: "person.badge.key")
                                             }
 
-                                            Button("权限") {
+                                            Button {
                                                 permEditMember = m
+                                            } label: {
+                                                Label("权限设置", systemImage: "lock.shield")
                                             }
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.brand(for: scheme))
-                                            .buttonStyle(.borderless)
 
-                                            Button(m.active ? "停用" : "启用") {
+                                            Button {
+                                                resetPwdMember = m
+                                                resetPwdText = ""
+                                            } label: {
+                                                Label("重设密码", systemImage: "key")
+                                            }
+
+                                            Divider()
+
+                                            Button(role: m.active ? .destructive : nil) {
                                                 Task {
                                                     let r = await store.cloudUpdateMember(userId: m.userId, active: !m.active)
                                                     memberStatusMsg = (r.ok, r.message)
                                                     if r.ok { await refreshMembers() }
                                                 }
+                                            } label: {
+                                                Label(
+                                                    m.active ? "停用账号" : "启用账号",
+                                                    systemImage: m.active ? "person.slash" : "person.badge.shield.checkmark"
+                                                )
                                             }
-                                            .font(.caption)
-                                            .foregroundStyle(m.active ? Color.orange : Color.green)
-                                            .buttonStyle(.borderless)
-
-                                            Button("重设密码") {
-                                                resetPwdMember = m
-                                                resetPwdText = ""
-                                            }
-                                            .font(.caption)
-                                            .buttonStyle(.borderless)
+                                        } label: {
+                                            Image(systemName: "ellipsis.circle")
+                                                .font(.system(size: 18, weight: .regular))
+                                                .symbolRenderingMode(.monochrome)
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 28, height: 28)
+                                                .contentShape(Rectangle().inset(by: -8))
                                         }
+                                        .buttonStyle(.borderless)
+                                        .tint(.secondary)
+                                        .accessibilityLabel("\(m.displayName) 更多操作")
                                     }
                                 }
                                 .padding(.vertical, 2)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("成员与角色管理")
+                            Spacer()
+                            Button {
+                                Task { await refreshMembers() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .textCase(nil)
+                            .accessibilityLabel("刷新成员列表")
+                        }
+                    } footer: {
+                        Text("点击成员右侧「⋯」可调整角色、权限、重设密码或停用账号。")
+                    }
+                    .glassSheetRowBackground()
+
+                    Section {
+                        Button {
+                            showCreateMemberSheet = true
+                        } label: {
+                            Label("新增成员 / 角色账号", systemImage: "person.badge.plus")
+                        }
+
+                        if store.isCloudBrandOwner {
+                            Button {
+                                showTransferOwnerSheet = true
+                            } label: {
+                                Label("转移品牌总账号", systemImage: "arrow.left.arrow.right.circle")
                             }
                         }
                     }
@@ -832,13 +881,12 @@ struct PrinterSettingsSheet: View {
                     Toggle("启用标签打印", isOn: $printer.enabled)
                         .disabled(!canEditBinding)
 
-                    HStack {
-                        Text("接口节点")
-                        Spacer()
+                    LabeledContent("接口节点") {
                         Picker("", selection: regionBinding) {
                             Text("国内节点").tag("cn")
                             Text("国际节点").tag("intl")
                         }
+                        .labelsHidden()
                         .pickerStyle(.segmented)
                         .frame(width: 170)
                         .disabled(!canEditBinding)
@@ -1044,11 +1092,10 @@ struct AppUpdateSheet: View {
         NavigationStack {
             Form {
                 Section("当前版本") {
-                    HStack {
-                        Text("Tea Space iOS")
-                        Spacer()
+                    LabeledContent("Tea Space iOS") {
                         Text("v\(currentVersion)\(currentBuild > 0 ? " (b\(currentBuild))" : "")")
                             .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
                             .foregroundStyle(AppTheme.brand(for: scheme))
                     }
                 }

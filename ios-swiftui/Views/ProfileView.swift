@@ -52,314 +52,333 @@ struct ProfileView: View {
     ]
 
     var body: some View {
+        let hasCustomBg = !store.state.settings.customBg.isEmpty
+        let isReadOnlyLocked = store.isCloudSignedIn && !store.isCloudOwner
+
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    // 账号卡片
-                    profileSection {
-                        if store.isCloudSignedIn {
-                            HStack(spacing: 8) {
-                                Button {
-                                    showAccountSheet = true
-                                } label: {
-                                    HStack(spacing: 14) {
-                                        AccountAvatarView(
-                                            avatarRaw: store.state.account.avatar,
-                                            fallbackName: store.state.account.userName,
-                                            size: 56
-                                        )
+            List {
+                // 账号卡片
+                Section {
+                    if store.isCloudSignedIn {
+                        HStack(spacing: 12) {
+                            Button {
+                                showAccountSheet = true
+                            } label: {
+                                HStack(spacing: 14) {
+                                    AccountAvatarView(
+                                        avatarRaw: store.state.account.avatar,
+                                        fallbackName: store.state.account.userName,
+                                        size: 56
+                                    )
 
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 8) {
-                                                Text(store.state.account.userName.isEmpty ? (store.cloudUser?.displayName ?? "店长") : store.state.account.userName)
-                                                    .font(.headline.weight(.bold))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                Text(store.cloudUser?.roleLabel ?? (store.state.account.role.isEmpty ? "店长" : store.state.account.role))
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(AppTheme.brand(for: scheme))
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 2)
-                                                    .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
-                                            }
-                                            Text(store.cloudStore?.name ?? store.state.account.storeName)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 8) {
+                                            Text(store.state.account.userName.isEmpty ? (store.cloudUser?.displayName ?? "店长") : store.state.account.userName)
+                                                .font(.headline.weight(.semibold))
+                                                .foregroundStyle(.primary)
                                                 .lineLimit(1)
-                                            Text("账号：\(store.cloudUser?.username ?? (store.state.account.phone.isEmpty ? "未绑定" : store.state.account.phone))")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                            Text(store.cloudUser?.roleLabel ?? (store.state.account.role.isEmpty ? "店长" : store.state.account.role))
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 2)
+                                                .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
                                         }
-                                        Spacer()
+                                        Text(store.cloudStore?.name ?? store.state.account.storeName)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Text("账号：\(store.cloudUser?.username ?? (store.state.account.phone.isEmpty ? "未绑定" : store.state.account.phone))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
-                                    .contentShape(Rectangle())
+                                    Spacer(minLength: 4)
                                 }
-                                .buttonStyle(.plain)
-
-                                if let offlineMsg = store.cloudOfflineBanner {
-                                    Button {
-                                        store.showToast(offlineMsg, isError: false)
-                                    } label: {
-                                        Image(systemName: "wifi.slash")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(AppTheme.statusWarning(for: scheme))
-                                            .frame(width: 28, height: 28)
-                                            .background(AppTheme.statusWarning(for: scheme).opacity(0.22), in: Circle())
-                                            .overlay(
-                                                Circle()
-                                                    .strokeBorder(AppTheme.statusWarning(for: scheme).opacity(0.35), lineWidth: 0.75)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(offlineMsg)
-                                }
-
-                                Button {
-                                    showAccountSheet = true
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.leading, 2)
-                                }
-                                .buttonStyle(.plain)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                        } else {
-                            VStack(spacing: 10) {
-                                Image(systemName: "person.circle")
-                                    .font(.system(size: 44))
-                                    .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+
+                            if let offlineMsg = store.cloudOfflineBanner {
+                                Button {
+                                    store.showToast(offlineMsg, isError: false)
+                                } label: {
+                                    Image(systemName: "wifi.slash")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(AppTheme.statusWarning(for: scheme))
+                                        .frame(width: 28, height: 28)
+                                        .background(AppTheme.statusWarning(for: scheme).opacity(0.22), in: Circle())
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(AppTheme.statusWarning(for: scheme).opacity(0.35), lineWidth: 0.75)
+                                        )
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(offlineMsg)
+                            }
+
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: "person.circle")
+                                .font(.system(size: 44))
+                                .foregroundStyle(.secondary)
+                            VStack(spacing: 4) {
                                 Text("当前未登录")
                                     .font(.headline)
                                 Text("登录后可显示门店与员工身份，便于交接班管理。")
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
-                                Button {
-                                    store.offlineGuestMode = false
-                                } label: {
-                                    Text("立即登录 / 绑定门店")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.onBrand(for: scheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.brand(for: scheme), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 16)
-                        }
-                    }
-
-                    // 门店数据概览
-                    profileSection {
-                        HStack(spacing: 10) {
-                            statColumn(label: "配方数", value: store.state.recipes.count)
-                            Rectangle()
-                                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.06))
-                                .frame(width: 0.5, height: 32)
-                            statColumn(label: "原料种数", value: store.state.inventory.count)
-                            Rectangle()
-                                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.06))
-                                .frame(width: 0.5, height: 32)
-                            statColumn(label: "效期批次", value: store.state.batches.count)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                    }
-
-                    // 常规与外观
-                    profileSection("常规与外观") {
-                        HStack {
-                            Label("外观主题", systemImage: "paintbrush")
-                            Spacer()
-                            Picker("", selection: $store.state.settings.themeMode) {
-                                Text("自动").tag("auto")
-                                Text("浅色").tag("light")
-                                Text("深色").tag("dark")
+                            Button {
+                                store.offlineGuestMode = false
+                            } label: {
+                                Text("立即登录 / 绑定门店")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
                             }
-                            .pickerStyle(.segmented)
-                            .frame(width: 170)
-                            .onChange(of: store.state.settings.themeMode) { _, newMode in
-                                if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
-                                    store.markUserSyncPending("themeMode")
-                                    Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
-                                }
-                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-
-                        softDivider
-
-                        HStack {
-                            Label("临期提醒阈值", systemImage: "bell.badge")
-                            Spacer()
-                            Picker("", selection: $store.state.settings.expiryWarningMinutes) {
-                                ForEach(warnOptions, id: \.minutes) { opt in
-                                    Text(opt.label).tag(opt.minutes)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
+                    }
+                }
+                .adaptiveRowBackground(hasCustomBg)
 
-                        softDivider
+                // 门店数据概览
+                Section {
+                    HStack(spacing: 0) {
+                        statColumn(label: "配方数", value: store.state.recipes.count)
+                        Divider()
+                            .frame(height: 30)
+                        statColumn(label: "原料种数", value: store.state.inventory.count)
+                        Divider()
+                            .frame(height: 30)
+                        statColumn(label: "效期批次", value: store.state.batches.count)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .adaptiveRowBackground(hasCustomBg)
 
-                        HStack {
-                            PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                                Label("更换背景照片", systemImage: "photo")
-                                    .foregroundStyle(.primary)
+                // 常规与外观
+                Section("常规与外观") {
+                    LabeledContent {
+                        Picker("", selection: $store.state.settings.themeMode) {
+                            Text("自动").tag("auto")
+                            Text("浅色").tag("light")
+                            Text("深色").tag("dark")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 156)
+                        .onChange(of: store.state.settings.themeMode) { _, newMode in
+                            if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
+                                store.markUserSyncPending("themeMode")
+                                Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
                             }
-                            Spacer()
-                            if !store.state.settings.customBg.isEmpty {
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            rowIcon("paintbrush", color: .blue)
+                            Text("外观主题")
+                        }
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+
+                    Picker(selection: $store.state.settings.expiryWarningMinutes) {
+                        ForEach(warnOptions, id: \.minutes) { opt in
+                            Text(opt.label).tag(opt.minutes)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            rowIcon("bell.badge", color: .orange)
+                            Text("临期提醒阈值")
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+
+                    HStack(spacing: 12) {
+                        PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                            HStack(spacing: 12) {
+                                rowIcon("photo", color: .indigo)
+                                Text("更换背景照片")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 4)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !store.state.settings.customBg.isEmpty {
+                            Button("恢复默认") {
+                                store.clearCustomBackground()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            rowIcon("paintpalette", color: .pink)
+                            Text("自定义主题色")
+                            Spacer(minLength: 4)
+                            if !store.state.settings.accentColor.isEmpty {
                                 Button("恢复默认") {
-                                    store.clearCustomBackground()
+                                    store.state.settings.accentColor = ""
+                                    store.showToast("已恢复默认主题色")
+                                    if store.isCloudSignedIn {
+                                        store.markUserSyncPending("accentColor")
+                                        Task { _ = await store.cloudUpdateUserPrefs(accentColor: "") }
+                                    }
                                 }
                                 .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderless)
                             }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-
-                        softDivider
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Label("自定义主题色", systemImage: "paintpalette")
-                                Spacer()
-                                if !store.state.settings.accentColor.isEmpty {
-                                    Button("恢复默认") {
-                                        store.state.settings.accentColor = ""
-                                        store.showToast("已恢复默认主题色")
-                                        if store.isCloudSignedIn {
-                                            store.markUserSyncPending("accentColor")
-                                            Task { _ = await store.cloudUpdateUserPrefs(accentColor: "") }
-                                        }
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                }
-                                ColorPicker(
-                                    "",
-                                    selection: Binding(
-                                        get: { AppTheme.brand(for: scheme) },
-                                        set: { newColor in
-                                            let hex = newColor.toHexString
-                                            if !hex.isEmpty {
-                                                store.state.settings.accentColor = hex
-                                                if store.isCloudSignedIn {
-                                                    store.markUserSyncPending("accentColor")
-                                                    Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
-                                                }
+                            ColorPicker(
+                                "",
+                                selection: Binding(
+                                    get: { AppTheme.brand(for: scheme) },
+                                    set: { newColor in
+                                        let hex = newColor.toHexString
+                                        if !hex.isEmpty {
+                                            store.state.settings.accentColor = hex
+                                            if store.isCloudSignedIn {
+                                                store.markUserSyncPending("accentColor")
+                                                Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
                                             }
                                         }
-                                    ),
-                                    supportsOpacity: false
-                                )
-                                .labelsHidden()
-                            }
-
-                            HStack(spacing: 10) {
-                                ForEach(accentPresets, id: \.hex) { preset in
-                                    let isSelected = AppTheme.sanitizeHex(store.state.settings.accentColor) == preset.hex
-                                    Button {
-                                        store.state.settings.accentColor = preset.hex
-                                        store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
-                                        if store.isCloudSignedIn {
-                                            store.markUserSyncPending("accentColor")
-                                            Task { _ = await store.cloudUpdateUserPrefs(accentColor: preset.hex) }
-                                        }
-                                    } label: {
-                                        Circle()
-                                            .fill(preset.color)
-                                            .frame(width: 24, height: 24)
-                                            .overlay(
-                                                Circle()
-                                                    .strokeBorder(
-                                                        scheme == .dark ? Color.white : Color.primary.opacity(0.65),
-                                                        lineWidth: isSelected ? 2 : 0
-                                                    )
-                                            )
-                                            .overlay(
-                                                Circle()
-                                                    .stroke(preset.color.opacity(0.65), lineWidth: isSelected ? 2 : 0)
-                                                    .padding(-3)
-                                            )
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(preset.label)
+                                ),
+                                supportsOpacity: false
+                            )
+                            .labelsHidden()
+                        }
+
+                        HStack(spacing: 12) {
+                            ForEach(accentPresets, id: \.hex) { preset in
+                                let isSelected = AppTheme.sanitizeHex(store.state.settings.accentColor) == preset.hex
+                                Button {
+                                    store.state.settings.accentColor = preset.hex
+                                    store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
+                                    if store.isCloudSignedIn {
+                                        store.markUserSyncPending("accentColor")
+                                        Task { _ = await store.cloudUpdateUserPrefs(accentColor: preset.hex) }
+                                    }
+                                } label: {
+                                    Circle()
+                                        .fill(preset.color)
+                                        .frame(width: 24, height: 24)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(
+                                                    scheme == .dark ? Color.white : Color.primary.opacity(0.65),
+                                                    lineWidth: isSelected ? 2 : 0
+                                                )
+                                        )
+                                        .overlay(
+                                            Circle()
+                                                .stroke(preset.color.opacity(0.65), lineWidth: isSelected ? 2 : 0)
+                                                .padding(-3)
+                                        )
+                                        .contentShape(Circle().inset(by: -6))
                                 }
-                                Spacer()
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(preset.label)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
+                            Spacer()
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                        .padding(.leading, 40)
                     }
+                    .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+                }
+                .adaptiveRowBackground(hasCustomBg)
 
-                    // 分类设置
-                    profileSection("分类设置") {
-                        menuRow(icon: "book.closed", color: .brown, title: "配方设置 · 分类管理") {
-                            activeCategoryDomain = CategoryDomainSheet(domain: .recipe, title: "配方分类管理")
-                        }
-                        softDivider
-                        menuRow(icon: "shippingbox", color: .teal, title: "仓库设置 · 分类管理") {
-                            activeCategoryDomain = CategoryDomainSheet(domain: .inventory, title: "仓库分类管理")
-                        }
-                        softDivider
-                        menuRow(icon: "tray.full", color: .indigo, title: "备料设置 · 分类管理") {
-                            activeCategoryDomain = CategoryDomainSheet(domain: .prep, title: "备料分类管理")
-                        }
+                // 分类设置
+                Section("分类设置") {
+                    menuRow(icon: "book.closed", color: .brown, title: "配方设置 · 分类管理") {
+                        activeCategoryDomain = CategoryDomainSheet(domain: .recipe, title: "配方分类管理")
                     }
-
-                    // 打印与 AI
-                    profileSection("打印与 AI") {
-                        menuRow(icon: "printer", color: .blue, title: "飞鹅云标签打印") {
-                            showPrinterSheet = true
-                        }
-                        softDivider
-                        menuRow(icon: "sparkles", color: .purple, title: "AI 助手与模型") {
-                            showAISettingsSheet = true
-                        }
+                    menuRow(icon: "shippingbox", color: .teal, title: "仓库设置 · 分类管理") {
+                        activeCategoryDomain = CategoryDomainSheet(domain: .inventory, title: "仓库分类管理")
                     }
+                    menuRow(icon: "tray.full", color: .indigo, title: "备料设置 · 分类管理") {
+                        activeCategoryDomain = CategoryDomainSheet(domain: .prep, title: "备料分类管理")
+                    }
+                }
+                .adaptiveRowBackground(hasCustomBg)
 
-                    // 数据管理
-                    profileSection("数据管理") {
-                        if store.isCloudSignedIn {
-                            let lastSync = store.cloudConfig.lastSyncAt
-                            let pending = store.cloudConfig.hasPendingPush ? " · 待同步" : ""
-                            let verLabel = "品牌 v\(store.cloudConfig.brandRev ?? 0) · 门店 v\(store.cloudConfig.storeRev ?? store.cloudConfig.dataVersion)"
-                            let subtitle = "\(verLabel) · \(lastSync.isEmpty ? "尚未同步" : lastSync)\(pending)"
-                            HStack(spacing: 12) {
-                                Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
-                                    .background(Color.orange, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                // 打印与 AI
+                Section("打印与 AI") {
+                    menuRow(icon: "printer", color: .blue, title: "飞鹅云标签打印") {
+                        showPrinterSheet = true
+                    }
+                    menuRow(icon: "sparkles", color: .purple, title: "AI 助手与模型") {
+                        showAISettingsSheet = true
+                    }
+                }
+                .adaptiveRowBackground(hasCustomBg)
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("云同步")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(store.cloudConfig.hasPendingPush ? AppTheme.statusWarning(for: scheme) : .secondary)
-                                        .lineLimit(1)
+                // 数据管理
+                Section("数据管理") {
+                    if store.isCloudSignedIn {
+                        let lastSync = formatShortSyncTime(store.cloudConfig.lastSyncAt)
+                        let hasConflict = (store.cloudConfig.conflictVersion ?? 0) > 0
+                        let pending = store.cloudConfig.hasPendingPush ? " · 待同步" : ""
+                        let verLabel = "品牌v\(store.cloudConfig.brandRev ?? 0) · 门店v\(store.cloudConfig.storeRev ?? store.cloudConfig.dataVersion)"
+                        let subtitle = hasConflict
+                            ? "云端版本冲突 · 点击处理"
+                            : "\(verLabel) · \(lastSync.isEmpty ? "尚未同步" : lastSync)\(pending)"
+
+                        HStack(spacing: 12) {
+                            Button {
+                                if hasConflict {
+                                    conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
+                                    showSyncConflictAlert = true
+                                } else {
+                                    let detail = lastSync.isEmpty ? "尚未完成首次同步" : "上次同步：\(store.cloudConfig.lastSyncAt)"
+                                    store.showToast(detail)
                                 }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    rowIcon(hasConflict ? "exclamationmark.icloud" : "arrow.triangle.2.circlepath.icloud", color: hasConflict ? .red : .orange)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("云同步")
+                                            .foregroundStyle(.primary)
+                                        Text(subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(
+                                                hasConflict
+                                                    ? Color(.systemRed)
+                                                    : (store.cloudConfig.hasPendingPush ? AppTheme.statusWarning(for: scheme) : .secondary)
+                                            )
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.9)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                                Spacer(minLength: 6)
-
+                            HStack(spacing: 6) {
                                 Button {
                                     Task {
                                         let pullRes = await store.cloudIncrementalPull()
                                         if pullRes.ok && !store.isCloudReadOnly {
                                             let pushRes = await store.cloudIncrementalPush()
                                             if pushRes.conflictCount > 0 {
-                                                conflictRemoteVersion = store.cloudConfig.conflictVersion
+                                                conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
                                                 showSyncConflictAlert = true
                                             }
                                         }
@@ -375,10 +394,10 @@ struct ProfileView: View {
                                             .foregroundStyle(AppTheme.brand(for: scheme))
                                             .padding(.horizontal, 12)
                                             .frame(height: 28)
-                                            .background(AppTheme.brand(for: scheme).opacity(0.12), in: Capsule())
+                                            .softActionPill(tint: AppTheme.brand(for: scheme))
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.borderless)
                                 .disabled(store.cloudSyncBusy)
 
                                 Menu {
@@ -392,7 +411,7 @@ struct ProfileView: View {
                                             Task {
                                                 let r = await store.cloudIncrementalPush()
                                                 if r.conflictCount > 0 {
-                                                    conflictRemoteVersion = store.cloudConfig.conflictVersion
+                                                    conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
                                                     showSyncConflictAlert = true
                                                 }
                                             }
@@ -413,82 +432,90 @@ struct ProfileView: View {
                                     }
                                 } label: {
                                     Image(systemName: "ellipsis.circle")
-                                        .font(.body)
+                                        .font(.system(size: 18, weight: .regular))
+                                        .symbolRenderingMode(.monochrome)
                                         .foregroundStyle(.secondary)
-                                        .frame(minWidth: 44, minHeight: 44)
-                                        .contentShape(Rectangle())
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle().inset(by: -8))
                                 }
+                                .buttonStyle(.borderless)
+                                .tint(.secondary)
                                 .accessibilityLabel("更多同步选项")
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            softDivider
                         }
-                        let webdavLast = store.loadWebDAVConfig().config.lastBackupAt
-                        menuRow(
-                            icon: "icloud.and.arrow.up",
-                            color: .indigo,
-                            title: "WebDAV 云备份",
-                            subtitle: webdavLast.isEmpty ? nil : "上次备份：\(webdavLast)"
-                        ) {
-                            showWebDAVSheet = true
-                        }
-                        softDivider
-                        menuRow(icon: "square.and.arrow.up", color: .blue, title: "导出 JSON 备份") {
-                            includePrinterSecret = false
-                            includeCustomBg = false
-                            showExportSheet = true
-                        }
-                        softDivider
-                        menuRow(icon: "doc.badge.plus", color: .green, title: "增量导入数据") {
-                            if store.isCloudSignedIn && !store.isCloudOwner {
-                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
-                                return
-                            }
-                            pendingImport = nil
-                            pendingImportError = nil
-                            showImportModeDialog = false
-                            importMode = .merge
-                            showImporter = true
-                        }
-                        softDivider
-                        menuRow(icon: "square.and.arrow.down", color: .purple, title: "恢复数据备份（覆盖）") {
-                            if store.isCloudSignedIn && !store.isCloudOwner {
-                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
-                                return
-                            }
-                            pendingImport = nil
-                            pendingImportError = nil
-                            showImportModeDialog = false
-                            importMode = .replace
-                            showImporter = true
-                        }
-                        softDivider
-                        menuRow(icon: "trash", color: .red, title: "清空所有数据", isDestructive: true) {
-                            if store.isCloudSignedIn && !store.isCloudOwner {
-                                store.showToast("当前为只读成员，无权修改门店数据", isError: true)
-                                return
-                            }
-                            showResetConfirm = true
-                        }
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
                     }
 
-                    // 关于
-                    profileSection("关于") {
-                        menuRow(icon: "arrow.triangle.2.circlepath", color: .mint, title: "检查新版本") {
-                            showUpdateSheet = true
+                    let webdavLast = store.loadWebDAVConfig().config.lastBackupAt
+                    menuRow(
+                        icon: "icloud.and.arrow.up",
+                        color: .indigo,
+                        title: "WebDAV 云备份",
+                        subtitle: webdavLast.isEmpty ? nil : "上次备份：\(webdavLast)"
+                    ) {
+                        showWebDAVSheet = true
+                    }
+                    menuRow(icon: "square.and.arrow.up", color: .blue, title: "导出 JSON 备份") {
+                        includePrinterSecret = false
+                        includeCustomBg = false
+                        showExportSheet = true
+                    }
+                    menuRow(icon: "doc.badge.plus", color: .teal, title: "增量导入数据", isLocked: isReadOnlyLocked) {
+                        if isReadOnlyLocked {
+                            store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                            return
                         }
-                        softDivider
-                        menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
-                            showAbout = true
+                        pendingImport = nil
+                        pendingImportError = nil
+                        showImportModeDialog = false
+                        importMode = .merge
+                        showImporter = true
+                    }
+                    menuRow(icon: "square.and.arrow.down", color: .indigo, title: "恢复数据备份（覆盖）", isLocked: isReadOnlyLocked) {
+                        if isReadOnlyLocked {
+                            store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                            return
                         }
+                        pendingImport = nil
+                        pendingImportError = nil
+                        showImportModeDialog = false
+                        importMode = .replace
+                        showImporter = true
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .adaptiveRowBackground(hasCustomBg)
+
+                // 危险操作（独立分组 + 原生页脚说明）
+                Section {
+                    menuRow(icon: "trash", color: .red, title: "清空所有数据", isDestructive: true, isLocked: isReadOnlyLocked) {
+                        if isReadOnlyLocked {
+                            store.showToast("当前为只读成员，无权修改门店数据", isError: true)
+                            return
+                        }
+                        showResetConfirm = true
+                    }
+                } footer: {
+                    Text(
+                        isReadOnlyLocked
+                            ? "当前为只读成员，无权导入、覆盖或清空门店数据。"
+                            : "清空操作不可撤销，建议提前导出 JSON 备份或确认云同步已完成。"
+                    )
+                }
+                .adaptiveRowBackground(hasCustomBg)
+
+                // 关于
+                Section("关于") {
+                    menuRow(icon: "arrow.triangle.2.circlepath", color: .mint, title: "检查新版本") {
+                        showUpdateSheet = true
+                    }
+                    menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
+                        showAbout = true
+                    }
+                }
+                .adaptiveRowBackground(hasCustomBg)
             }
-            .background { AmbientBackgroundView() }
+            .listStyle(.insetGrouped)
+            .customBackgroundIfNeeded(hasCustomBg)
             .navigationTitle("我的")
         }
         .onChange(of: pickedPhoto) { _, item in
@@ -531,8 +558,10 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            let remoteVer = conflictRemoteVersion.map { "v\($0)" } ?? "更高版本"
-            Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)。请选择采用最新云端数据，或强制用本机冲突项覆盖云端。")
+            let remoteVer = conflictRemoteVersion.flatMap { $0 > 0 ? "v\($0)" : nil } ?? "更高版本"
+            let detail = (store.cloudConfig.lastPushError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let suffix = detail.isEmpty ? "" : "（\(detail)）"
+            Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)\(suffix)。请选择采用最新云端数据，或强制用本机冲突项覆盖云端。")
         }
         .sheet(isPresented: $showWebDAVSheet) {
             WebDAVSettingsSheet()
@@ -633,40 +662,23 @@ struct ProfileView: View {
 
     private func statColumn(label: String, value: Int) -> some View {
         VStack(spacing: 2) {
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
             Text("\(value)")
-                .font(.title3.weight(.bold))
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
                 .foregroundStyle(.primary)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func profileSection<Content: View>(
-        _ title: String? = nil,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let hasCustomBg = !store.state.settings.customBg.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
-            if let title {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-            }
-            VStack(spacing: 0) {
-                content()
-            }
-            .background {
-                UnifiedCardBackground(hasCustomBg: hasCustomBg)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-    }
-
-    private var softDivider: some View {
-        SoftCardDivider(leading: 56, trailing: 16)
+    private func rowIcon(_ icon: String, color: Color) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 28, height: 28)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func menuRow(
@@ -675,35 +687,42 @@ struct ProfileView: View {
         title: String,
         subtitle: String? = nil,
         isDestructive: Bool = false,
+        isLocked: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button(role: isDestructive && !isLocked ? .destructive : nil, action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 28, height: 28)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                rowIcon(icon, color: color)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .foregroundStyle(isDestructive ? Color(.systemRed) : .primary)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                Spacer(minLength: 4)
+                Image(systemName: isLocked ? "lock.fill" : "chevron.right")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .opacity(isLocked ? 0.58 : 1.0)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+    }
+    private func formatShortSyncTime(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let normalized = trimmed.replacingOccurrences(of: "T", with: " ")
+        if normalized.count >= 16, normalized[normalized.index(normalized.startIndex, offsetBy: 4)] == "-" {
+            let start = normalized.index(normalized.startIndex, offsetBy: 5)
+            let end = normalized.index(normalized.startIndex, offsetBy: 16)
+            return String(normalized[start..<end])
+        }
+        return trimmed
     }
 }
 

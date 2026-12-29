@@ -658,6 +658,9 @@ struct PrepEditorSheet: View {
     @State private var activeVariantIndex = 0
     @State private var newPortionName = ""
     @State private var showAddPortion = false
+    @State private var editingPortionIndex: Int?
+    @State private var editingPortionName = ""
+    @State private var showRenamePortion = false
     @State private var showSaveVersionAlert = false
     @State private var newVersionNote = ""
     @State private var duplicateSopAlert: SopDoc?
@@ -792,13 +795,28 @@ struct PrepEditorSheet: View {
             }
             .glassSheetRowBackground()
 
-            Section("多份量配比（可选）") {
+            Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(variants.indices, id: \.self) { idx in
                             let isActive = activeVariantIndex == idx
-                            Button {
-                                activeVariantIndex = idx
+                            Menu {
+                                Button {
+                                    editingPortionIndex = idx
+                                    editingPortionName = variants[idx].size
+                                    showRenamePortion = true
+                                } label: {
+                                    Label("修改", systemImage: "pencil")
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    removePortion(at: idx)
+                                } label: {
+                                    Label("移除", systemImage: "trash")
+                                }
+                                .tint(Color(.systemRed))
                             } label: {
                                 Text(variants[idx].size)
                                     .font(.subheadline.weight(.semibold))
@@ -813,8 +831,19 @@ struct PrepEditorSheet: View {
                                         }
                                     }
                                     .conditionalGlassPill(!isActive)
+                                    .contentShape(Capsule())
+                            } primaryAction: {
+                                activeVariantIndex = idx
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
+                            .accessibilityAction(named: "修改") {
+                                editingPortionIndex = idx
+                                editingPortionName = variants[idx].size
+                                showRenamePortion = true
+                            }
+                            .accessibilityAction(named: "移除") {
+                                removePortion(at: idx)
+                            }
                         }
 
                         Button {
@@ -829,25 +858,18 @@ struct PrepEditorSheet: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
                                 .softActionPill(tint: AppTheme.brand(for: scheme))
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                     }
                     .padding(.vertical, 2)
                 }
 
                 if variants.indices.contains(activeVariantIndex) {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("【\(variants[activeVariantIndex].size)】配比明细")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("移除该份量", role: .destructive) {
-                                variants.remove(at: activeVariantIndex)
-                                activeVariantIndex = max(0, activeVariantIndex - 1)
-                            }
-                            .font(.subheadline)
-                        }
+                        Text("【\(variants[activeVariantIndex].size)】配比明细")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
                         TextEditor(text: $variants[activeVariantIndex].ingredients)
                             .font(.body)
                             .scrollContentBackground(.hidden)
@@ -867,6 +889,12 @@ struct PrepEditorSheet: View {
                             .frame(minHeight: 68)
                             .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                }
+            } header: {
+                Text("多份量配比（可选）")
+            } footer: {
+                if !variants.isEmpty {
+                    Text("长按份量按钮可修改名称或移除。")
                 }
             }
             .glassSheetRowBackground()
@@ -962,6 +990,44 @@ struct PrepEditorSheet: View {
             }
         } message: {
             Text(variants.isEmpty ? "输入份量名称后点击添加。" : "输入份量名称后点击添加，将自动沿用首份的配比明细与参考出杯。")
+        }
+        .alert("修改份量", isPresented: $showRenamePortion) {
+            TextField("份量名称（如：1份 / 2份）", text: $editingPortionName)
+            Button("保存") {
+                if let idx = editingPortionIndex, variants.indices.contains(idx) {
+                    let next = editingPortionName.trimmingCharacters(in: .whitespaces)
+                    if next.isEmpty {
+                        store.showToast("份量名称不能为空", isError: true)
+                    } else if variants.enumerated().contains(where: { $0.offset != idx && $0.element.size == next }) {
+                        store.showToast("已存在同名份量「\(next)」", isError: true)
+                    } else {
+                        variants[idx].size = next
+                        activeVariantIndex = idx
+                    }
+                }
+                editingPortionIndex = nil
+                editingPortionName = ""
+            }
+            Button("取消", role: .cancel) {
+                editingPortionIndex = nil
+                editingPortionName = ""
+            }
+        } message: {
+            Text("修改后将保留该份量下的配比明细与参考出杯。")
+        }
+    }
+
+    private func removePortion(at idx: Int) {
+        guard variants.indices.contains(idx) else { return }
+        withAnimation(.snappy(duration: 0.22)) {
+            variants.remove(at: idx)
+            if variants.isEmpty {
+                activeVariantIndex = 0
+            } else if activeVariantIndex == idx {
+                activeVariantIndex = max(0, idx - 1)
+            } else if activeVariantIndex > idx {
+                activeVariantIndex -= 1
+            }
         }
     }
 
