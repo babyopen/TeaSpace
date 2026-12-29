@@ -19,9 +19,9 @@ const BG_STORAGE_KEY = 'teaspace_manager_bg_v1';
 
 const LEGACY_BG_STORAGE_KEYS = ['milktea_manager_bg_v1'];
 
-const APP_VERSION = '3.24';
+const APP_VERSION = '3.25';
 
-const APP_BUILD_DATE = '2026-12-27';
+const APP_BUILD_DATE = '2026-12-29';
 
 const DEFAULT_RECIPE_CATEGORIES = ['奶茶系列', '鲜奶系列', '果茶系列', '纯茶奶盖', '季节限定'];
 

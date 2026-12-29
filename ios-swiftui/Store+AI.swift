@@ -87,9 +87,9 @@ extension ShopStore {
                 messages.append(ChatMessage(id: pendingId, isUser: false, text: "正在识别附件「\(att.name)」中的配方信息…", source: "cloud", pending: true))
                 llmRequestTask?.cancel()
                 llmRequestTask = Task { [weak self] in
-                    let result = await extractRecipesWithCloudLLM(prompt: trimmed, attachment: att, config: aiCfg)
-                    if Task.isCancelled { return }
                     guard let self else { return }
+                    let result = await self.extractRecipesWithCloudLLM(prompt: trimmed, attachment: att, config: aiCfg)
+                    if Task.isCancelled { return }
                     if let idx = self.messages.firstIndex(where: { $0.id == pendingId }) {
                         if result.ok && !result.cards.isEmpty {
                             let reply = result.text.isEmpty ? "已识别到 \(result.cards.count) 款配方，确认无误后点击「确认添加配方」入库：" : result.text
@@ -163,9 +163,9 @@ extension ShopStore {
 
         llmRequestTask?.cancel()
         llmRequestTask = Task { [weak self] in
-            let result = await askCloudLLM(question: trimmed, config: aiCfg)
-            if Task.isCancelled { return }
             guard let self else { return }
+            let result = await self.askCloudLLM(question: trimmed, config: aiCfg)
+            if Task.isCancelled { return }
             if let idx = self.messages.firstIndex(where: { $0.id == pendingId }) {
                 if result.ok {
                     self.messages[idx] = ChatMessage(id: pendingId, isUser: false, text: result.text, source: "cloud")
