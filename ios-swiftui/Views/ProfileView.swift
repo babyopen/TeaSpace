@@ -321,7 +321,7 @@ struct ProfileView: View {
                             icon: "shippingbox.and.arrow.backward",
                             color: .cyan,
                             title: "总部物料库",
-                            badge: "\((store.state.materialCatalog ?? []).count) 项"
+                            subtitle: "已维护 \((store.state.materialCatalog ?? []).count) 项标准物料"
                         ) {
                             showMaterialCatalogSheet = true
                         }
@@ -839,7 +839,7 @@ private struct MaterialCatalogManagerSheet: View {
     }
 
     private var categories: [String] {
-        let list = store.inventoryCategories
+        let list = store.state.settings.inventoryCategories
         return list.isEmpty ? ["小料"] : list
     }
 
