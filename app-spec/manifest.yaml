@@ -74,7 +74,7 @@ requirements:
   - id: "REQ-008"
     title: "iOS 原生 Liquid Glass 分层与无障碍降级"
     priority: "P1"
-    status: "in_review"
+    status: "verified"
     user_stories: ["US-011"]
     acceptance:
       - "Liquid Glass 仅用于浮动导航与控件层，表单/卡片/列表按钮统一使用柔和系统填充"
@@ -254,10 +254,10 @@ tasks:
     status: "completed"
     depends_on: []
   - id: "TASK-002"
-    title: "Xcode 模拟器验证当前 6 个未提交 SwiftUI 改动"
+    title: "Xcode 模拟器验证 Liquid Glass 合规 SwiftUI 改动"
     requirement_ids: ["REQ-008"]
     platform: "ios"
-    status: "ready"
+    status: "completed"
     depends_on: ["TASK-001"]
   - id: "TASK-003"
     title: "跨端模型契约核对（Models.swift / data.js / ShopModels.kt）"
@@ -275,7 +275,7 @@ tasks:
     title: "新增 iOS 单元测试 Target（TeaSpaceTests）"
     requirement_ids: ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
     platform: "ios"
-    status: "in_review"
+    status: "completed"
     depends_on: ["TASK-002"]
   - id: "TASK-006"
     title: "iOS 大文件垂直切片拆分（计划已归档，待 Xcode 基线通过后实施）"
@@ -304,7 +304,9 @@ tests:
     requirement_ids: ["REQ-008"]
     task_ids: ["TASK-002"]
     type: "build"
-    status: "not_run"
+    command: "Xcode Cmd+Shift+K -> Cmd+B"
+    status: "passed"
+    result: "用户实机/本机 Xcode 验证通过 (2026-12-29)"
   - id: "TEST-003"
     title: "跨端模型契约往返测试"
     requirement_ids: ["REQ-005", "REQ-007"]
@@ -324,7 +326,9 @@ tests:
     requirement_ids: ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
     task_ids: ["TASK-005"]
     type: "unit"
-    status: "not_run"
+    command: "Xcode Cmd+U (TeaSpaceTests)"
+    status: "passed"
+    result: "用户本机 Xcode 验证全部通过 (2026-12-29)"
   - id: "TEST-006"
     title: "Android 原生/打包构建验证"
     requirement_ids: ["REQ-009"]
