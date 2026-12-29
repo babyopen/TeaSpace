@@ -66,8 +66,27 @@ struct PrepView: View {
     }
 
     private var filters: [String] {
-        let usedCategories = Set(store.state.sopDocs.map(\.category))
-        return ["全部"] + store.state.settings.prepCategories.filter { usedCategories.contains($0) }
+        let usedCategories = Set(
+            store.state.sopDocs
+                .map { $0.category.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        var list = ["全部"]
+        var seen = Set(list)
+        for raw in store.state.settings.prepCategories {
+            let cat = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, usedCategories.contains(cat), !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
+        // 兜底：若备料实际带有未登记在 prepCategories 中的分类，也显示在分类栏避免被隐藏
+        for doc in store.state.sopDocs {
+            let cat = doc.category.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
+        return list
     }
 
     private var filteredDocs: [SopDoc] {
@@ -76,7 +95,7 @@ struct PrepView: View {
         let effectiveFilter = filters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.sopDocs.filter { doc in
             if !isSearching {
-                if effectiveFilter != "全部" && doc.category != effectiveFilter { return false }
+                if effectiveFilter != "全部" && doc.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
             return doc.title.lowercased().contains(q)

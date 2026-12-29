@@ -636,7 +636,14 @@
                 }
                 if (partial.customBgChanged) {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
-                  saveCustomBg(state.settings.customBg || '');
+                  const nextBg = state.settings.customBg || '';
+                  saveCustomBg(nextBg);
+                  if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+                    if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
+                    if (typeof cloudUploadUserBg === 'function') {
+                      cloudUploadUserBg(nextBg, !nextBg).catch(() => {});
+                    }
+                  }
                 }
                 if (partial.webdavAccount) {
                   const curCfg = loadWebDavConfig();
@@ -736,6 +743,12 @@
                 if (clean.settings.customBg) {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
                   saveCustomBg(clean.settings.customBg);
+                  if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+                    if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
+                    if (typeof cloudUploadUserBg === 'function') {
+                      cloudUploadUserBg(clean.settings.customBg, false).catch(() => {});
+                    }
+                  }
                 }
                 closeModal();
                 render();
@@ -1187,7 +1200,7 @@
         state.settings.recipeCategories = cats;
         let updatedCount = 0;
         state.recipes.forEach(r => {
-          if (r.category === oldName) {
+          if (String(r.category || '').trim() === oldName) {
             r.category = newName;
             updatedCount++;
           }
@@ -1211,7 +1224,7 @@
         if (!targetName) return;
         const remaining = cats.filter((_, i) => i !== idx);
         const fallbackCat = remaining[0];
-        const affectedCount = state.recipes.filter(r => r.category === targetName).length;
+        const affectedCount = state.recipes.filter(r => String(r.category || '').trim() === targetName).length;
         openConfirmDialog({
           title: '删除配方分类',
           message: affectedCount > 0
@@ -1227,7 +1240,7 @@
             const nextFallback = nextCats[0];
             let movedCount = 0;
             state.recipes.forEach(r => {
-              if (r.category === targetName) {
+              if (String(r.category || '').trim() === targetName) {
                 r.category = nextFallback;
                 movedCount++;
               }
@@ -1283,7 +1296,7 @@
         state.settings.inventoryCategories = cats;
         let updatedCount = 0;
         state.inventory.forEach(item => {
-          if (item.category === oldName) {
+          if (String(item.category || '').trim() === oldName) {
             item.category = newName;
             updatedCount++;
           }
@@ -1307,7 +1320,7 @@
         if (!targetName) return;
         const remaining = cats.filter((_, i) => i !== idx);
         const fallbackCat = remaining[0];
-        const affectedCount = state.inventory.filter(item => item.category === targetName).length;
+        const affectedCount = state.inventory.filter(item => String(item.category || '').trim() === targetName).length;
         openConfirmDialog({
           title: '删除原料分类',
           message: affectedCount > 0
@@ -1323,7 +1336,7 @@
             const nextFallback = nextCats[0];
             let movedCount = 0;
             state.inventory.forEach(item => {
-              if (item.category === targetName) {
+              if (String(item.category || '').trim() === targetName) {
                 item.category = nextFallback;
                 movedCount++;
               }
@@ -1379,7 +1392,7 @@
         state.settings.prepCategories = cats;
         let updatedCount = 0;
         getSopDocs().forEach(doc => {
-          if (doc.category === oldName) {
+          if (String(doc.category || '').trim() === oldName) {
             doc.category = newName;
             updatedCount++;
           }
@@ -1403,7 +1416,7 @@
         if (!targetName) return;
         const remaining = cats.filter((_, i) => i !== idx);
         const fallbackCat = remaining[0];
-        const affectedCount = getSopDocs().filter(doc => doc.category === targetName).length;
+        const affectedCount = getSopDocs().filter(doc => String(doc.category || '').trim() === targetName).length;
         openConfirmDialog({
           title: '删除备料分类',
           message: affectedCount > 0
@@ -1419,7 +1432,7 @@
             const nextFallback = nextCats[0];
             let movedCount = 0;
             getSopDocs().forEach(doc => {
-              if (doc.category === targetName) {
+              if (String(doc.category || '').trim() === targetName) {
                 doc.category = nextFallback;
                 movedCount++;
               }

@@ -37,7 +37,16 @@ function getStoreAiChatStorageKey(storeId) {
 function loadAiMessages(storeId) {
   try {
     const key = getStoreAiChatStorageKey(storeId);
-    const raw = localStorage.getItem(key);
+    let raw = localStorage.getItem(key);
+    // 旧键兜底：若门店作用域键无数据，回退读取全局旧键 AI_CHAT_STORAGE_KEY（项目硬约束：改存储键必须有旧键读取兜底）
+    if (!raw && typeof AI_CHAT_STORAGE_KEY !== 'undefined' && key !== AI_CHAT_STORAGE_KEY) {
+      const legacy = localStorage.getItem(AI_CHAT_STORAGE_KEY);
+      if (legacy) {
+        // 非破坏性迁移：把旧键数据回写到门店键，旧键保留不删，避免误删其他门店数据
+        try { localStorage.setItem(key, legacy); } catch (e) { /* 写入失败不影响读取 */ }
+        raw = legacy;
+      }
+    }
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

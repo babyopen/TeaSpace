@@ -282,6 +282,7 @@ extension ShopStore {
         guard isCloudSignedIn else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            await self.flushPendingUserSyncFields()
             if self.isCloudOwner && self.cloudConfig.hasPendingPush {
                 let res = await self.cloudIncrementalPush(silent: true)
                 if res.conflictCount > 0 {
@@ -709,11 +710,13 @@ extension ShopStore {
         return obj
     }
 
-    private func applyCloudPayload(_ payload: [String: Any], storeName: String?, version: Int) {
+    @discardableResult
+    private func applyCloudPayload(_ payload: [String: Any], storeName: String?, version: Int) -> Bool {
         guard JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload),
               var decoded = try? JSONDecoder().decode(ShopState.self, from: data) else {
-            return
+            // 解码失败时返回 false，调用方据此区分"同步成功"与"数据损坏"
+            return false
         }
         // 保留本机私有敏感凭证与账号级个人偏好
         decoded.settings.printer.ukey = state.settings.printer.ukey
@@ -734,6 +737,7 @@ extension ShopStore {
         cfg.dataVersion = version
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
         saveCloudConfig(cfg)
+        return true
     }
 
     @discardableResult
@@ -749,7 +753,12 @@ extension ShopStore {
         let ver = (res.json["dataVersion"] as? Int) ?? 0
         let sName = res.json["storeName"] as? String
         if let payload = res.json["payload"] as? [String: Any] {
-            applyCloudPayload(payload, storeName: sName, version: ver)
+            let applied = applyCloudPayload(payload, storeName: sName, version: ver)
+            guard applied else {
+                // 解码失败：不推进版本和同步标记，避免 UI 误报"已同步"
+                if !silent { showToast("云端数据格式异常，未完成同步", isError: true) }
+                return (false, "云端数据格式异常")
+            }
             var cleanCfg = cloudConfig
             cleanCfg.pendingPush = false
             cleanCfg.pendingAt = ""
@@ -937,11 +946,55 @@ extension ShopStore {
         return changes
     }
 
-    private func applyIncrementalItems(_ items: [[String: Any]], itemRevs: [String: Int]) -> (changed: Bool, itemRevs: [String: Int]) {
-        guard !items.isEmpty else { return (false, itemRevs) }
+    private static let syncPushBatchSize = 500
+
+    private func applyItemToBaselinePayload(
+        _ baselinePayload: inout [String: Any],
+        entityType: String,
+        itemId: String,
+        deleted: Bool,
+        data: [String: Any]?
+    ) {
+        if entityType == "settings" {
+            if !deleted, let data {
+                var mergedSettings = (baselinePayload["settings"] as? [String: Any]) ?? [:]
+                for (k, v) in data where !Self.userScopedSettingKeys.contains(k) {
+                    mergedSettings[k] = v
+                }
+                baselinePayload["settings"] = mergedSettings
+            }
+            return
+        }
+        guard let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }) else { return }
+        var arr = (baselinePayload[map.key] as? [[String: Any]]) ?? []
+        let idx = arr.firstIndex { ($0["id"] as? String) == itemId }
+        if deleted {
+            if let idx { arr.remove(at: idx) }
+        } else if let data {
+            if let idx { arr[idx] = data } else { arr.insert(data, at: 0) }
+        }
+        baselinePayload[map.key] = arr
+    }
+
+    private func emptyBaselinePayload() -> [String: Any] {
+        var empty: [String: Any] = [:]
+        for map in Self.cloudEntityMap { empty[map.key] = [[String: Any]]() }
+        empty["settings"] = [String: Any]()
+        return empty
+    }
+
+    private func applyIncrementalItems(
+        _ items: [[String: Any]],
+        itemRevs: [String: Int],
+        baselinePayload: [String: Any],
+        dirtyKeys: Set<String>
+    ) -> (changed: Bool, itemRevs: [String: Int], baselinePayload: [String: Any], skippedDirtyCount: Int) {
+        guard !items.isEmpty else { return (false, itemRevs, baselinePayload, 0) }
         var nextRevs = itemRevs
+        var nextBaseline = baselinePayload
         var changed = false
-        guard var draft = buildCloudPayload() else { return (false, itemRevs) }
+        var skippedDirtyCount = 0
+        guard var draft = buildCloudPayload() else { return (false, itemRevs, baselinePayload, 0) }
         var typeToKey: [String: String] = [:]
         for map in Self.cloudEntityMap { typeToKey[map.entityType] = map.key }
 
@@ -949,11 +1002,18 @@ extension ShopStore {
             guard let entityType = row["entityType"] as? String,
                   let itemId = row["itemId"] as? String,
                   !entityType.isEmpty, !itemId.isEmpty else { continue }
+            let revKey = "\(entityType):\(itemId)"
+            if dirtyKeys.contains(revKey) {
+                skippedDirtyCount += 1
+                continue
+            }
             let deleted = (row["deleted"] as? Bool) ?? false
             let rev = (row["rev"] as? Int) ?? 0
-            nextRevs["\(entityType):\(itemId)"] = rev
+            nextRevs[revKey] = rev
+            let data = row["data"] as? [String: Any]
+            applyItemToBaselinePayload(&nextBaseline, entityType: entityType, itemId: itemId, deleted: deleted, data: data)
 
-            if entityType == "settings", !deleted, let data = row["data"] as? [String: Any] {
+            if entityType == "settings", !deleted, let data {
                 var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
                 for (k, v) in data where !Self.userScopedSettingKeys.contains(k) {
                     mergedSettings[k] = v
@@ -967,7 +1027,7 @@ extension ShopStore {
             let idx = arr.firstIndex { ($0["id"] as? String) == itemId }
             if deleted {
                 if let idx { arr.remove(at: idx); changed = true }
-            } else if let data = row["data"] as? [String: Any] {
+            } else if let data {
                 if let idx { arr[idx] = data } else { arr.insert(data, at: 0) }
                 changed = true
             }
@@ -977,7 +1037,7 @@ extension ShopStore {
         if changed {
             applyCloudPayload(draft, storeName: cloudStore?.name, version: cloudConfig.dataVersion)
         }
-        return (changed, nextRevs)
+        return (changed, nextRevs, nextBaseline, skippedDirtyCount)
     }
 
     @discardableResult
@@ -987,16 +1047,34 @@ extension ShopStore {
         defer { if !silent { cloudSyncBusy = false } }
 
         var sinceRev = cloudConfig.syncRev ?? 0
+        var sinceEntityType = ""
+        var sinceItemId = ""
         var currentRev = sinceRev
         var hasMore = true
         var guardPages = 0
         let baseline = loadCloudBaseline()
         var itemRevs = baseline.itemRevs
+        var nextBaseline = baseline.payload ?? emptyBaselinePayload()
+        var dirtyKeys = Set<String>()
+        if isCloudOwner && cloudConfig.hasPendingPush, let currentPayload = buildCloudPayload() {
+            let localChanges = computeIncrementalChanges(baseline: baseline.payload, current: currentPayload, itemRevs: baseline.itemRevs)
+            for ch in localChanges {
+                if let et = ch["entityType"] as? String, let id = ch["itemId"] as? String {
+                    dirtyKeys.insert("\(et):\(id)")
+                }
+            }
+        }
         var totalItems = 0
+        var totalSkippedDirty = 0
 
         while hasMore && guardPages < 20 {
             guardPages += 1
-            let res = await cloudPost(action: "syncPull", body: ["sinceRev": sinceRev, "limit": 500])
+            var body: [String: Any] = ["sinceRev": sinceRev, "limit": Self.syncPushBatchSize]
+            if !sinceItemId.isEmpty {
+                body["sinceEntityType"] = sinceEntityType
+                body["sinceItemId"] = sinceItemId
+            }
+            let res = await cloudPost(action: "syncPull", body: body)
             guard res.ok else {
                 if isUnknownActionError(res.error) {
                     var cfg = cloudConfig
@@ -1011,31 +1089,48 @@ extension ShopStore {
             let items = (res.json["items"] as? [[String: Any]]) ?? []
             totalItems += items.count
             if !items.isEmpty {
-                let applied = applyIncrementalItems(items, itemRevs: itemRevs)
+                let applied = applyIncrementalItems(
+                    items,
+                    itemRevs: itemRevs,
+                    baselinePayload: nextBaseline,
+                    dirtyKeys: dirtyKeys
+                )
                 itemRevs = applied.itemRevs
+                nextBaseline = applied.baselinePayload
+                totalSkippedDirty += applied.skippedDirtyCount
             }
             currentRev = max(currentRev, (res.json["currentRev"] as? Int) ?? 0)
             let nextSince = (res.json["nextSinceRev"] as? Int) ?? sinceRev
-            hasMore = ((res.json["hasMore"] as? Bool) ?? false) && nextSince > sinceRev
+            let nextEntityType = (res.json["nextSinceEntityType"] as? String) ?? sinceEntityType
+            let nextItemId = (res.json["nextSinceItemId"] as? String) ?? sinceItemId
+            let cursorAdvanced = nextSince > sinceRev || (nextSince == sinceRev && (!nextItemId.isEmpty && (nextItemId != sinceItemId || nextEntityType != sinceEntityType)))
+            hasMore = ((res.json["hasMore"] as? Bool) ?? false) && cursorAdvanced
             sinceRev = nextSince
+            sinceEntityType = nextEntityType
+            sinceItemId = nextItemId
         }
 
-        if let payload = buildCloudPayload() {
-            saveCloudBaseline(payload: payload, itemRevs: itemRevs)
-        }
+        saveCloudBaseline(payload: nextBaseline, itemRevs: itemRevs)
+        let keepPending = !dirtyKeys.isEmpty
         var cfg = cloudConfig
         cfg.syncMode = "incremental"
         cfg.syncRev = currentRev
         cfg.dataVersion = currentRev
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
-        cfg.pendingPush = false
-        cfg.pendingAt = ""
-        cfg.lastPushError = ""
-        cfg.conflictVersion = 0
+        cfg.pendingPush = keepPending
+        if !keepPending {
+            cfg.pendingAt = ""
+            cfg.lastPushError = ""
+            cfg.conflictVersion = 0
+        }
         saveCloudConfig(cfg)
         cloudOfflineBanner = nil
         if !silent {
-            showToast(totalItems > 0 ? "已增量同步 \(totalItems) 条数据（v\(currentRev)）" : "已是最新状态（v\(currentRev)）")
+            if totalSkippedDirty > 0 {
+                showToast("已拉取云端更新，保留 \(totalSkippedDirty) 条本地待推送修改")
+            } else {
+                showToast(totalItems > 0 ? "已增量同步 \(totalItems) 条数据（v\(currentRev)）" : "已是最新状态（v\(currentRev)）")
+            }
         }
         return (true, "incremental", "已增量同步（v\(currentRev)）")
     }
@@ -1064,62 +1159,93 @@ extension ShopStore {
         if !silent { cloudSyncBusy = true }
         defer { if !silent { cloudSyncBusy = false } }
 
-        let res = await cloudPost(action: "syncPush", body: [
-            "clientId": getCloudClientId(),
-            "changes": changes
-        ])
-        guard res.ok else {
-            if isUnknownActionError(res.error) {
-                var cfg = cloudConfig
-                cfg.syncMode = "snapshot"
-                saveCloudConfig(cfg)
-                let fallback = await cloudPushData(force: false)
-                return (fallback.ok, "snapshot", fallback.ok ? changes.count : 0, fallback.conflict ? 1 : 0, fallback.message)
-            }
-            if res.statusCode != 401 && res.statusCode != 403 {
-                var cfg = cloudConfig
-                cfg.pendingPush = true
-                cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
-                cfg.lastPushError = res.error
-                saveCloudConfig(cfg)
-                cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
-            }
-            if !silent { showToast("增量推送失败：\(res.error)", isError: true) }
-            return (false, "incremental", 0, 0, res.error)
-        }
-
         var nextRevs = baseline.itemRevs
-        let appliedList = (res.json["applied"] as? [[String: Any]]) ?? []
-        for a in appliedList {
-            if let et = a["entityType"] as? String,
-               let id = a["itemId"] as? String,
-               let rev = a["rev"] as? Int {
-                nextRevs["\(et):\(id)"] = rev
+        var nextBaseline = baseline.payload ?? emptyBaselinePayload()
+        var currentRev = cloudConfig.syncRev ?? 0
+        var totalApplied = 0
+        var totalConflicts = 0
+        let clientId = getCloudClientId()
+
+        var offset = 0
+        while offset < changes.count {
+            let end = min(offset + Self.syncPushBatchSize, changes.count)
+            let batch = Array(changes[offset..<end])
+            var batchByKey: [String: [String: Any]] = [:]
+            for ch in batch {
+                if let et = ch["entityType"] as? String, let id = ch["itemId"] as? String {
+                    batchByKey["\(et):\(id)"] = ch
+                }
             }
+
+            let res = await cloudPost(action: "syncPush", body: [
+                "clientId": clientId,
+                "changes": batch
+            ])
+            guard res.ok else {
+                if offset == 0 && isUnknownActionError(res.error) {
+                    var cfg = cloudConfig
+                    cfg.syncMode = "snapshot"
+                    saveCloudConfig(cfg)
+                    let fallback = await cloudPushData(force: false)
+                    return (fallback.ok, "snapshot", fallback.ok ? changes.count : 0, fallback.conflict ? 1 : 0, fallback.message)
+                }
+                if totalApplied > 0 {
+                    saveCloudBaseline(payload: nextBaseline, itemRevs: nextRevs)
+                }
+                if res.statusCode != 401 && res.statusCode != 403 {
+                    var cfg = cloudConfig
+                    cfg.syncMode = "incremental"
+                    cfg.syncRev = currentRev
+                    cfg.dataVersion = currentRev
+                    cfg.pendingPush = true
+                    cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
+                    cfg.lastPushError = res.error
+                    saveCloudConfig(cfg)
+                    cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
+                }
+                if !silent { showToast("增量推送失败：\(res.error)", isError: true) }
+                return (false, "incremental", totalApplied, totalConflicts, res.error)
+            }
+
+            let appliedList = (res.json["applied"] as? [[String: Any]]) ?? []
+            for a in appliedList {
+                guard let et = a["entityType"] as? String,
+                      let id = a["itemId"] as? String else { continue }
+                let revKey = "\(et):\(id)"
+                if let rev = a["rev"] as? Int {
+                    nextRevs[revKey] = rev
+                }
+                let deleted = (a["deleted"] as? Bool) ?? false
+                let sentData = batchByKey[revKey]?["data"] as? [String: Any]
+                applyItemToBaselinePayload(&nextBaseline, entityType: et, itemId: id, deleted: deleted, data: sentData)
+            }
+            let conflicts = (res.json["conflicts"] as? [[String: Any]]) ?? []
+            totalApplied += appliedList.count
+            totalConflicts += conflicts.count
+            currentRev = max(currentRev, (res.json["currentRev"] as? Int) ?? 0)
+            saveCloudBaseline(payload: nextBaseline, itemRevs: nextRevs)
+            offset = end
         }
-        let conflicts = (res.json["conflicts"] as? [[String: Any]]) ?? []
-        let currentRev = max(cloudConfig.syncRev ?? 0, (res.json["currentRev"] as? Int) ?? 0)
-        saveCloudBaseline(payload: currentPayload, itemRevs: nextRevs)
 
         var cfg = cloudConfig
         cfg.syncMode = "incremental"
         cfg.syncRev = currentRev
         cfg.dataVersion = currentRev
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
-        cfg.pendingPush = !conflicts.isEmpty
-        cfg.pendingAt = conflicts.isEmpty ? "" : (cfg.pendingAt ?? DateHelper.formatDateTime(Date()))
-        cfg.lastPushError = conflicts.isEmpty ? "" : "\(conflicts.count) 条记录存在并发冲突"
-        cfg.conflictVersion = conflicts.isEmpty ? 0 : currentRev
+        cfg.pendingPush = totalConflicts > 0
+        cfg.pendingAt = totalConflicts == 0 ? "" : (cfg.pendingAt ?? DateHelper.formatDateTime(Date()))
+        cfg.lastPushError = totalConflicts == 0 ? "" : "\(totalConflicts) 条记录存在并发冲突"
+        cfg.conflictVersion = totalConflicts == 0 ? 0 : currentRev
         saveCloudConfig(cfg)
-        if conflicts.isEmpty { cloudOfflineBanner = nil }
+        if totalConflicts == 0 { cloudOfflineBanner = nil }
         if !silent {
-            if !conflicts.isEmpty {
-                showToast("已推送 \(appliedList.count) 条，\(conflicts.count) 条存在并发冲突", isError: true)
+            if totalConflicts > 0 {
+                showToast("已推送 \(totalApplied) 条，\(totalConflicts) 条存在并发冲突", isError: true)
             } else {
-                showToast("已增量推送 \(appliedList.count) 条变更（v\(currentRev)）")
+                showToast("已增量推送 \(totalApplied) 条变更（v\(currentRev)）")
             }
         }
-        return (true, "incremental", appliedList.count, conflicts.count, "已增量推送（v\(currentRev)）")
+        return (true, "incremental", totalApplied, totalConflicts, "已增量推送（v\(currentRev)）")
     }
 
     func scheduleCloudAutoPush() {
@@ -1154,12 +1280,14 @@ extension ShopStore {
 
     func markUserSyncPending(_ field: String, userId: String? = nil) {
         guard let uid = userId ?? cloudUser?.userId, !uid.isEmpty else { return }
+        userSyncSeq[field] = (userSyncSeq[field] ?? 0) + 1
         var set = pendingUserSyncFields(for: uid)
         set.insert(field)
         defaults.set(Array(set), forKey: pendingUserSyncKey(for: uid))
     }
 
-    func clearUserSyncPending(_ field: String, userId: String? = nil) {
+    func clearUserSyncPending(_ field: String, userId: String? = nil, reqSeq: Int? = nil) {
+        if let reqSeq, reqSeq != (userSyncSeq[field] ?? 0) { return }
         guard let uid = userId ?? cloudUser?.userId, !uid.isEmpty else { return }
         var set = pendingUserSyncFields(for: uid)
         if set.remove(field) != nil {
@@ -1188,13 +1316,18 @@ extension ShopStore {
                 _ = await cloudUploadUserBg(dataUrl: dataUrl, clear: false)
             }
         }
-        if pending.contains("avatar") {
-            _ = await cloudUpdateProfile(avatar: state.account.avatar)
+        if pending.contains("profile") || pending.contains("avatar") {
+            _ = await cloudUpdateProfile(
+                displayName: pending.contains("profile") ? state.account.userName : nil,
+                phone: pending.contains("profile") ? state.account.phone : nil,
+                avatar: pending.contains("avatar") ? state.account.avatar : nil
+            )
         }
-        if pending.contains("themeMode") || pending.contains("accentColor") {
+        if pending.contains("themeMode") || pending.contains("accentColor") || pending.contains("aiConfig") {
             _ = await cloudUpdateUserPrefs(
                 themeMode: pending.contains("themeMode") ? state.settings.themeMode : nil,
-                accentColor: pending.contains("accentColor") ? state.settings.accentColor : nil
+                accentColor: pending.contains("accentColor") ? state.settings.accentColor : nil,
+                aiConfig: pending.contains("aiConfig") ? state.settings.ai : nil
             )
         }
         if pending.contains("aiMessages") {
@@ -1225,8 +1358,11 @@ extension ShopStore {
     private func downloadRemoteUserBg(urlString: String, fileId: String, userId: String) async {
         guard let url = URL(string: urlString),
               url.scheme?.lowercased() == "https" else { return }
+        let startSeq = userSyncSeq["customBg"] ?? 0
         do {
             let (data, resp) = try await URLSession.shared.data(from: url)
+            guard (userSyncSeq["customBg"] ?? 0) == startSeq,
+                  !isUserSyncPending("customBg", userId: userId) else { return }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard (200...299).contains(status), !data.isEmpty else { return }
             let sid = activeStoreId
@@ -1255,15 +1391,17 @@ extension ShopStore {
         isApplyingCloudPull = true
 
         var changed = false
-        if !user.displayName.isEmpty && state.account.userName != user.displayName {
-            state.account.userName = user.displayName
-            changed = true
-        }
-        if let phone = user.phone, state.account.phone != phone {
-            state.account.phone = phone
-            changed = true
-        }
         let pending = pendingUserSyncFields(for: user.userId)
+        if !pending.contains("profile") {
+            if !user.displayName.isEmpty && state.account.userName != user.displayName {
+                state.account.userName = user.displayName
+                changed = true
+            }
+            if let phone = user.phone, state.account.phone != phone {
+                state.account.phone = phone
+                changed = true
+            }
+        }
         if !pending.contains("avatar"), let avatar = user.avatar, state.account.avatar != avatar {
             state.account.avatar = avatar
             changed = true
@@ -1306,7 +1444,7 @@ extension ShopStore {
                 }
             }
         }
-        if let aiCfg = user.aiConfig, state.settings.ai != aiCfg {
+        if !pending.contains("aiConfig"), let aiCfg = user.aiConfig, state.settings.ai != aiCfg {
             state.settings.ai = aiCfg
             changed = true
         }
@@ -1321,14 +1459,19 @@ extension ShopStore {
     @discardableResult
     func cloudUpdateProfile(displayName: String? = nil, phone: String? = nil, avatar: String? = nil) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn else { return (false, "请先登录") }
+        let profileSeq = userSyncSeq["profile"] ?? 0
+        let avatarSeq = userSyncSeq["avatar"] ?? 0
         var body: [String: Any] = [:]
         if let displayName { body["displayName"] = displayName }
         if let phone { body["phone"] = phone }
         if let avatar { body["avatar"] = avatar }
         let res = await cloudPost(action: "updateProfile", body: body)
         guard res.ok else { return (false, res.error) }
+        if displayName != nil || phone != nil {
+            clearUserSyncPending("profile", reqSeq: profileSeq)
+        }
         if avatar != nil {
-            clearUserSyncPending("avatar")
+            clearUserSyncPending("avatar", reqSeq: avatarSeq)
         }
         if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
             cloudUser = updated
@@ -1340,10 +1483,11 @@ extension ShopStore {
     @discardableResult
     func cloudUploadUserBg(dataUrl: String, clear: Bool = false) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn, let uid = cloudUser?.userId else { return (false, "请先登录") }
+        let bgSeq = userSyncSeq["customBg"] ?? 0
         let body: [String: Any] = clear ? ["clear": true] : ["dataUrl": dataUrl]
         let res = await cloudPost(action: "uploadUserBg", body: body)
         guard res.ok else { return (false, res.error) }
-        clearUserSyncPending("customBg", userId: uid)
+        clearUserSyncPending("customBg", userId: uid, reqSeq: bgSeq)
         let nextFid = (res.json["customBgFileId"] as? String) ?? ""
         let nextUrl = (res.json["customBgUrl"] as? String) ?? ""
         setCachedUserBgFileId(nextFid, userId: uid)
@@ -1366,6 +1510,9 @@ extension ShopStore {
     @discardableResult
     func cloudUpdateUserPrefs(themeMode: String? = nil, accentColor: String? = nil, customBgFileId: String? = nil, aiConfig: AISettings? = nil) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn else { return (false, "请先登录") }
+        let themeSeq = userSyncSeq["themeMode"] ?? 0
+        let accentSeq = userSyncSeq["accentColor"] ?? 0
+        let aiSeq = userSyncSeq["aiConfig"] ?? 0
         var body: [String: Any] = [:]
         if let themeMode { body["themeMode"] = themeMode }
         if let accentColor { body["accentColor"] = accentColor }
@@ -1381,8 +1528,9 @@ extension ShopStore {
         }
         let res = await cloudPost(action: "updateUserPrefs", body: body)
         guard res.ok else { return (false, res.error) }
-        if themeMode != nil { clearUserSyncPending("themeMode") }
-        if accentColor != nil { clearUserSyncPending("accentColor") }
+        if themeMode != nil { clearUserSyncPending("themeMode", reqSeq: themeSeq) }
+        if accentColor != nil { clearUserSyncPending("accentColor", reqSeq: accentSeq) }
+        if aiConfig != nil { clearUserSyncPending("aiConfig", reqSeq: aiSeq) }
         if let updated = parseCloudUser(res.json["user"] as? [String: Any]) {
             cloudUser = updated
             persistCloudSessionCache()
@@ -1459,10 +1607,11 @@ extension ShopStore {
     @discardableResult
     func cloudPushUserAiMessages(silent: Bool = true) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn else { return (false, "请先登录") }
+        let aiMsgSeq = userSyncSeq["aiMessages"] ?? 0
         let payload = encodeAiMessagesForCloud()
         let res = await cloudPost(action: "syncUserAiMessages", body: ["mode": "push", "messages": payload])
         if res.ok {
-            clearUserSyncPending("aiMessages")
+            clearUserSyncPending("aiMessages", reqSeq: aiMsgSeq)
         }
         return (res.ok, res.ok ? "ok" : res.error)
     }

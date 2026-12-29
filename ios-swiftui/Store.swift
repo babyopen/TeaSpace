@@ -311,6 +311,8 @@ final class ShopStore: ObservableObject {
     var isApplyingCloudPull: Bool = false
     var skipAiMessagesCloudPush: Bool = false
     var userAiPushTask: Task<Void, Never>? = nil
+    var llmRequestTask: Task<Void, Never>? = nil
+    var userSyncSeq: [String: Int] = [:]
 
     init() {
         let initialSid: String
@@ -1409,11 +1411,32 @@ final class ShopStore: ObservableObject {
     }
 
     func categories(for domain: CategoryDomain) -> [String] {
+        let configured: [String]
+        let used: [String]
         switch domain {
-        case .recipe: return state.settings.recipeCategories
-        case .inventory: return state.settings.inventoryCategories
-        case .prep: return state.settings.prepCategories
+        case .recipe:
+            configured = state.settings.recipeCategories
+            used = state.recipes.map(\.category)
+        case .inventory:
+            configured = state.settings.inventoryCategories
+            used = state.inventory.map(\.category)
+        case .prep:
+            configured = state.settings.prepCategories
+            used = state.sopDocs.map(\.category)
         }
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in configured {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        for raw in used {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 
     func addCategory(_ name: String, domain: CategoryDomain) {
@@ -1430,27 +1453,28 @@ final class ShopStore: ObservableObject {
     }
 
     func renameCategory(from oldName: String, to newName: String, domain: CategoryDomain) {
+        let oldTrimmed = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != oldName else { return }
+        guard !oldTrimmed.isEmpty, !trimmed.isEmpty, trimmed != oldTrimmed else { return }
         var list = categories(for: domain)
         guard !list.contains(trimmed) else {
             showToast("分类「\(trimmed)」已存在", isError: true)
             return
         }
-        guard let idx = list.firstIndex(of: oldName) else { return }
+        guard let idx = list.firstIndex(of: oldTrimmed) else { return }
         list[idx] = trimmed
         setCategories(list, domain: domain)
         switch domain {
         case .recipe:
-            for i in state.recipes.indices where state.recipes[i].category == oldName {
+            for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
                 state.recipes[i].category = trimmed
             }
         case .inventory:
-            for i in state.inventory.indices where state.inventory[i].category == oldName {
+            for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
                 state.inventory[i].category = trimmed
             }
         case .prep:
-            for i in state.sopDocs.indices where state.sopDocs[i].category == oldName {
+            for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == oldTrimmed {
                 state.sopDocs[i].category = trimmed
             }
         }
@@ -1458,25 +1482,26 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteCategory(_ name: String, domain: CategoryDomain) {
+        let target = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = categories(for: domain)
         guard list.count > 1 else {
             showToast("至少保留一个分类", isError: true)
             return
         }
-        list.removeAll { $0 == name }
+        list.removeAll { $0 == target }
         let fallback = list[0]
         setCategories(list, domain: domain)
         switch domain {
         case .recipe:
-            for i in state.recipes.indices where state.recipes[i].category == name {
+            for i in state.recipes.indices where state.recipes[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
                 state.recipes[i].category = fallback
             }
         case .inventory:
-            for i in state.inventory.indices where state.inventory[i].category == name {
+            for i in state.inventory.indices where state.inventory[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
                 state.inventory[i].category = fallback
             }
         case .prep:
-            for i in state.sopDocs.indices where state.sopDocs[i].category == name {
+            for i in state.sopDocs.indices where state.sopDocs[i].category.trimmingCharacters(in: .whitespacesAndNewlines) == target {
                 state.sopDocs[i].category = fallback
             }
         }
@@ -1678,10 +1703,23 @@ final class ShopStore: ObservableObject {
                     Self.writeBgData(jpg, storeId: activeStoreId)
                     state.settings.customBg = Self.bgFileSentinel
                     refreshCustomBgImage(from: Self.bgFileSentinel)
+                    if isCloudSignedIn {
+                        markUserSyncPending("customBg")
+                        let uploadUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
+                        Task { [weak self] in
+                            _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+                        }
+                    }
                 } else {
                     Self.writeBgData(nil, storeId: activeStoreId)
                     state.settings.customBg = ""
                     refreshCustomBgImage(from: "")
+                    if isCloudSignedIn {
+                        markUserSyncPending("customBg")
+                        Task { [weak self] in
+                            _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
+                        }
+                    }
                 }
                 restoredLabels.append("背景图")
             }
@@ -1765,11 +1803,13 @@ final class ShopStore: ObservableObject {
 
         if !merge {
             let bgToApply: String
+            var uploadedBgDataUrl: String? = nil
             if !trimmedBg.isEmpty && trimmedBg.hasPrefix("data:image/"),
                let img = Base64ImageHelper.decode(trimmedBg),
                let jpg = img.jpegData(compressionQuality: 0.80) {
                 Self.writeBgData(jpg, storeId: activeStoreId)
                 bgToApply = Self.bgFileSentinel
+                uploadedBgDataUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
             } else {
                 bgToApply = state.settings.customBg
             }
@@ -1777,6 +1817,12 @@ final class ShopStore: ObservableObject {
             state = incoming
             refreshCustomBgImage(from: bgToApply)
             saveNow()
+            if isCloudSignedIn, let uploadUrl = uploadedBgDataUrl {
+                markUserSyncPending("customBg")
+                Task { [weak self] in
+                    _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+                }
+            }
             showToast("已覆盖恢复备份数据")
             return true
         }

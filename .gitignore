@@ -53,6 +53,11 @@ xcuserdata/
 *.ipa
 *.dSYM.zip
 *.dSYM
+# 证书与私钥（绝不能入库）
+*.p12
+*.key
+*.mobileprovision
+*.pem
 
 # Android / Gradle（android/）
 .gradle/

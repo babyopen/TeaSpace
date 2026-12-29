@@ -29,6 +29,9 @@ extension ShopStore {
     }
 
     func clearAIChat() {
+        // 取消进行中的 LLM 请求，防止清空后旧响应回写已清空的消息数组
+        llmRequestTask?.cancel()
+        llmRequestTask = nil
         messages = []
         aiLastRecipeId = nil
         defaults.removeObject(forKey: aiChatStorageKey())
@@ -72,6 +75,8 @@ extension ShopStore {
             userText = trimmed
         }
         messages.append(ChatMessage(isUser: true, text: userText))
+        // 立即保存用户消息，防止请求期间退出 App 丢失用户输入
+        saveAIMessages()
 
         let aiCfg = state.settings.ai
 
@@ -80,17 +85,20 @@ extension ShopStore {
             if aiCfg.isConfigured {
                 let pendingId = UUID()
                 messages.append(ChatMessage(id: pendingId, isUser: false, text: "正在识别附件「\(att.name)」中的配方信息…", source: "cloud", pending: true))
-                Task {
+                llmRequestTask?.cancel()
+                llmRequestTask = Task { [weak self] in
                     let result = await extractRecipesWithCloudLLM(prompt: trimmed, attachment: att, config: aiCfg)
-                    if let idx = messages.firstIndex(where: { $0.id == pendingId }) {
+                    if Task.isCancelled { return }
+                    guard let self else { return }
+                    if let idx = self.messages.firstIndex(where: { $0.id == pendingId }) {
                         if result.ok && !result.cards.isEmpty {
                             let reply = result.text.isEmpty ? "已识别到 \(result.cards.count) 款配方，确认无误后点击「确认添加配方」入库：" : result.text
-                            messages[idx] = ChatMessage(id: pendingId, isUser: false, text: reply, cards: result.cards, source: "cloud")
+                            self.messages[idx] = ChatMessage(id: pendingId, isUser: false, text: reply, cards: result.cards, source: "cloud")
                         } else if result.ok {
-                            messages[idx] = ChatMessage(id: pendingId, isUser: false, text: result.text.isEmpty ? "暂未在附件中识别到完整的饮品配方。" : result.text, source: "cloud")
+                            self.messages[idx] = ChatMessage(id: pendingId, isUser: false, text: result.text.isEmpty ? "暂未在附件中识别到完整的饮品配方。" : result.text, source: "cloud")
                         } else {
                             if let textDoc = att.textContent, let localDraft = parseNaturalRecipeDraft(textDoc) {
-                                messages[idx] = ChatMessage(
+                                self.messages[idx] = ChatMessage(
                                     id: pendingId,
                                     isUser: false,
                                     text: "云端识别失败（\(result.text)），已改用本地规则为你提取：",
@@ -98,7 +106,7 @@ extension ShopStore {
                                     source: "local"
                                 )
                             } else {
-                                messages[idx] = ChatMessage(
+                                self.messages[idx] = ChatMessage(
                                     id: pendingId,
                                     isUser: false,
                                     text: "识别失败：\(result.text)\n\n请检查左上角「AI 设置」中的 API Key、模型名称与网络。",
@@ -106,7 +114,7 @@ extension ShopStore {
                                 )
                             }
                         }
-                        saveAIMessages()
+                        self.saveAIMessages()
                     }
                 }
                 return
@@ -153,13 +161,16 @@ extension ShopStore {
         let pendingId = UUID()
         messages.append(ChatMessage(id: pendingId, isUser: false, text: "正在结合门店数据思考中…", source: "cloud", pending: true))
 
-        Task {
+        llmRequestTask?.cancel()
+        llmRequestTask = Task { [weak self] in
             let result = await askCloudLLM(question: trimmed, config: aiCfg)
-            if let idx = messages.firstIndex(where: { $0.id == pendingId }) {
+            if Task.isCancelled { return }
+            guard let self else { return }
+            if let idx = self.messages.firstIndex(where: { $0.id == pendingId }) {
                 if result.ok {
-                    messages[idx] = ChatMessage(id: pendingId, isUser: false, text: result.text, source: "cloud")
+                    self.messages[idx] = ChatMessage(id: pendingId, isUser: false, text: result.text, source: "cloud")
                 } else {
-                    messages[idx] = ChatMessage(
+                    self.messages[idx] = ChatMessage(
                         id: pendingId,
                         isUser: false,
                         text: "\(localRes.text)\n\n（云端模型暂不可用：\(result.text)）",
@@ -167,7 +178,7 @@ extension ShopStore {
                         source: "local"
                     )
                 }
-                saveAIMessages()
+                self.saveAIMessages()
             }
         }
     }

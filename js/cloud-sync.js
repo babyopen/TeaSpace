@@ -218,6 +218,13 @@ function resetTransientViewState() {
     const searchEl = document.getElementById('search-input');
     if (searchEl) searchEl.value = '';
   }
+  // 切店时退出盘点模式并清理草稿，防止 A 店 counts 被带到 B 店提交改错库存
+  if (typeof cancelInventoryStocktake === 'function') {
+    try { cancelInventoryStocktake(); } catch (e) {}
+  }
+  if (typeof clearStocktakeDraft === 'function') {
+    try { clearStocktakeDraft(); } catch (e) {}
+  }
 }
 
 function switchToStoreSandbox(nextStoreId, initializeEmpty = false) {
@@ -481,21 +488,27 @@ function savePendingUserSyncFields(userId, fieldsSet) {
   } catch (e) {}
 }
 
+const __userSyncSeq = {};
+
 function markUserSyncPending(field) {
   if (!field || !isCloudSignedIn()) return;
   const uid = getCurrentCloudUserId();
   if (!uid) return;
+  const k = String(field);
+  __userSyncSeq[k] = (__userSyncSeq[k] || 0) + 1;
   const fields = loadPendingUserSyncFields(uid);
-  fields.add(String(field));
+  fields.add(k);
   savePendingUserSyncFields(uid, fields);
 }
 
-function clearUserSyncPending(field) {
+function clearUserSyncPending(field, reqSeq) {
   if (!field) return;
+  const k = String(field);
+  if (reqSeq !== undefined && reqSeq !== (__userSyncSeq[k] || 0)) return;
   const uid = getCurrentCloudUserId();
   if (!uid) return;
   const fields = loadPendingUserSyncFields(uid);
-  if (fields.delete(String(field))) {
+  if (fields.delete(k)) {
     savePendingUserSyncFields(uid, fields);
   }
 }
@@ -529,9 +542,22 @@ async function flushPendingUserSyncFields(opts = {}) {
       if (!res.ok) allOk = false;
     }
     if (pending.has('customBg') && typeof state !== 'undefined' && state && state.settings) {
-      const cleared = Boolean(state.settings.customBgCleared || !state.settings.customBg);
-      const res = await cloudUploadUserBg(cleared ? '' : state.settings.customBg, cleared);
-      if (!res.ok) allOk = false;
+      const cleared = state.settings.customBgCleared === true;
+      let bgData = cleared ? '' : (state.settings.customBg || '');
+      if (!cleared && !bgData) {
+        try {
+          const bgPromise = (typeof __earlyBgPromise !== 'undefined' && __earlyBgPromise)
+            ? __earlyBgPromise
+            : (typeof readCustomBgFromIDB === 'function' ? readCustomBgFromIDB() : Promise.resolve(''));
+          bgData = await bgPromise;
+        } catch (e) {
+          bgData = '';
+        }
+      }
+      if (cleared || bgData) {
+        const res = await cloudUploadUserBg(cleared ? '' : bgData, cleared);
+        if (!res.ok) allOk = false;
+      }
     }
     const prefsPatch = {};
     if (pending.has('themeMode') && typeof state !== 'undefined' && state && state.settings) {
@@ -666,13 +692,14 @@ function applySelfUserPayload(user) {
 
 async function cloudUpdateProfile({ displayName, phone, avatar } = {}) {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const reqSeq = __userSyncSeq.profile || 0;
   const body = {};
   if (displayName !== undefined) body.displayName = String(displayName || '').trim();
   if (phone !== undefined) body.phone = String(phone || '').trim();
   if (avatar !== undefined) body.avatar = String(avatar || '');
   const res = await cloudCall('updateProfile', body);
   if (res.ok) {
-    clearUserSyncPending('profile');
+    clearUserSyncPending('profile', reqSeq);
     if (res.user) saveCloudConfig({ user: res.user });
   }
   return res;
@@ -680,11 +707,12 @@ async function cloudUpdateProfile({ displayName, phone, avatar } = {}) {
 
 async function cloudUploadUserBg(dataUrl, clear = false) {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const reqSeq = __userSyncSeq.customBg || 0;
   const cfg = loadCloudConfig();
   const userId = String((cfg.user && cfg.user.userId) || '').trim();
   const res = await cloudCall('uploadUserBg', clear ? { clear: true } : { dataUrl: String(dataUrl || '') });
   if (res.ok) {
-    clearUserSyncPending('customBg');
+    clearUserSyncPending('customBg', reqSeq);
     const nextFid = String(res.customBgFileId || '').trim();
     setCachedUserBgFileId(userId, nextFid);
     const nextUser = {
@@ -703,11 +731,16 @@ async function cloudUploadUserBg(dataUrl, clear = false) {
 
 async function cloudUpdateUserPrefs(patch = {}) {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const seqMap = {
+    themeMode: __userSyncSeq.themeMode || 0,
+    accentColor: __userSyncSeq.accentColor || 0,
+    aiConfig: __userSyncSeq.aiConfig || 0
+  };
   const res = await cloudCall('updateUserPrefs', patch);
   if (res.ok) {
     ['themeMode', 'accentColor', 'aiConfig'].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(patch, k)) {
-        clearUserSyncPending(k);
+        clearUserSyncPending(k, seqMap[k]);
       }
     });
     if (res.user) saveCloudConfig({ user: res.user });
@@ -747,6 +780,7 @@ async function cloudPullUserAiMessages() {
 
 async function cloudPushUserAiMessages(messages) {
   if (!isCloudSignedIn()) return { ok: false, skipped: true };
+  const reqSeq = __userSyncSeq.aiMessages || 0;
   const list = Array.isArray(messages) ? messages : (typeof aiMessages !== 'undefined' ? aiMessages : []);
   const clean = list
     .filter(m => m && !m.pending && (m.role === 'user' || m.role === 'ai') && typeof m.text === 'string')
@@ -760,7 +794,7 @@ async function cloudPushUserAiMessages(messages) {
     }));
   const res = await cloudCall('syncUserAiMessages', { mode: 'push', messages: clean });
   if (res.ok) {
-    clearUserSyncPending('aiMessages');
+    clearUserSyncPending('aiMessages', reqSeq);
   }
   return res;
 }
@@ -1175,10 +1209,50 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
   return changes;
 }
 
-function applyCloudIncrementalItems(items, itemRevs) {
-  if (!Array.isArray(items) || items.length === 0) return { changed: false, itemRevs };
+const CLOUD_SYNC_BATCH_SIZE = 500;
+
+function createEmptyCloudBaselinePayload() {
+  const empty = {};
+  CLOUD_ENTITY_MAP.forEach((m) => { empty[m.key] = []; });
+  empty.settings = {};
+  return empty;
+}
+
+function applyItemToCloudBaseline(baselinePayload, entityType, itemId, deleted, data) {
+  if (!baselinePayload || typeof baselinePayload !== 'object') return;
+  if (entityType === 'settings') {
+    if (!deleted && data && typeof data === 'object') {
+      baselinePayload.settings = {
+        ...(baselinePayload.settings && typeof baselinePayload.settings === 'object' ? baselinePayload.settings : {}),
+        ...data
+      };
+    }
+    return;
+  }
+  const map = CLOUD_ENTITY_MAP.find((m) => m.entityType === entityType);
+  if (!map) return;
+  if (!Array.isArray(baselinePayload[map.key])) baselinePayload[map.key] = [];
+  const arr = baselinePayload[map.key];
+  const idx = arr.findIndex((x) => x && String(x.id) === itemId);
+  if (deleted) {
+    if (idx !== -1) arr.splice(idx, 1);
+  } else if (data && typeof data === 'object') {
+    if (idx !== -1) arr[idx] = data;
+    else arr.unshift(data);
+  }
+}
+
+function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { changed: false, itemRevs, baselinePayload, skippedDirtyCount: 0 };
+  }
   const nextRevs = { ...(itemRevs || {}) };
+  const nextBaseline = baselinePayload && typeof baselinePayload === 'object'
+    ? JSON.parse(JSON.stringify(baselinePayload))
+    : createEmptyCloudBaselinePayload();
+  const dirty = dirtyKeys instanceof Set ? dirtyKeys : new Set();
   let changed = false;
+  let skippedDirtyCount = 0;
 
   const typeToKey = {};
   CLOUD_ENTITY_MAP.forEach((m) => { typeToKey[m.entityType] = m.key; });
@@ -1198,7 +1272,14 @@ function applyCloudIncrementalItems(items, itemRevs) {
     const itemId = String(row.itemId || '');
     if (!entityType || !itemId) continue;
 
-    nextRevs[`${entityType}:${itemId}`] = Number(row.rev || 0);
+    const revKey = `${entityType}:${itemId}`;
+    if (dirty.has(revKey)) {
+      skippedDirtyCount += 1;
+      continue;
+    }
+
+    nextRevs[revKey] = Number(row.rev || 0);
+    applyItemToCloudBaseline(nextBaseline, entityType, itemId, Boolean(row.deleted), row.data);
 
     if (entityType === 'settings' && !row.deleted && row.data && typeof row.data === 'object') {
       draft.settings = {
@@ -1243,23 +1324,43 @@ function applyCloudIncrementalItems(items, itemRevs) {
       __skipCloudAutoPush = false;
     }
   }
-  return { changed, itemRevs: nextRevs };
+  return { changed, itemRevs: nextRevs, baselinePayload: nextBaseline, skippedDirtyCount };
 }
 
 async function cloudIncrementalPull() {
   const cfg = loadCloudConfig();
   let sinceRev = Number(cfg.syncRev || 0);
+  let sinceEntityType = '';
+  let sinceItemId = '';
   let hasMore = true;
   let totalItems = 0;
+  let totalSkippedDirty = 0;
   let currentRev = sinceRev;
   let storeName = cfg.store && cfg.store.name ? cfg.store.name : '';
   const baseline = loadCloudBaseline();
   let itemRevs = { ...(baseline.itemRevs || {}) };
+  let nextBaseline = baseline.payload && typeof baseline.payload === 'object'
+    ? JSON.parse(JSON.stringify(baseline.payload))
+    : createEmptyCloudBaselinePayload();
+  const dirtyKeys = new Set();
+  if (isCloudOwner() && cfg.pendingPush) {
+    const localChanges = computeCloudSyncChanges(baseline.payload, buildCloudSyncPayload(), baseline.itemRevs);
+    localChanges.forEach((ch) => {
+      if (ch && ch.entityType && ch.itemId) {
+        dirtyKeys.add(`${ch.entityType}:${ch.itemId}`);
+      }
+    });
+  }
   let guardPages = 0;
 
   while (hasMore && guardPages < 20) {
     guardPages += 1;
-    const res = await cloudCall('syncPull', { sinceRev, limit: 500 });
+    const reqBody = { sinceRev, limit: CLOUD_SYNC_BATCH_SIZE };
+    if (sinceItemId) {
+      reqBody.sinceEntityType = sinceEntityType;
+      reqBody.sinceItemId = sinceItemId;
+    }
+    const res = await cloudCall('syncPull', reqBody);
     if (!res.ok) {
       if (isUnknownCloudActionError(res)) {
         // 云端尚未升级 v2.1.0，自动回退为快照拉取
@@ -1272,29 +1373,46 @@ async function cloudIncrementalPull() {
     totalItems += items.length;
     if (res.storeName) storeName = res.storeName;
     if (items.length > 0) {
-      const applied = applyCloudIncrementalItems(items, itemRevs);
+      const applied = applyCloudIncrementalItems(items, itemRevs, nextBaseline, dirtyKeys);
       itemRevs = applied.itemRevs;
+      nextBaseline = applied.baselinePayload;
+      totalSkippedDirty += applied.skippedDirtyCount;
     }
     currentRev = Math.max(currentRev, Number(res.currentRev || 0));
     const nextSince = Number(res.nextSinceRev || sinceRev);
-    hasMore = Boolean(res.hasMore) && nextSince > sinceRev;
+    const nextEntityType = String(res.nextSinceEntityType || sinceEntityType);
+    const nextItemId = String(res.nextSinceItemId || sinceItemId);
+    const cursorAdvanced = nextSince > sinceRev || (nextSince === sinceRev && nextItemId && (nextItemId !== sinceItemId || nextEntityType !== sinceEntityType));
+    hasMore = Boolean(res.hasMore) && cursorAdvanced;
     sinceRev = nextSince;
+    sinceEntityType = nextEntityType;
+    sinceItemId = nextItemId;
   }
 
-  saveCloudBaseline(buildCloudSyncPayload(), itemRevs);
+  saveCloudBaseline(nextBaseline, itemRevs);
+  const keepPending = dirtyKeys.size > 0;
   saveCloudConfig({
     syncMode: 'incremental',
     syncRev: currentRev,
     dataVersion: currentRev,
     store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentRev },
     lastSyncAt: formatCloudTime(new Date().toISOString()),
-    pendingPush: false,
-    pendingAt: '',
-    lastPushError: '',
-    conflictVersion: 0
+    pendingPush: keepPending,
+    ...(keepPending ? {} : {
+      pendingAt: '',
+      lastPushError: '',
+      conflictVersion: 0
+    })
   });
-  hideCloudOfflineBanner();
-  return { ok: true, mode: 'incremental', dataVersion: currentRev, hasPayload: totalItems > 0 || currentRev > 0, count: totalItems };
+  if (!keepPending) hideCloudOfflineBanner();
+  return {
+    ok: true,
+    mode: 'incremental',
+    dataVersion: currentRev,
+    hasPayload: totalItems > 0 || currentRev > 0,
+    count: totalItems,
+    skippedDirtyCount: totalSkippedDirty
+  };
 }
 
 async function cloudIncrementalPush() {
@@ -1317,56 +1435,87 @@ async function cloudIncrementalPush() {
       return { ok: true, mode: 'incremental', dataVersion: Number(cfg.syncRev || cfg.dataVersion || 0), appliedCount: 0, conflicts: [] };
     }
 
-    const res = await cloudCall('syncPush', {
-      clientId: getCloudClientId(),
-      changes
-    });
-    if (!res.ok) {
-      if (isUnknownCloudActionError(res)) {
-        saveCloudConfig({ syncMode: 'snapshot' });
-        __cloudPushInFlight = false;
-        return cloudPushData();
+    const clientId = getCloudClientId();
+    const nextRevs = { ...(baseline.itemRevs || {}) };
+    const nextBaseline = baseline.payload && typeof baseline.payload === 'object'
+      ? JSON.parse(JSON.stringify(baseline.payload))
+      : createEmptyCloudBaselinePayload();
+    let currentRev = Number(cfg.syncRev || 0);
+    let totalApplied = 0;
+    const allConflicts = [];
+    let lastUpdatedAt = new Date().toISOString();
+
+    for (let offset = 0; offset < changes.length; offset += CLOUD_SYNC_BATCH_SIZE) {
+      const batch = changes.slice(offset, offset + CLOUD_SYNC_BATCH_SIZE);
+      const batchByKey = new Map();
+      batch.forEach((ch) => {
+        if (ch && ch.entityType && ch.itemId) {
+          batchByKey.set(`${ch.entityType}:${ch.itemId}`, ch);
+        }
+      });
+
+      const res = await cloudCall('syncPush', {
+        clientId,
+        changes: batch
+      });
+      if (!res.ok) {
+        if (offset === 0 && isUnknownCloudActionError(res)) {
+          saveCloudConfig({ syncMode: 'snapshot' });
+          __cloudPushInFlight = false;
+          return cloudPushData();
+        }
+        if (totalApplied > 0) {
+          saveCloudBaseline(nextBaseline, nextRevs);
+        }
+        if (res.status !== 401 && res.status !== 403) {
+          saveCloudConfig({
+            syncMode: 'incremental',
+            syncRev: currentRev,
+            dataVersion: currentRev,
+            pendingPush: true,
+            pendingAt: cfg.pendingAt || new Date().toISOString(),
+            lastPushError: res.error || '网络异常，待稍后自动同步'
+          });
+          showCloudOfflineBanner('云端暂不可用，本地改动已暂存待同步');
+        }
+        return res;
       }
-      if (res.status !== 401 && res.status !== 403) {
-        saveCloudConfig({
-          pendingPush: true,
-          pendingAt: cfg.pendingAt || new Date().toISOString(),
-          lastPushError: res.error || '网络异常，待稍后自动同步'
-        });
-        showCloudOfflineBanner('云端暂不可用，本地改动已暂存待同步');
-      }
-      return res;
+
+      const appliedList = Array.isArray(res.applied) ? res.applied : [];
+      appliedList.forEach((a) => {
+        if (!a || !a.entityType || !a.itemId) return;
+        const revKey = `${a.entityType}:${a.itemId}`;
+        nextRevs[revKey] = Number(a.rev || 0);
+        const sent = batchByKey.get(revKey);
+        applyItemToCloudBaseline(nextBaseline, a.entityType, a.itemId, Boolean(a.deleted), sent ? sent.data : null);
+      });
+
+      const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+      totalApplied += appliedList.length;
+      allConflicts.push(...conflicts);
+      currentRev = Math.max(currentRev, Number(res.currentRev || 0));
+      if (res.updatedAt) lastUpdatedAt = res.updatedAt;
+      saveCloudBaseline(nextBaseline, nextRevs);
     }
 
-    const nextRevs = { ...(baseline.itemRevs || {}) };
-    (res.applied || []).forEach((a) => {
-      if (a && a.entityType && a.itemId) {
-        nextRevs[`${a.entityType}:${a.itemId}`] = Number(a.rev || 0);
-      }
-    });
-
-    const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
-    const currentRev = Math.max(Number(cfg.syncRev || 0), Number(res.currentRev || 0));
-
-    saveCloudBaseline(currentPayload, nextRevs);
     saveCloudConfig({
       syncMode: 'incremental',
       syncRev: currentRev,
       dataVersion: currentRev,
       store: { ...(cfg.store || {}), dataVersion: currentRev },
-      lastSyncAt: formatCloudTime(res.updatedAt || new Date().toISOString()),
-      pendingPush: conflicts.length > 0,
-      pendingAt: conflicts.length > 0 ? (cfg.pendingAt || new Date().toISOString()) : '',
-      lastPushError: conflicts.length > 0 ? `${conflicts.length} 条记录存在并发冲突` : '',
-      conflictVersion: conflicts.length > 0 ? currentRev : 0
+      lastSyncAt: formatCloudTime(lastUpdatedAt),
+      pendingPush: allConflicts.length > 0,
+      pendingAt: allConflicts.length > 0 ? (cfg.pendingAt || new Date().toISOString()) : '',
+      lastPushError: allConflicts.length > 0 ? `${allConflicts.length} 条记录存在并发冲突` : '',
+      conflictVersion: allConflicts.length > 0 ? currentRev : 0
     });
-    if (conflicts.length === 0) hideCloudOfflineBanner();
+    if (allConflicts.length === 0) hideCloudOfflineBanner();
     return {
       ok: true,
       mode: 'incremental',
       dataVersion: currentRev,
-      appliedCount: (res.applied || []).length,
-      conflicts
+      appliedCount: totalApplied,
+      conflicts: allConflicts
     };
   } finally {
     __cloudPushInFlight = false;

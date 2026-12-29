@@ -3,11 +3,19 @@
  */
 
     let __stocktakeState = null;
-    const STOCKTAKE_DRAFT_KEY = 'teaspace_stocktake_draft_v1';
+    const STOCKTAKE_DRAFT_KEY_BASE = 'teaspace_stocktake_draft_v1';
+
+    // 按门店隔离的盘点草稿键，防止 A 店草稿被带到 B 店提交改错库存
+    function getStocktakeDraftKey() {
+      const sid = (typeof sanitizeStoreIdForKey === 'function' && typeof getActiveStoreId === 'function')
+        ? sanitizeStoreIdForKey(getActiveStoreId())
+        : 'guest';
+      return `${STOCKTAKE_DRAFT_KEY_BASE}_${sid}`;
+    }
 
     function loadStocktakeDraft() {
       try {
-        const raw = localStorage.getItem(STOCKTAKE_DRAFT_KEY);
+        const raw = localStorage.getItem(getStocktakeDraftKey());
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || !parsed.counts || typeof parsed.counts !== 'object') return null;
@@ -45,7 +53,7 @@
         query: __stocktakeState.query || ''
       };
       try {
-        localStorage.setItem(STOCKTAKE_DRAFT_KEY, JSON.stringify(payload));
+        localStorage.setItem(getStocktakeDraftKey(), JSON.stringify(payload));
         return true;
       } catch (e) {
         showToast('暂存失败：本地存储空间不足');
@@ -55,7 +63,7 @@
 
     function clearStocktakeDraft() {
       try {
-        localStorage.removeItem(STOCKTAKE_DRAFT_KEY);
+        localStorage.removeItem(getStocktakeDraftKey());
       } catch (e) {}
     }
 

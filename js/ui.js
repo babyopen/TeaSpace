@@ -88,26 +88,49 @@ function escapeHtml(str) {
       clearBtn.classList.toggle('hidden', !searchQuery);
 
       const hiddenRecipeCats = new Set(['全部', '收藏', '仅看收藏', '上新', '饮品上新']);
+      const mergeUsedCategories = (prefix, configured, items, hiddenSet) => {
+        const used = new Set(
+          (Array.isArray(items) ? items : [])
+            .map(it => String((it && it.category) || '').trim())
+            .filter(Boolean)
+        );
+        const list = [...prefix];
+        const seen = new Set(list);
+        (Array.isArray(configured) ? configured : []).forEach(raw => {
+          const cat = String(raw || '').trim();
+          if (!cat || (hiddenSet && hiddenSet.has(cat)) || !used.has(cat) || seen.has(cat)) return;
+          list.push(cat);
+          seen.add(cat);
+        });
+        // 兜底：若条目实际带有未登记在分类设置中的分类，也显示在分类栏避免被隐藏
+        (Array.isArray(items) ? items : []).forEach(it => {
+          const cat = String((it && it.category) || '').trim();
+          if (!cat || (hiddenSet && hiddenSet.has(cat)) || seen.has(cat)) return;
+          list.push(cat);
+          seen.add(cat);
+        });
+        return list;
+      };
       let options;
       if (activeTab === 'recipes') {
         const todayStr = offsetDate(0);
         const hasFav = state.recipes.some(r => Boolean(r.favorite));
         const hasNew = state.recipes.some(r => isRecipeNew(r, todayStr));
-        options = [
+        const prefix = [
           '全部',
           ...(hasFav ? ['收藏'] : []),
-          ...(hasNew ? ['上新'] : []),
-          ...getRecipeCategories().filter(c => !hiddenRecipeCats.has(c) && state.recipes.some(r => r.category === c))
+          ...(hasNew ? ['上新'] : [])
         ];
+        options = mergeUsedCategories(prefix, getRecipeCategories(), state.recipes, hiddenRecipeCats);
       } else if (activeTab === 'inventory') {
         const hasLowStock = state.inventory.some(item => Number(item.qty) <= Number(item.minQty));
-        options = [
+        const prefix = [
           '全部',
-          ...(hasLowStock ? ['仅看缺货'] : []),
-          ...getInventoryCategories().filter(c => state.inventory.some(item => item.category === c))
+          ...(hasLowStock ? ['仅看缺货'] : [])
         ];
+        options = mergeUsedCategories(prefix, getInventoryCategories(), state.inventory, null);
       } else if (activeTab === 'kb') {
-        options = ['全部', ...getPrepCategories().filter(c => getSopDocs().some(doc => doc.category === c))];
+        options = mergeUsedCategories(['全部'], getPrepCategories(), getSopDocs(), null);
       } else {
         options = FILTER_OPTIONS[activeTab] || ['全部'];
       }

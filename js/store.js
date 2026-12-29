@@ -423,9 +423,15 @@ function executeResetToSampleData() {
   try {
     localStorage.removeItem(getStoreAiChatKey(sid));
   } catch (e) {}
-  if (typeof saveAiMessages === 'function' && isSigned) {
-    // 已登录状态下同步清空该用户的云端 AI 记忆缓存
-    saveAiMessages(sid);
+  if (isSigned) {
+    if (typeof __userAiPushTimer !== 'undefined' && __userAiPushTimer !== null) {
+      clearTimeout(__userAiPushTimer);
+      __userAiPushTimer = null;
+    }
+    if (typeof markUserSyncPending === 'function') markUserSyncPending('aiMessages');
+    if (typeof cloudPushUserAiMessages === 'function') {
+      cloudPushUserAiMessages([]).catch(() => {});
+    }
   }
 
   // 3. 仅在离线 guest 沙盒重置时清理旧版遗留全局键，避免影响其他门店与全局配置
@@ -497,8 +503,29 @@ function sanitizeRecipeCategories(list) {
   return out.length > 0 ? out : [...DEFAULT_RECIPE_CATEGORIES];
 }
 
+function mergeWithUsedCategories(configured, items) {
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(configured) ? configured : []).forEach(item => {
+    const clean = String(item || '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  });
+  (Array.isArray(items) ? items : []).forEach(entry => {
+    const clean = String((entry && entry.category) || '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  });
+  return out;
+}
+
 function getRecipeCategories() {
-  return sanitizeRecipeCategories(state.settings && state.settings.recipeCategories);
+  const configured = sanitizeRecipeCategories(state.settings && state.settings.recipeCategories);
+  return mergeWithUsedCategories(configured, state.recipes);
 }
 
 function sanitizeInventoryCategories(list) {
@@ -516,7 +543,8 @@ function sanitizeInventoryCategories(list) {
 }
 
 function getInventoryCategories() {
-  return sanitizeInventoryCategories(state.settings && state.settings.inventoryCategories);
+  const configured = sanitizeInventoryCategories(state.settings && state.settings.inventoryCategories);
+  return mergeWithUsedCategories(configured, state.inventory);
 }
 
 function sanitizePrepCategories(list) {
@@ -534,7 +562,8 @@ function sanitizePrepCategories(list) {
 }
 
 function getPrepCategories() {
-  return sanitizePrepCategories(state.settings && state.settings.prepCategories);
+  const configured = sanitizePrepCategories(state.settings && state.settings.prepCategories);
+  return mergeWithUsedCategories(configured, state.sopDocs);
 }
 
 function sanitizeSnippets(list, defaults) {
@@ -780,4 +809,18 @@ function getSopDocs() {
     state.sopDocs = JSON.parse(JSON.stringify(DEFAULT_STATE.sopDocs || []));
   }
   return state.sopDocs;
+}
+
+// 多标签页同步：当其他标签页写入同一门店存储键时，提示用户数据已在他处更新，避免后写覆盖先写
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e) => {
+    if (!e.key || !e.newValue) return;
+    const curSid = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+    const expectedKey = (typeof getStoreStorageKey === 'function') ? getStoreStorageKey(curSid) : '';
+    if (e.key !== expectedKey) return;
+    // 同门店数据被其他标签页修改，提示刷新以拉取最新
+    if (typeof showToast === 'function') {
+      showToast('检测到其他窗口已更新本店数据，建议刷新页面以同步', false);
+    }
+  });
 }

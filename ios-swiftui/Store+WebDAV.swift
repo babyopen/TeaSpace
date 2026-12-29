@@ -149,7 +149,13 @@ private final class WebDAVPropfindParser: NSObject, XMLParserDelegate {
             guard !trimmedHref.isEmpty else { return }
             let resolvedURL: URL?
             if trimmedHref.lowercased().hasPrefix("http") {
-                resolvedURL = URL(string: trimmedHref)
+                let absolute = URL(string: trimmedHref)
+                // 校验绝对 href 必须与 baseURL 同源（同 host+port），防止恶意服务端返回外站链接泄露凭证
+                if let abs = absolute, abs.host == baseURL.host && abs.port == baseURL.port {
+                    resolvedURL = abs
+                } else {
+                    resolvedURL = nil
+                }
             } else {
                 var origin = URLComponents()
                 origin.scheme = baseURL.scheme
@@ -259,6 +265,10 @@ extension ShopStore {
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 if code == 401 || code == 403 {
                     return (false, "认证失败（HTTP \(code)），请检查账号或应用密码", nil)
+                }
+                // 仅接受成功(2xx/207)或已存在(409)，其余状态码视为创建失败，避免误报"ok"
+                if !(200...299).contains(code) && code != 207 && code != 409 {
+                    return (false, "创建云端目录失败（HTTP \(code)）", nil)
                 }
             } catch {
                 return (false, "创建云端目录失败：\(error.localizedDescription)", nil)
@@ -455,7 +465,11 @@ extension ShopStore {
         }
     }
 
-    func downloadWebDAVBackup(url: URL, username: String, password: String) async -> (ok: Bool, message: String, data: Data?) {
+    func downloadWebDAVBackup(url: URL, username: String, password: String, expectedHost: String? = nil) async -> (ok: Bool, message: String, data: Data?) {
+        // 下载前校验目标 host，防止凭证被发到非 WebDAV 服务器
+        if let expectedHost = expectedHost, let host = url.host, host.lowercased() != expectedHost.lowercased() {
+            return (false, "下载地址与 WebDAV 服务器不一致，已阻止", nil)
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 30

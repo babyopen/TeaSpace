@@ -70,10 +70,27 @@ struct InventoryView: View {
     }
 
     private var filters: [String] {
-        let usedCategories = Set(store.state.inventory.map(\.category))
+        let usedCategories = Set(
+            store.state.inventory
+                .map { $0.category.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
         var list = ["全部"]
         if store.state.inventory.contains(where: \.isLowStock) { list.append("仅看缺货") }
-        list.append(contentsOf: store.state.settings.inventoryCategories.filter { usedCategories.contains($0) })
+        var seen = Set(list)
+        for raw in store.state.settings.inventoryCategories {
+            let cat = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, usedCategories.contains(cat), !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
+        // 兜底：若原料实际带有未登记在 inventoryCategories 中的分类，也显示在分类栏避免被隐藏
+        for item in store.state.inventory {
+            let cat = item.category.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
         return list
     }
 
@@ -84,7 +101,7 @@ struct InventoryView: View {
         return store.state.inventory.filter { item in
             if !isSearching {
                 if effectiveFilter == "仅看缺货" && !item.isLowStock { return false }
-                if effectiveFilter != "全部" && effectiveFilter != "仅看缺货" && item.category != effectiveFilter { return false }
+                if effectiveFilter != "全部" && effectiveFilter != "仅看缺货" && item.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
             return item.name.lowercased().contains(q) || item.category.lowercased().contains(q)

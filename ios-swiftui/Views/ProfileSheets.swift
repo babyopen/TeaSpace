@@ -539,6 +539,7 @@ struct AccountEditorSheet: View {
                         if store.isCloudSignedIn {
                             let nextName = account.userName.trimmingCharacters(in: .whitespacesAndNewlines)
                             let nextPhone = account.phone.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.markUserSyncPending("profile")
                             Task {
                                 _ = await store.cloudUpdateProfile(displayName: nextName, phone: nextPhone)
                             }

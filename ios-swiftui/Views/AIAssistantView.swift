@@ -965,6 +965,7 @@ struct AISettingsSheet: View {
                         store.saveNow()
                         if store.isCloudSignedIn {
                             let aiSnap = ai
+                            store.markUserSyncPending("aiConfig")
                             Task {
                                 _ = await store.cloudUpdateUserPrefs(aiConfig: aiSnap)
                             }

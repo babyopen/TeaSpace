@@ -525,6 +525,7 @@ struct PrinterSettings: Codable, Equatable {
 
 struct AISettings: Codable, Equatable {
     var enabled: Bool
+    var replyMode: String // "auto" | "local" | "cloud"，与 Web ai-core.js sanitizeAiSettings 对齐
     var provider: String // "gemini" | "openai"
     var apiUrl: String
     var apiKey: String
@@ -532,12 +533,14 @@ struct AISettings: Codable, Equatable {
 
     init(
         enabled: Bool = false,
+        replyMode: String = "auto",
         provider: String = "gemini",
         apiUrl: String = "https://generativelanguage.googleapis.com/v1beta/models",
         apiKey: String = "",
         model: String = "gemini-2.5-flash"
     ) {
         self.enabled = enabled
+        self.replyMode = replyMode
         self.provider = provider
         self.apiUrl = apiUrl
         self.apiKey = apiKey
@@ -549,12 +552,14 @@ struct AISettings: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case enabled, provider, apiUrl, apiKey, model
+        case enabled, replyMode, provider, apiUrl, apiKey, model
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        let rm = try c.decodeIfPresent(String.self, forKey: .replyMode) ?? "auto"
+        replyMode = (rm == "local" || rm == "cloud") ? rm : "auto"
         let prov = try c.decodeIfPresent(String.self, forKey: .provider) ?? "gemini"
         provider = prov == "openai" ? "openai" : "gemini"
         let defaultUrl = provider == "openai"
@@ -574,6 +579,7 @@ struct AppSettings: Codable, Equatable {
     var themeMode: String // "auto" | "light" | "dark"
     var accentColor: String
     var customBg: String
+    var customBgCleared: Bool // 与 Web store.js state.settings.customBgCleared 对齐
     var recipeCategories: [String]
     var inventoryCategories: [String]
     var prepCategories: [String]
@@ -589,6 +595,7 @@ struct AppSettings: Codable, Equatable {
         themeMode: String = "auto",
         accentColor: String = "",
         customBg: String = "",
+        customBgCleared: Bool = false,
         recipeCategories: [String] = ShopState.defaultRecipeCategories,
         inventoryCategories: [String] = ShopState.defaultInventoryCategories,
         prepCategories: [String] = ShopState.defaultPrepCategories,
@@ -603,6 +610,7 @@ struct AppSettings: Codable, Equatable {
         self.themeMode = themeMode
         self.accentColor = accentColor
         self.customBg = customBg
+        self.customBgCleared = customBgCleared
         self.recipeCategories = recipeCategories
         self.inventoryCategories = inventoryCategories
         self.prepCategories = prepCategories
@@ -614,7 +622,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case expiryWarningMinutes, expiryWarningDays, ambientAnim, themeMode, accentColor
-        case customBg, recipeCategories, inventoryCategories, prepCategories
+        case customBg, customBgCleared, recipeCategories, inventoryCategories, prepCategories
         case ingredientSnippets, stepSnippets, printer, ai
     }
 
@@ -627,6 +635,7 @@ struct AppSettings: Codable, Equatable {
         themeMode = try c.decodeIfPresent(String.self, forKey: .themeMode) ?? "auto"
         accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? ""
         customBg = try c.decodeIfPresent(String.self, forKey: .customBg) ?? ""
+        customBgCleared = try c.decodeIfPresent(Bool.self, forKey: .customBgCleared) ?? false
         recipeCategories = try c.decodeIfPresent([String].self, forKey: .recipeCategories) ?? ShopState.defaultRecipeCategories
         inventoryCategories = try c.decodeIfPresent([String].self, forKey: .inventoryCategories) ?? ShopState.defaultInventoryCategories
         prepCategories = try c.decodeIfPresent([String].self, forKey: .prepCategories) ?? ShopState.defaultPrepCategories

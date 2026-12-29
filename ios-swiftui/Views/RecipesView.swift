@@ -86,11 +86,28 @@ struct RecipesView: View {
 
     private var filters: [String] {
         let hidden: Set<String> = ["全部", "收藏", "仅看收藏", "上新", "饮品上新"]
-        let usedCategories = Set(store.state.recipes.map(\.category))
+        let usedCategories = Set(
+            store.state.recipes
+                .map { $0.category.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
         var list = ["全部"]
         if store.state.recipes.contains(where: \.favorite) { list.append("收藏") }
         if store.state.recipes.contains(where: \.isCurrentlyNew) { list.append("上新") }
-        list.append(contentsOf: store.state.settings.recipeCategories.filter { !hidden.contains($0) && usedCategories.contains($0) })
+        var seen = Set(list)
+        for raw in store.state.settings.recipeCategories {
+            let cat = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, !hidden.contains(cat), usedCategories.contains(cat), !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
+        // 兜底：若配方实际带有未登记在 recipeCategories 中的分类，也显示在分类栏避免被隐藏
+        for r in store.state.recipes {
+            let cat = r.category.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cat.isEmpty, !hidden.contains(cat), !seen.contains(cat) else { continue }
+            list.append(cat)
+            seen.insert(cat)
+        }
         return list
     }
 
@@ -102,7 +119,7 @@ struct RecipesView: View {
             if !isSearching {
                 if effectiveFilter == "收藏" { return r.favorite }
                 if effectiveFilter == "上新" { return r.isCurrentlyNew }
-                if effectiveFilter != "全部" && r.category != effectiveFilter { return false }
+                if effectiveFilter != "全部" && r.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
             return r.name.lowercased().contains(q)

@@ -928,7 +928,10 @@
           clearTimeout(__userAiPushTimer);
           __userAiPushTimer = null;
         }
+        const prevSkipPush = typeof __skipAiMessagesCloudPush !== 'undefined' ? __skipAiMessagesCloudPush : false;
+        if (typeof __skipAiMessagesCloudPush !== 'undefined') __skipAiMessagesCloudPush = true;
         saveAiMessages();
+        if (typeof __skipAiMessagesCloudPush !== 'undefined') __skipAiMessagesCloudPush = prevSkipPush;
         if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
           if (typeof markUserSyncPending === 'function') markUserSyncPending('aiMessages');
           if (typeof cloudPushUserAiMessages === 'function') {
@@ -1418,8 +1421,9 @@
             state.settings.customBgCleared = true;
             saveState();
             saveCustomBg('');
+            const isOfflineSigned = typeof isCloudSignedIn === 'function' && isCloudSignedIn() && navigator.onLine === false;
             if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
-            if (typeof cloudUploadUserBg === 'function') {
+            if (typeof cloudUploadUserBg === 'function' && !isOfflineSigned) {
               cloudUploadUserBg('', true).then((res) => {
                 if (!res || (!res.ok && !res.skipped)) {
                   showToast('背景已本地恢复，云端同步失败将在恢复网络后重试', true);
@@ -1429,7 +1433,7 @@
               });
             }
             render();
-            showToast('已恢复默认柔光背景');
+            showToast(isOfflineSigned ? '背景已本地恢复，离线改动将在联网后同步' : '已恢复默认柔光背景');
           }
         });
       } else if (action === 'open-inventory-settings') {
@@ -1627,7 +1631,14 @@
                   }
                   if (partial.customBgChanged) {
                     window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
-                    saveCustomBg(state.settings.customBg || '');
+                    const nextBg = state.settings.customBg || '';
+                    saveCustomBg(nextBg);
+                    if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+                      if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
+                      if (typeof cloudUploadUserBg === 'function') {
+                        cloudUploadUserBg(nextBg, !nextBg).catch(() => {});
+                      }
+                    }
                   }
                   if (partial.webdavAccount && typeof loadWebDavConfig === 'function' && typeof saveWebDavConfig === 'function') {
                     const curCfg = loadWebDavConfig();
@@ -1726,6 +1737,12 @@
                 if (clean.settings.customBg) {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
                   saveCustomBg(clean.settings.customBg);
+                  if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
+                    if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
+                    if (typeof cloudUploadUserBg === 'function') {
+                      cloudUploadUserBg(clean.settings.customBg, false).catch(() => {});
+                    }
+                  }
                 }
                 render();
                 showToast('备份数据已恢复');

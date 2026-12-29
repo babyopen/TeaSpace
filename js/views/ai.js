@@ -146,17 +146,22 @@
           return;
         }
         const pendingIdx = aiMessages.length;
-        aiMessages.push({
+        const pendingMsg = {
           role: 'ai',
           text: `正在识别「${att.name}」并生成配方预览…`,
           cards: [],
           source: 'cloud',
           pending: true
-        });
+        };
+        const pendingStoreId = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+        aiMessages.push(pendingMsg);
         render();
         setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 40);
         extractRecipesWithCloudLlm(clean, att, aiCfg).then(res => {
-          if (pendingIdx >= aiMessages.length) return;
+          // 校验：门店未切换 + pendingIdx 位置仍是同一个消息对象，防止切店后旧响应写错门店
+          const curStoreId = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+          if (curStoreId !== pendingStoreId) return;
+          if (pendingIdx >= aiMessages.length || aiMessages[pendingIdx] !== pendingMsg) return;
           if (res.ok && res.cards.length > 0) {
             aiMessages[pendingIdx] = {
               role: 'ai',
@@ -202,18 +207,23 @@
       }
 
       const pendingIdx = aiMessages.length;
-      aiMessages.push({
+      const pendingMsg = {
         role: 'ai',
         text: '正在结合门店数据思考中…',
         cards: [],
         source: 'cloud',
         pending: true
-      });
+      };
+      const pendingStoreId = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+      aiMessages.push(pendingMsg);
       render();
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 40);
 
       askCloudLlm(clean, aiCfg).then(res => {
-        if (pendingIdx >= aiMessages.length) return;
+        // 校验：门店未切换 + pendingIdx 位置仍是同一个消息对象，防止切店后旧响应写错门店
+        const curStoreId = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+        if (curStoreId !== pendingStoreId) return;
+        if (pendingIdx >= aiMessages.length || aiMessages[pendingIdx] !== pendingMsg) return;
         if (res.ok) {
           aiMessages[pendingIdx] = {
             role: 'ai',

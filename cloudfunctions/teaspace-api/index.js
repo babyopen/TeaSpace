@@ -177,7 +177,11 @@ async function verifyAndConsumeEmailCode(email, purpose, code) {
   const actual = Buffer.from(sha256Hex(cleanCode), 'hex');
   const match = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   if (!match) {
-    await db.collection('email_codes').doc(record._id).update({ attempts: attempts + 1 });
+    // 原子自增 attempts，防止并发请求通过"查后写"互相覆盖来绕过错误次数上限
+    await db.collection('email_codes')
+      .where({ _id: record._id, used: false })
+      .update({ attempts: db.command.inc(1) })
+      .catch(() => {});
     return { ok: false, error: '验证码不正确', statusCode: 400 };
   }
   // 原子条件消费，防止并发请求重放同一验证码
@@ -317,6 +321,17 @@ async function getTempBgUrl(fileId) {
   }
 }
 
+// 校验云存储 fileID 是否属于当前用户的背景图目录，防止跨用户读/删他人文件
+function isOwnedBgFileId(fileId, userId) {
+  const fid = String(fileId || '').trim();
+  const uid = String(userId || '').trim();
+  if (!fid || !uid) return false;
+  // CloudBase fileID 形如：cloudbase://env-id/xxx 或 fileId 内含存储路径 user-bg/{uid}/...
+  // 兼容两种写法：直接路径 或 包含 user-bg/{uid} 片段
+  const expectedSeg = `user-bg/${uid}/`;
+  return fid.includes(expectedSeg);
+}
+
 function sanitizeUser(doc) {
   return {
     userId: doc.userId,
@@ -337,14 +352,18 @@ function sanitizeUser(doc) {
 async function buildSelfUserPayload(doc) {
   const base = sanitizeUser(doc);
   const prefs = sanitizeUserPrefs(doc.prefs);
-  const customBgUrl = prefs.customBgFileId ? await getTempBgUrl(prefs.customBgFileId) : '';
+  // 仅当 fileID 属于当前用户时才生成临时下载 URL，防止跨用户读他人文件
+  const customBgFileId = prefs.customBgFileId && isOwnedBgFileId(prefs.customBgFileId, base.userId)
+    ? prefs.customBgFileId
+    : '';
+  const customBgUrl = customBgFileId ? await getTempBgUrl(customBgFileId) : '';
   const decryptedAi = doc.aiConfigEnc ? decryptSecretObj(doc.aiConfigEnc) : null;
   return {
     ...base,
     prefs: {
       themeMode: prefs.themeMode,
       accentColor: prefs.accentColor,
-      customBgFileId: prefs.customBgFileId,
+      customBgFileId,
       customBgUrl
     },
     aiConfig: decryptedAi ? sanitizeAiConfig(decryptedAi) : null
@@ -731,7 +750,8 @@ exports.main = async (event) => {
         .get();
       const user = (uRes.data || [])[0];
       if (!user) {
-        return formatResponse({ ok: false, error: '该邮箱尚未绑定账号' }, 401, httpMode);
+        // 统一文案，避免枚举"该邮箱是否已注册"
+        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 401, httpMode);
       }
       if (user.active === false) {
         return formatResponse({ ok: false, error: '该账号已被停用' }, 403, httpMode);
@@ -801,7 +821,8 @@ exports.main = async (event) => {
       const updatedAt = nowIso();
 
       if (input.clear === true || !input.dataUrl) {
-        if (oldFileId) {
+        // 仅当旧文件确实属于当前用户时才删除，防止通过篡改 prefs 跨用户删文件
+        if (oldFileId && isOwnedBgFileId(oldFileId, auth.user.userId)) {
           await app.deleteFile({ fileList: [oldFileId] }).catch(() => {});
         }
         const nextPrefs = { ...prevPrefs, customBgFileId: '' };
@@ -831,7 +852,7 @@ exports.main = async (event) => {
       if (!newFileId) {
         return formatResponse({ ok: false, error: '背景图上传云存储失败' }, 500, httpMode);
       }
-      if (oldFileId && oldFileId !== newFileId) {
+      if (oldFileId && oldFileId !== newFileId && isOwnedBgFileId(oldFileId, auth.user.userId)) {
         await app.deleteFile({ fileList: [oldFileId] }).catch(() => {});
       }
       const nextPrefs = { ...prevPrefs, customBgFileId: newFileId };
@@ -862,10 +883,12 @@ exports.main = async (event) => {
       }
       if (input.customBgFileId !== undefined) {
         const nextFileId = String(input.customBgFileId || '').trim().slice(0, 300);
-        if (!nextFileId && prevPrefs.customBgFileId) {
+        if (!nextFileId && prevPrefs.customBgFileId && isOwnedBgFileId(prevPrefs.customBgFileId, auth.user.userId)) {
+          // 仅当旧文件属于当前用户时才删除，防止跨用户删文件
           await app.deleteFile({ fileList: [prevPrefs.customBgFileId] }).catch(() => {});
         }
-        nextPrefs.customBgFileId = nextFileId;
+        // 拒绝把不属于当前用户的 fileID 写入 prefs（防止把他人 fileID 当自己背景图拉取临时 URL）
+        nextPrefs.customBgFileId = (nextFileId && isOwnedBgFileId(nextFileId, auth.user.userId)) ? nextFileId : '';
         prefsChanged = true;
       }
       if (prefsChanged) {
@@ -873,6 +896,13 @@ exports.main = async (event) => {
       }
       if (input.aiConfig !== undefined) {
         const cleanAi = sanitizeAiConfig(input.aiConfig);
+        // 若无加密密钥且配置了 apiKey，则拒绝保存，避免明文凭据落库
+        if (cleanAi.apiKey && !getDataEncryptKey()) {
+          return formatResponse({
+            ok: false,
+            error: '服务端未配置 DATA_ENCRYPT_KEY，为保护 API 密钥安全暂无法保存 AI 配置，请联系管理员'
+          }, 500, httpMode);
+        }
         patch.aiConfigEnc = encryptSecretObj(cleanAi);
       }
       await db.collection('users').doc(auth.user._id).update(patch);
@@ -1006,18 +1036,20 @@ exports.main = async (event) => {
       const storeId = auth.store.storeId;
       const rawSince = Number(input.sinceRev || 0);
       const sinceRev = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+      const sinceEntityType = String(input.sinceEntityType || '').trim();
+      const sinceItemId = String(input.sinceItemId || '').trim();
       const limitRaw = Number(input.limit || SYNC_PAGE_SIZE);
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(SYNC_PAGE_SIZE, Math.floor(limitRaw))) : SYNC_PAGE_SIZE;
 
       let seededFromSnapshot = false;
-      if (sinceRev === 0) {
+      if (sinceRev === 0 && !sinceItemId) {
         const existingCheck = await db.collection('store_items').where({ storeId }).limit(1).get();
         const hasItems = existingCheck.data && existingCheck.data.length > 0;
         if (!hasItems) {
           const snapRes = await db.collection('store_snapshots').where({ storeId }).limit(1).get();
           const snap = (snapRes.data && snapRes.data[0]) || null;
           if (snap && snap.payload && typeof snap.payload === 'object') {
-            const seedRev = Math.max(1, Number(snap.dataVersion || auth.store.dataVersion || 1));
+            let nextSeedRev = Math.max(0, Number(snap.dataVersion || auth.store.dataVersion || 0));
             const seedAt = snap.updatedAt || nowIso();
             const seedBy = snap.updatedBy || 'system-migration';
             const seedDocs = [];
@@ -1025,13 +1057,14 @@ exports.main = async (event) => {
               const arr = Array.isArray(snap.payload[cfg.key]) ? snap.payload[cfg.key] : [];
               for (const item of arr) {
                 if (!item || typeof item !== 'object' || !item.id) continue;
+                nextSeedRev += 1;
                 seedDocs.push({
                   storeId,
                   entityType: cfg.entityType,
                   itemId: String(item.id),
                   data: item,
                   deleted: false,
-                  rev: seedRev,
+                  rev: nextSeedRev,
                   updatedAt: seedAt,
                   updatedBy: seedBy,
                   clientId: 'migration'
@@ -1039,13 +1072,14 @@ exports.main = async (event) => {
               }
             }
             if (snap.payload.settings && typeof snap.payload.settings === 'object') {
+              nextSeedRev += 1;
               seedDocs.push({
                 storeId,
                 entityType: 'settings',
                 itemId: 'store_settings',
                 data: snap.payload.settings,
                 deleted: false,
-                rev: seedRev,
+                rev: nextSeedRev,
                 updatedAt: seedAt,
                 updatedBy: seedBy,
                 clientId: 'migration'
@@ -1054,9 +1088,9 @@ exports.main = async (event) => {
             for (const doc of seedDocs) {
               await db.collection('store_items').add(doc);
             }
-            if (seedRev > Number(auth.store.dataVersion || 0)) {
-              await db.collection('stores').doc(auth.store._id).update({ dataVersion: seedRev, updatedAt: seedAt });
-              auth.store.dataVersion = seedRev;
+            if (nextSeedRev > Number(auth.store.dataVersion || 0)) {
+              await db.collection('stores').doc(auth.store._id).update({ dataVersion: nextSeedRev, updatedAt: seedAt });
+              auth.store.dataVersion = nextSeedRev;
             }
             seededFromSnapshot = seedDocs.length > 0;
           }
@@ -1064,9 +1098,27 @@ exports.main = async (event) => {
       }
 
       const _ = db.command;
+      const hasCompositeCursor = sinceRev > 0 && Boolean(sinceItemId);
+      const whereClause = hasCompositeCursor
+        ? _.and([
+            { storeId },
+            _.or([
+              { rev: _.gt(sinceRev) },
+              ...(sinceEntityType
+                ? [
+                    { rev: sinceRev, entityType: _.gt(sinceEntityType) },
+                    { rev: sinceRev, entityType: sinceEntityType, itemId: _.gt(sinceItemId) }
+                  ]
+                : [{ rev: sinceRev, itemId: _.gt(sinceItemId) }])
+            ])
+          ])
+        : { storeId, rev: _.gt(sinceRev) };
+
       const itemsRes = await db.collection('store_items')
-        .where({ storeId, rev: _.gt(sinceRev) })
+        .where(whereClause)
         .orderBy('rev', 'asc')
+        .orderBy('entityType', 'asc')
+        .orderBy('itemId', 'asc')
         .limit(limit + 1)
         .get();
       const rows = itemsRes.data || [];
@@ -1082,7 +1134,10 @@ exports.main = async (event) => {
         updatedBy: d.updatedBy || '',
         clientId: d.clientId || ''
       }));
-      const lastItemRev = items.length > 0 ? items[items.length - 1].rev : sinceRev;
+      const lastItem = items.length > 0 ? items[items.length - 1] : null;
+      const lastItemRev = lastItem ? lastItem.rev : sinceRev;
+      const nextSinceEntityType = lastItem ? lastItem.entityType : sinceEntityType;
+      const nextSinceItemId = lastItem ? lastItem.itemId : sinceItemId;
       const currentRev = Math.max(Number(auth.store.dataVersion || 0), lastItemRev);
 
       return formatResponse({
@@ -1091,13 +1146,21 @@ exports.main = async (event) => {
         storeName: auth.store.name,
         currentRev,
         nextSinceRev: lastItemRev,
+        nextSinceEntityType,
+        nextSinceItemId,
         hasMore,
         seededFromSnapshot,
         items
       }, 200, httpMode);
     }
 
-    // 7b. 飞鹅云标签打印机代理（解决 Web 端 CORS 跨域；所有已登录门店成员可用）
+    // ===== 以下接口仅店长（owner）可调用 =====
+    const ownerErr = requireOwner(auth);
+    if (ownerErr) {
+      return formatResponse({ ok: false, error: ownerErr.error }, ownerErr.statusCode, httpMode);
+    }
+
+    // 7b. 飞鹅云标签打印机代理（解决 Web 端 CORS 跨域；owner 校验通过后才允许，viewer 只读不可打印）
     if (action === 'feieProxy') {
       const ALLOWED_APIS = new Set(['Open_queryPrinterStatus', 'Open_printLabelMsg']);
       const apiname = String(input.apiname || '').trim();
@@ -1173,12 +1236,6 @@ exports.main = async (event) => {
       }
       const errMsg = (json && json.msg) || `飞鹅返回错误码 ${json ? json.ret : feieResp.status}`;
       return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode);
-    }
-
-    // ===== 以下接口仅店长（owner）可调用 =====
-    const ownerErr = requireOwner(auth);
-    if (ownerErr) {
-      return formatResponse({ ok: false, error: ownerErr.error }, ownerErr.statusCode, httpMode);
     }
 
     // 7c. 店长绑定飞鹅云标签打印机（使用云端环境变量 FEIE_USER / FEIE_UKEY，绝不下发到客户端）
@@ -1386,14 +1443,26 @@ exports.main = async (event) => {
       const snap = (snapRes.data && snapRes.data[0]) || null;
       const currentVersion = snap ? Number(snap.dataVersion || 0) : Number(auth.store.dataVersion || 0);
       const expectedVersion = input.expectedVersion;
+      const forceOverride = input.force === true;
 
-      if (expectedVersion !== undefined && expectedVersion !== null && Number(expectedVersion) !== currentVersion) {
-        return formatResponse({
-          ok: false,
-          code: 'VERSION_CONFLICT',
-          error: '云端已有更新版本，请先拉取最新数据后再提交',
-          currentVersion
-        }, 409, httpMode);
+      // 乐观锁校验：除非显式 force，否则 expectedVersion 必填且必须匹配当前版本，防止并发覆盖
+      if (!forceOverride) {
+        if (expectedVersion === undefined || expectedVersion === null || !Number.isFinite(Number(expectedVersion))) {
+          return formatResponse({
+            ok: false,
+            code: 'VERSION_CONFLICT',
+            error: '缺少 expectedVersion，请先拉取最新数据后再提交',
+            currentVersion
+          }, 409, httpMode);
+        }
+        if (Number(expectedVersion) !== currentVersion) {
+          return formatResponse({
+            ok: false,
+            code: 'VERSION_CONFLICT',
+            error: '云端已有更新版本，请先拉取最新数据后再提交',
+            currentVersion
+          }, 409, httpMode);
+        }
       }
 
       const nextVersion = currentVersion + 1;
@@ -1469,23 +1538,47 @@ exports.main = async (event) => {
         const existing = (existRes.data && existRes.data[0]) || null;
         const serverRev = existing ? Number(existing.rev || 0) : 0;
 
-        if (existing && baseRev !== null && serverRev > baseRev) {
-          conflicts.push({
-            entityType,
-            itemId,
-            baseRev,
-            serverItem: {
-              entityType: existing.entityType,
-              itemId: existing.itemId,
-              data: existing.deleted ? null : (existing.data || null),
-              deleted: Boolean(existing.deleted),
-              rev: serverRev,
-              updatedAt: existing.updatedAt || '',
-              updatedBy: existing.updatedBy || '',
-              clientId: existing.clientId || ''
-            }
-          });
-          continue;
+        // 冲突检测：条目已存在时，必须带 baseRev 且 serverRev <= baseRev 才允许覆盖；
+        // 无 baseRev 或 serverRev > baseRev 均判冲突，防止并发覆盖他人改动。
+        // 仅当条目不存在（新增）或客户端显式 force 时才跳过冲突检测。
+        const forceItem = ch.force === true;
+        if (existing && !forceItem) {
+          if (baseRev === null) {
+            conflicts.push({
+              entityType,
+              itemId,
+              baseRev: null,
+              serverItem: {
+                entityType: existing.entityType,
+                itemId: existing.itemId,
+                data: existing.deleted ? null : (existing.data || null),
+                deleted: Boolean(existing.deleted),
+                rev: serverRev,
+                updatedAt: existing.updatedAt || '',
+                updatedBy: existing.updatedBy || '',
+                clientId: existing.clientId || ''
+              }
+            });
+            continue;
+          }
+          if (serverRev > baseRev) {
+            conflicts.push({
+              entityType,
+              itemId,
+              baseRev,
+              serverItem: {
+                entityType: existing.entityType,
+                itemId: existing.itemId,
+                data: existing.deleted ? null : (existing.data || null),
+                deleted: Boolean(existing.deleted),
+                rev: serverRev,
+                updatedAt: existing.updatedAt || '',
+                updatedBy: existing.updatedBy || '',
+                clientId: existing.clientId || ''
+              }
+            });
+            continue;
+          }
         }
 
         nextRev += 1;
@@ -1530,7 +1623,8 @@ exports.main = async (event) => {
 
     return formatResponse({ ok: false, error: `未知的 action: ${action}` }, 400, httpMode);
   } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    return formatResponse({ ok: false, error: msg }, 500, httpMode);
+    // 详细错误仅记录到服务端日志，对外返回通用错误码，避免泄露数据库/网络内部细节
+    console.error('[teaspace-api] unhandled error:', err && err.stack ? err.stack : (err && err.message ? err.message : err));
+    return formatResponse({ ok: false, error: '服务器内部错误，请稍后重试' }, 500, httpMode);
   }
 };
