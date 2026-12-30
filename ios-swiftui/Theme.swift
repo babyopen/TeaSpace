@@ -361,18 +361,53 @@ struct ContentCardModifier: ViewModifier {
 
 struct FilterChipModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let selected: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         if selected {
             content
                 .foregroundStyle(AppTheme.onBrand(for: scheme))
                 .background(AppTheme.brand(for: scheme), in: Capsule())
-        } else {
+        } else if reduceTransparency || contrast == .increased {
             content
                 .foregroundStyle(.primary)
                 .background(Color(.tertiarySystemFill), in: Capsule())
+                .overlay {
+                    if contrast == .increased {
+                        Capsule().strokeBorder(Color(.separator), lineWidth: 0.75)
+                    }
+                }
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .foregroundStyle(.primary)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                fallbackPill(content)
+            }
+            #else
+            fallbackPill(content)
+            #endif
         }
+    }
+
+    private func fallbackPill(_ content: Content) -> some View {
+        content
+            .foregroundStyle(.primary)
+            .background(
+                scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.72),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    scheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.55),
+                    lineWidth: 0.5
+                )
+            )
     }
 }
 
@@ -430,11 +465,12 @@ struct UnifiedCardBackground: View {
 
     var body: some View {
         if hasCustomBg && !reduceTransparency && contrast != .increased {
+            // 自定义背景滚动列表使用轻量半透着色层，避免逐行离屏高斯模糊导致掉帧
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(0.76) : Color.white.opacity(0.80))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(scheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.42))
+                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.55), lineWidth: 0.5)
                 )
         } else {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -473,13 +509,9 @@ struct AdaptiveRowBackground: View {
 
     var body: some View {
         if hasCustomBg && !reduceTransparency && contrast != .increased {
+            // 避免 List 每行独立 .ultraThinMaterial 模糊通道拖慢滚动帧率
             Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    scheme == .dark
-                        ? Color.black.opacity(0.28)
-                        : Color.white.opacity(0.42)
-                )
+                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(0.76) : Color.white.opacity(0.80))
         } else {
             AppTheme.surfaceCard(for: scheme)
         }

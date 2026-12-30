@@ -37,17 +37,12 @@ struct PrepView: View {
     @State private var showBatchMoveSheet = false
     @State private var showBatchDeleteConfirm = false
     @State private var batchHapticTick = 0
-
-    private var visibleDocIds: [String] {
-        filteredDocs.map(\.id)
-    }
+    @State private var showHiddenBrandItems = false
 
     private var hiddenSelectedCount: Int {
-        selectedIds.subtracting(visibleDocIds).count
-    }
-
-    private var allVisibleSelected: Bool {
-        !visibleDocIds.isEmpty && visibleDocIds.allSatisfy { selectedIds.contains($0) }
+        let currentFilters = filters
+        let visibleIds = computeFilteredDocs(using: currentFilters).map(\.id)
+        return selectedIds.subtracting(visibleIds).count
     }
 
     private func exitBatchMode() {
@@ -89,32 +84,61 @@ struct PrepView: View {
         return list
     }
 
-    private var filteredDocs: [SopDoc] {
+    /// 无搜索词时被本店隐藏过滤掉的总部备料数（底部提示行计数，与 Web 一致）
+    private var hiddenBrandSopCount: Int {
+        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+              store.isCloudSignedIn, !store.canWriteBrandSop else { return 0 }
+        var count = 0
+        for d in store.state.sopDocs where !d.isStoreOrigin && store.isBrandSopHidden(d.id) {
+            count += 1
+        }
+        return count
+    }
+
+    private func computeFilteredDocs(using activeFilters: [String]) -> [SopDoc] {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         let isSearching = !q.isEmpty
-        let effectiveFilter = filters.contains(selectedFilter) ? selectedFilter : "全部"
+        let effectiveFilter = activeFilters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.sopDocs.filter { doc in
             if !isSearching {
+                if store.isCloudSignedIn && !store.canWriteBrandSop
+                    && !doc.isStoreOrigin && store.isBrandSopHidden(doc.id) { return false }
                 if effectiveFilter != "全部" && doc.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
             return doc.title.lowercased().contains(q)
                 || doc.category.lowercased().contains(q)
+                || doc.summary.lowercased().contains(q)
                 || doc.content.lowercased().contains(q)
+                || doc.storage.lowercased().contains(q)
+                || doc.shelfLife.lowercased().contains(q)
+                || doc.vessel.lowercased().contains(q)
+                || doc.utensils.lowercased().contains(q)
+                || doc.yieldInfo.lowercased().contains(q)
                 || doc.tips.lowercased().contains(q)
-                || doc.variants.contains { $0.ingredients.lowercased().contains(q) }
+                || doc.variants.contains {
+                    $0.size.lowercased().contains(q)
+                        || $0.ingredients.lowercased().contains(q)
+                        || $0.yieldInfo.lowercased().contains(q)
+                }
         }
     }
 
     var body: some View {
-        List {
+        let currentFilters = filters
+        let currentFiltered = computeFilteredDocs(using: currentFilters)
+        let visibleIds = currentFiltered.map(\.id)
+        let hiddenSelCount = selectedIds.subtracting(visibleIds).count
+        let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
+
+        return List {
             Section {
-                FilterBarView(options: filters, selection: $selectedFilter)
+                FilterBarView(options: currentFilters, selection: $selectedFilter)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
             }
 
-            if filteredDocs.isEmpty {
+            if currentFiltered.isEmpty {
                 Section {
                     ContentUnavailableView(
                         "暂无匹配的备料标准",
@@ -124,11 +148,11 @@ struct PrepView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                ForEach(filteredDocs) { doc in
+                ForEach(currentFiltered) { doc in
                     Section {
                         prepHeaderRow(doc)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                if !store.isCloudReadOnly && !isBatchMode {
+                                if !isBatchMode && (doc.isStoreOrigin ? store.canWriteStoreSop : store.canWriteBrandSop) {
                                     Button(role: .destructive) {
                                         pendingDeleteDoc = doc
                                     } label: {
@@ -155,20 +179,22 @@ struct PrepView: View {
                                         Label("选择", systemImage: "checkmark.circle")
                                     }
 
-                                    Divider()
+                                    if doc.isStoreOrigin ? store.canWriteStoreSop : store.canWriteBrandSop {
+                                        Divider()
 
-                                    Button {
-                                        editorTarget = .edit(doc)
-                                    } label: {
-                                        Label("编辑备料", systemImage: "pencil")
-                                    }
+                                        Button {
+                                            editorTarget = .edit(doc)
+                                        } label: {
+                                            Label("编辑备料", systemImage: "pencil")
+                                        }
 
-                                    Divider()
+                                        Divider()
 
-                                    Button(role: .destructive) {
-                                        pendingDeleteDoc = doc
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
+                                        Button(role: .destructive) {
+                                            pendingDeleteDoc = doc
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
                                     }
                                 }
                             }
@@ -181,25 +207,45 @@ struct PrepView: View {
                     }
                 }
             }
+            if hiddenBrandSopCount > 0 {
+                Section {
+                    Button {
+                        showHiddenBrandItems = true
+                    } label: {
+                        Text("已隐藏 \(hiddenBrandSopCount) 条总部备料，点击查看并恢复显示")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .multilineTextAlignment(.center)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(10)
         .contentMargins(.top, 4, for: .scrollContent)
         .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
+        .sheet(isPresented: $showHiddenBrandItems) {
+            HiddenBrandItemsSheet()
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+        }
         .navigationBarBackButtonHidden(isBatchMode)
         .searchableBatchToolbar(
             isBatchMode: isBatchMode,
             selectedCount: selectedIds.count,
-            hiddenSelectedCount: hiddenSelectedCount,
-            allVisibleSelected: allVisibleSelected,
-            hasVisibleItems: !visibleDocIds.isEmpty,
+            hiddenSelectedCount: hiddenSelCount,
+            allVisibleSelected: allSelected,
+            hasVisibleItems: !visibleIds.isEmpty,
             searchPrompt: "搜索备料名称或步骤...",
             searchText: $searchText,
             onToggleSelectAll: {
-                if allVisibleSelected {
-                    for id in visibleDocIds { selectedIds.remove(id) }
+                if allSelected {
+                    for id in visibleIds { selectedIds.remove(id) }
                 } else {
-                    selectedIds.formUnion(visibleDocIds)
+                    selectedIds.formUnion(visibleIds)
                 }
             },
             onCancelBatch: { exitBatchMode() }
@@ -329,15 +375,52 @@ struct PrepView: View {
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
-        .onChange(of: store.state.sopDocs.map(\.id)) { _, ids in
-            if let exp = expandedId, !ids.contains(exp) {
+        .onChange(of: store.state.sopDocs.count) { _, _ in
+            let idSet = Set(store.state.sopDocs.map(\.id))
+            if let exp = expandedId, !idSet.contains(exp) {
                 expandedId = nil
             }
             guard isBatchMode else { return }
-            if ids.isEmpty {
+            if idSet.isEmpty {
                 exitBatchMode()
             } else {
-                selectedIds.formIntersection(ids)
+                selectedIds.formIntersection(idSet)
+            }
+        }
+    }
+
+    private func prepHeaderBadges(_ doc: SopDoc) -> some View {
+        HStack(spacing: 6) {
+            CategoryBadge(text: doc.category)
+            if store.isCloudSignedIn {
+                OriginBadge(isStoreOrigin: doc.isStoreOrigin)
+            }
+            if store.isCloudSignedIn && !doc.isStoreOrigin && store.isBrandSopHidden(doc.id) {
+                HiddenBrandBadge()
+            }
+        }
+    }
+
+    private func prepTitleAndBadges(_ doc: SopDoc) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(doc.title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                prepHeaderBadges(doc)
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(doc.title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    prepHeaderBadges(doc)
+                    Spacer(minLength: 0)
+                }
             }
         }
     }
@@ -357,20 +440,7 @@ struct PrepView: View {
                             .padding(.trailing, 2)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Text(doc.title)
-                                    .font(.title3.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                Text(doc.category)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color(.tertiarySystemFill), in: Capsule())
-                                Spacer(minLength: 0)
-                            }
+                            prepTitleAndBadges(doc)
 
                             if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
                                 HStack(spacing: 6) {
@@ -389,72 +459,78 @@ struct PrepView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 2) {
                         Button {
                             toggleExpand(doc.id)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Text(doc.title)
-                                        .font(.title3.weight(.bold))
-                                        .foregroundStyle(.primary)
-                                    Text(doc.category)
-                                        .font(.caption2.weight(.semibold))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Color(.tertiarySystemFill), in: Capsule())
-                                    Spacer(minLength: 0)
-                                }
+                            prepTitleAndBadges(doc)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
 
-                                if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
-                                    HStack(spacing: 6) {
-                                        if !doc.storage.isEmpty {
-                                            metaChip(doc.storage, icon: "snowflake")
-                                        }
-                                        if !doc.shelfLife.isEmpty {
-                                            metaChip(doc.shelfLife, icon: "clock")
-                                        }
-                                    }
+                        Button {
+                            toggleExpand(doc.id)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                                .frame(minWidth: 34, minHeight: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
+                    }
+
+                    if !doc.storage.isEmpty || !doc.shelfLife.isEmpty {
+                        Button {
+                            toggleExpand(doc.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if !doc.storage.isEmpty {
+                                    metaChip(doc.storage, icon: "snowflake")
+                                }
+                                if !doc.shelfLife.isEmpty {
+                                    metaChip(doc.shelfLife, icon: "clock")
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    }
 
-                        if !doc.variants.isEmpty {
-                            PillSelectorView(
-                                label: "份量",
-                                options: doc.variants.map(\.size),
-                                selection: Binding(
-                                    get: { activePortion },
-                                    set: { newSize in
-                                        store.selectedPortions[doc.id] = newSize
-                                        if expandedId != doc.id {
-                                            toggleExpand(doc.id)
-                                        }
-                                    }
-                                )
-                            )
+                    if doc.variants.isEmpty && !doc.summary.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button {
+                            toggleExpand(doc.id)
+                        } label: {
+                            Text(doc.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
 
-                    Button {
-                        toggleExpand(doc.id)
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                    if !doc.variants.isEmpty {
+                        PillSelectorView(
+                            label: "份量",
+                            options: doc.variants.map(\.size),
+                            selection: Binding(
+                                get: { activePortion },
+                                set: { newSize in
+                                    store.selectedPortions[doc.id] = newSize
+                                    if expandedId != doc.id {
+                                        toggleExpand(doc.id)
+                                    }
+                                }
+                            )
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
                 }
             }
         }
@@ -486,9 +562,16 @@ struct PrepView: View {
                             prepKeyValueBox(v.yieldInfo)
                         }
                     }
-                } else if !doc.yieldInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    prepSection("参考出杯", icon: "cup.and.saucer.fill") {
-                        prepKeyValueBox(doc.yieldInfo)
+                } else {
+                    if !doc.summary.trimmingCharacters(in: .whitespaces).isEmpty {
+                        prepSection("摘要", icon: "text.alignleft") {
+                            prepTextBox(doc.summary)
+                        }
+                    }
+                    if !doc.yieldInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        prepSection("参考出杯", icon: "cup.and.saucer.fill") {
+                            prepKeyValueBox(doc.yieldInfo)
+                        }
                     }
                 }
 
@@ -511,7 +594,6 @@ struct PrepView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Spacer()
                     let revCount = doc.revisions?.count ?? 0
                     Button {
                         historyDocId = doc.id
@@ -527,6 +609,46 @@ struct PrepView: View {
                         .softActionPill()
                     }
                     .buttonStyle(.plain)
+                    Spacer()
+                    if store.canHideBrandSop && !doc.isStoreOrigin {
+                        let isHidden = store.isBrandSopHidden(doc.id)
+                        Button {
+                            store.setBrandSopHidden(doc.id, hidden: !isHidden)
+                            if !isHidden && expandedId == doc.id { expandedId = nil }
+                        } label: {
+                            Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .softActionPill()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if doc.isStoreOrigin ? store.canWriteStoreSop : store.canWriteBrandSop {
+                        Button {
+                            editorTarget = .edit(doc)
+                        } label: {
+                            Label("编辑", systemImage: "pencil")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.brand(for: scheme))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .softActionPill()
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            pendingDeleteDoc = doc
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.red)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .softActionPill()
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.top, 4)
         }
@@ -652,6 +774,7 @@ struct PrepEditorSheet: View {
     @State private var vessel: String
     @State private var utensils: String
     @State private var yieldInfo: String
+    @State private var summary: String
     @State private var content: String
     @State private var tips: String
     @State private var variants: [PrepVariant]
@@ -664,6 +787,7 @@ struct PrepEditorSheet: View {
     @State private var showSaveVersionAlert = false
     @State private var newVersionNote = ""
     @State private var duplicateSopAlert: SopDoc?
+    @State private var pendingRemovePortionIndex: Int?
 
     private var isDirty: Bool {
         if let existing {
@@ -672,6 +796,7 @@ struct PrepEditorSheet: View {
                 || storage != existing.storage
                 || shelfLife != existing.shelfLife
                 || yieldInfo != existing.yieldInfo
+                || summary != existing.summary
                 || content != existing.content
                 || tips != existing.tips
                 || vessel != existing.vessel
@@ -684,7 +809,15 @@ struct PrepEditorSheet: View {
             || !storage.trimmingCharacters(in: .whitespaces).isEmpty
             || !shelfLife.trimmingCharacters(in: .whitespaces).isEmpty
             || !yieldInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !summary.trimmingCharacters(in: .whitespaces).isEmpty
             || !tips.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // 与 Web 必填对齐：标题与制作步骤必填；份量名不可为空
+    private var isFormValid: Bool {
+        !title.trimmingCharacters(in: .whitespaces).isEmpty
+            && !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && variants.allSatisfy { !$0.size.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
     private var displayCategories: [String] {
@@ -717,6 +850,7 @@ struct PrepEditorSheet: View {
             _vessel = State(initialValue: d.vessel)
             _utensils = State(initialValue: d.utensils)
             _yieldInfo = State(initialValue: d.yieldInfo)
+            _summary = State(initialValue: d.summary)
             _content = State(initialValue: d.content)
             _tips = State(initialValue: d.tips)
             _variants = State(initialValue: d.variants)
@@ -728,6 +862,7 @@ struct PrepEditorSheet: View {
             _vessel = State(initialValue: "")
             _utensils = State(initialValue: "")
             _yieldInfo = State(initialValue: "")
+            _summary = State(initialValue: "")
             _content = State(initialValue: "")
             _tips = State(initialValue: "")
             _variants = State(initialValue: [])
@@ -738,7 +873,7 @@ struct PrepEditorSheet: View {
         GlassEditorSheet(
             title: existing == nil ? "新增备料" : "编辑备料",
             saveLabel: existing == nil ? "保存" : "保存修改",
-            saveDisabled: title.trimmingCharacters(in: .whitespaces).isEmpty,
+            saveDisabled: !isFormValid,
             isDirty: isDirty,
             deleteTitle: existing != nil ? "删除备料" : nil,
             deleteConfirmTitle: "确认删除该备料？",
@@ -792,6 +927,7 @@ struct PrepEditorSheet: View {
                 }
                 TextField("保存方式（如：冷藏保存）", text: $storage)
                 TextField("保质期（如：4小时）", text: $shelfLife)
+                TextField("摘要说明（一句话概括备料重点）", text: $summary)
             }
             .glassSheetRowBackground()
 
@@ -812,7 +948,7 @@ struct PrepEditorSheet: View {
                                 Divider()
 
                                 Button(role: .destructive) {
-                                    removePortion(at: idx)
+                                    requestRemovePortion(at: idx)
                                 } label: {
                                     Label("移除", systemImage: "trash")
                                 }
@@ -842,7 +978,7 @@ struct PrepEditorSheet: View {
                                 showRenamePortion = true
                             }
                             .accessibilityAction(named: "移除") {
-                                removePortion(at: idx)
+                                requestRemovePortion(at: idx)
                             }
                         }
 
@@ -926,10 +1062,30 @@ struct PrepEditorSheet: View {
                     } label: {
                         Label("保存为新版本（当前 v\(existing?.currentVersion ?? 1) → v\((existing?.currentVersion ?? 1) + 1)）", systemImage: "clock.badge.plus")
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!isFormValid)
                 }
                 .glassSheetRowBackground()
             }
+        }
+        .alert(
+            "移除份量",
+            isPresented: Binding(
+                get: { pendingRemovePortionIndex != nil },
+                set: { if !$0 { pendingRemovePortionIndex = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                pendingRemovePortionIndex = nil
+            }
+            Button("移除", role: .destructive) {
+                if let idx = pendingRemovePortionIndex {
+                    removePortion(at: idx)
+                }
+                pendingRemovePortionIndex = nil
+            }
+        } message: {
+            let size = pendingRemovePortionIndex.flatMap { variants.indices.contains($0) ? variants[$0].size : nil } ?? ""
+            Text("确定移除份量「\(size)」吗？该份量的配比与参考出杯将一并删除。")
         }
         .alert("保存为新版本", isPresented: $showSaveVersionAlert) {
             TextField("修改备注（选填，如：浸泡时间调整）", text: $newVersionNote)
@@ -1017,6 +1173,18 @@ struct PrepEditorSheet: View {
         }
     }
 
+    private func requestRemovePortion(at idx: Int) {
+        guard variants.indices.contains(idx) else { return }
+        let v = variants[idx]
+        let hasContent = !v.ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !v.yieldInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasContent {
+            pendingRemovePortionIndex = idx
+        } else {
+            removePortion(at: idx)
+        }
+    }
+
     private func removePortion(at idx: Int) {
         guard variants.indices.contains(idx) else { return }
         withAnimation(.snappy(duration: 0.22)) {
@@ -1040,7 +1208,7 @@ struct PrepEditorSheet: View {
             shelfLife: shelfLife,
             vessel: vessel,
             utensils: utensils,
-            summary: existing?.summary ?? "",
+            summary: summary.trimmingCharacters(in: .whitespaces),
             content: content,
             tips: tips,
             yieldInfo: yieldInfo,

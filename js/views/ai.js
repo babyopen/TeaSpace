@@ -80,7 +80,7 @@
         prompts.push({ label: '检查仓库库存', q: '哪些原料需要补货？' });
       }
       prompts.push({ label: '收藏配方', q: '我收藏了哪些配方？' });
-      prompts.push({ label: '门店数据总览', q: '门店数据总览' });
+      prompts.push({ label: '门店总览', q: '门店数据总览' });
       if (state.recipes.length > 0) {
         const firstName = state.recipes[0].name;
         prompts.push({ label: `${firstName}怎么做？`, q: `${firstName}怎么做？` });
@@ -458,6 +458,8 @@
           : (item.tone === 'warn' ? 'style="color:#D97706;"' : '');
         return `<button type="button" data-action="ai-quick" data-q="${escapeHtml(item.q)}" class="filter-pill btn-tap" ${toneStyle}>${escapeHtml(item.label)}</button>`;
       }).join('') + `<button type="button" data-action="ai-insert-template" class="filter-pill btn-tap inline-flex items-center gap-1" style="color: var(--accent-deep);"><i data-lucide="file-plus-2" class="w-3.5 h-3.5"></i><span>导入模板</span></button>`;
+      const quickDock = document.getElementById('ai-quick-dock');
+      if (quickDock) quickDock.innerHTML = quickHtml;
 
       const warnMins = getWarnMinutes();
       let alertCount = 0;
@@ -502,11 +504,6 @@
                 <p class="text-[18px] font-bold">${favCount}</p>
                 <p class="text-[11px]" style="color: var(--muted);">收藏配方</p>
               </button>
-            </div>
-
-            <div class="space-y-2 relative z-10">
-              <p class="text-[11.5px] font-semibold" style="color: var(--muted);">快捷查询</p>
-              <div class="ai-quick-row">${quickHtml}</div>
             </div>
 
             <div class="space-y-1.5 relative z-10 pt-1">
@@ -562,7 +559,6 @@
             </button>
           </div>
         </div>
-        <div class="ai-quick-row">${quickHtml}</div>
         ${msgsHtml}
       `;
     }

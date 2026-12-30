@@ -61,12 +61,24 @@ function escapeHtml(str) {
         return;
       }
       const el = document.getElementById('toast');
+      if (!el) return;
       el.textContent = msg;
+      // isPriority 在现有调用中均为错误/冲突提示，与 iOS 红底错误 toast 对齐
+      el.classList.toggle('is-error', Boolean(isPriority));
       el.classList.remove('hidden');
+      // 重启动画
+      el.classList.remove('toast-anim');
+      void el.offsetWidth;
+      el.classList.add('toast-anim');
       clearTimeout(window.__toastTimer);
       window.__toastTimer = setTimeout(() => {
         el.classList.add('hidden');
-      }, 2200);
+        el.classList.remove('is-error');
+      }, 2600);
+    }
+
+    function renderEmptyState(icon, title, desc) {
+      return `<div class="card glass empty-state"><div class="empty-state-icon"><i data-lucide="${escapeHtml(icon || 'inbox')}"></i></div><p class="empty-state-title">${escapeHtml(title || '')}</p>${desc ? `<p class="empty-state-desc">${escapeHtml(desc)}</p>` : ''}</div>`;
     }
 
     
@@ -77,14 +89,15 @@ function escapeHtml(str) {
       const clearBtn = document.getElementById('search-clear');
 
       if (activeTab === 'recipes') {
-        searchInput.placeholder = '搜索饮品名、原料或制作步骤...';
+        searchInput.placeholder = '搜索饮品、原料或步骤...';
       } else if (activeTab === 'inventory') {
         searchInput.placeholder = '搜索原料名或分类...';
       } else if (activeTab === 'kb') {
-        searchInput.placeholder = '搜索备料名称、原料、器皿或步骤...';
+        searchInput.placeholder = '搜索备料名称或步骤...';
       } else {
         searchInput.placeholder = '搜索批次名、保存方式或备注...';
       }
+      if (searchInput.value !== searchQuery) searchInput.value = searchQuery;
       clearBtn.classList.toggle('hidden', !searchQuery);
 
       const hiddenRecipeCats = new Set(['全部', '收藏', '仅看收藏', '上新', '饮品上新']);
@@ -154,7 +167,7 @@ function escapeHtml(str) {
 
       const invBadge = document.getElementById('badge-inventory');
       if (lowStockCount > 0) {
-        invBadge.textContent = lowStockCount;
+        invBadge.textContent = lowStockCount > 99 ? '99+' : lowStockCount;
         invBadge.classList.remove('hidden');
       } else {
         invBadge.classList.add('hidden');
@@ -162,7 +175,7 @@ function escapeHtml(str) {
 
       const expBadge = document.getElementById('badge-expiry');
       if (alertExpiryCount > 0) {
-        expBadge.textContent = alertExpiryCount;
+        expBadge.textContent = alertExpiryCount > 99 ? '99+' : alertExpiryCount;
         expBadge.classList.remove('hidden');
       } else {
         expBadge.classList.add('hidden');
@@ -174,6 +187,21 @@ function escapeHtml(str) {
       const kbEntryBtn = document.getElementById('kb-entry-btn');
 
       if (kbEntryBtn) kbEntryBtn.classList.toggle('hidden', activeTab !== 'recipes');
+
+      // 获取总部物料：仓库页右上角 + 号（新原料）旁；只读不显示，无总部物料且未登录时隐藏
+      const importCatalogBtn = document.getElementById('import-catalog-btn');
+      if (importCatalogBtn) {
+        const catalogCount = typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0;
+        const signedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+        const readOnly = typeof isCloudReadOnly === 'function' && isCloudReadOnly();
+        const showImport = activeTab === 'inventory' && !readOnly && (catalogCount > 0 || signedIn);
+        importCatalogBtn.classList.toggle('hidden', !showImport);
+        if (showImport) {
+          const label = catalogCount > 0 ? `获取总部物料（本地已有 ${catalogCount} 项）` : '获取总部物料';
+          importCatalogBtn.setAttribute('aria-label', label);
+          importCatalogBtn.setAttribute('title', label);
+        }
+      }
 
       if (addBtn && addBtnText) {
         if (activeTab === 'recipes') {
@@ -339,7 +367,7 @@ function escapeHtml(str) {
     }
 
     function getReadableAccentInk(hex) {
-      return getHexLuminance(hex) > 0.42 ? '#1E1713' : '#FFFFFF';
+      return getHexLuminance(hex) > 0.48 ? '#1E1713' : '#FFFFFF';
     }
 
     function adjustHexBrightness(hex, factor) {
@@ -358,25 +386,31 @@ function escapeHtml(str) {
       );
     }
 
+    let __lastAppliedThemeKey = '';
+
     function applyTheme() {
       const mode = getThemeMode();
       const useDark = mode === 'dark' || (mode === 'auto' && Boolean(__systemDarkQuery && __systemDarkQuery.matches));
+      const accent = typeof sanitizeAccentColor === 'function'
+        ? sanitizeAccentColor(state.settings && state.settings.accentColor)
+        : '';
+      const safeBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
+      const bgSig = safeBg ? `${safeBg.length}:${safeBg.slice(-24)}` : '';
+      const themeKey = `${useDark ? 1 : 0}|${accent}|${bgSig}`;
+      if (themeKey === __lastAppliedThemeKey) return;
+      __lastAppliedThemeKey = themeKey;
+
       document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
       document.documentElement.style.colorScheme = useDark ? 'dark' : 'light';
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
         metaTheme.setAttribute('content', useDark ? '#000000' : '#F2F2F7');
       }
-      const accent = typeof sanitizeAccentColor === 'function'
-        ? sanitizeAccentColor(state.settings && state.settings.accentColor)
-        : '';
       if (accent) {
         const lum = getHexLuminance(accent);
         const displayAccent = useDark ? mixHexWithWhite(accent, lum < 0.08 ? 0.34 : 0.16) : accent;
-        let deepAccent = useDark ? mixHexWithWhite(displayAccent, 0.22) : adjustHexBrightness(accent, 0.78);
-        if (!useDark && lum > 0.78) {
-          deepAccent = adjustHexBrightness(accent, 0.72);
-        }
+        // 平色：accent-deep 与 accent 同值（对齐 iOS brand，无渐变深端）
+        const deepAccent = displayAccent;
         const accentInk = getReadableAccentInk(displayAccent);
         document.documentElement.style.setProperty('--accent', displayAccent);
         document.documentElement.style.setProperty('--accent-deep', deepAccent);
@@ -387,7 +421,6 @@ function escapeHtml(str) {
         document.documentElement.style.removeProperty('--accent-ink');
       }
       const bgLayer = document.getElementById('custom-bg-layer');
-      const safeBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
       if (bgLayer) {
         bgLayer.style.backgroundImage = safeBg ? `url("${safeBg}")` : '';
       }
@@ -475,6 +508,48 @@ function escapeHtml(str) {
     }
 
     let __modalCloseTimer = null;
+    let __modalSnapshot = null;
+    let __modalSnapshotToken = 0;
+
+    function snapshotModalForm() {
+      const form = document.getElementById('modal-form');
+      if (!form) return '';
+      const parts = [form.dataset.mode || ''];
+      form.querySelectorAll('input, textarea, select').forEach((el) => {
+        if (el.type === 'file' || el.hasAttribute('data-no-dirty')) return;
+        const key = el.name || el.id || '';
+        if (el.type === 'checkbox' || el.type === 'radio') {
+          parts.push(key + '=' + (el.checked ? '1' : '0'));
+        } else {
+          parts.push(key + '=' + String(el.value ?? ''));
+        }
+      });
+      return parts.join('\u0001');
+    }
+
+    function isModalDirty() {
+      if (__modalSnapshot === null) return false;
+      return snapshotModalForm() !== __modalSnapshot;
+    }
+
+    // 用户主动关闭（关闭钮/遮罩/Esc/下拉）：有未保存改动先确认，与 iOS isDirty 保护对齐。
+    // 程序化 closeModal()（保存成功等）不受影响。
+    function requestCloseModal() {
+      const modal = document.getElementById('modal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      if (!isModalDirty()) {
+        closeModal();
+        return;
+      }
+      openConfirmDialog({
+        title: '放弃未保存的修改？',
+        message: '当前表单有未保存的改动，关闭后将丢失。',
+        confirmText: '放弃修改',
+        cancelText: '继续编辑',
+        icon: 'alert-triangle',
+        onConfirm: () => closeModal()
+      });
+    }
 
     function showModal() {
       const modal = document.getElementById('modal');
@@ -484,11 +559,21 @@ function escapeHtml(str) {
       modal.classList.remove('hidden', 'is-closing');
       void modal.offsetWidth;
       modal.classList.add('is-open');
+      // 表单内容已在 showModal 前填好；下一帧拍快照，容忍打开后同步补填字段
+      const token = ++__modalSnapshotToken;
+      __modalSnapshot = null;
+      requestAnimationFrame(() => {
+        if (token === __modalSnapshotToken && !modal.classList.contains('hidden')) {
+          __modalSnapshot = snapshotModalForm();
+        }
+      });
     }
 
     function closeModal(instant) {
       const modal = document.getElementById('modal');
       if (!modal || modal.classList.contains('hidden')) return;
+      __modalSnapshot = null;
+      __modalSnapshotToken += 1;
       clearTimeout(__modalCloseTimer);
       if (instant === true) {
         modal.classList.add('hidden');
@@ -628,6 +713,11 @@ function escapeHtml(str) {
           if (!wasActive) return;
           const threshold = Math.min(160, Math.max(90, sheet.offsetHeight * 0.35));
           const dismiss = !cancelled && (displayY > threshold || (velocityY > 500 && displayY > 24));
+          if (dismiss && typeof isModalDirty === 'function' && isModalDirty()) {
+            settle(false, velocityY, displayY);
+            requestCloseModal();
+            return;
+          }
           settle(dismiss, velocityY, displayY);
         };
         zone.addEventListener('pointerup', (e) => finish(e, false));

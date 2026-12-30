@@ -209,7 +209,7 @@
     function renderRecipes() {
       const container = document.getElementById('view-recipes');
       if (state.recipes.length === 0) {
-        container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">还没有配方，点击右上角「新配方」开始添加吧。</div>`;
+        container.innerHTML = renderEmptyState('book-open', '还没有配方', '点击右上角「新配方」开始添加吧。');
         return;
       }
 
@@ -241,12 +241,12 @@
       });
 
       const hiddenHintHtml = (!q && hiddenCount > 0)
-        ? `<div class="text-center text-[11.5px] py-1.5 px-3" style="color: var(--muted);">已隐藏 ${hiddenCount} 款总部配方，搜索名称可找回并恢复显示</div>`
+        ? `<button type="button" data-action="open-hidden-brand-items" class="btn-tap w-full text-center text-[11.5px] py-2 px-3" style="color: var(--muted);">已隐藏 ${hiddenCount} 款总部配方，点击查看并恢复显示</button>`
         : '';
 
       if (filtered.length === 0) {
         const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', []) : '';
-        container.innerHTML = emptyBatchHtml + `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的配方，换个关键词或分类试试。</div>` + hiddenHintHtml;
+        container.innerHTML = emptyBatchHtml + renderEmptyState('search-x', '没有找到匹配的配方', '换个关键词或分类试试。') + hiddenHintHtml;
         return;
       }
 

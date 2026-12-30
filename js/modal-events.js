@@ -117,6 +117,12 @@
         return;
       }
       if (e.target && e.target.name === 'shelfLifeValue') {
+        const keepInput = document.querySelector('#modal-form input[name="keepOriginalExpiry"]');
+        if (keepInput) keepInput.checked = false;
+        updateExpiryPreview();
+        return;
+      }
+      if (e.target && e.target.name === 'keepOriginalExpiry') {
         updateExpiryPreview();
         return;
       }
@@ -165,6 +171,8 @@
         const modeInput = document.querySelector('#modal-form input[name="expiryMode"]');
         if (modeInput && (btn.dataset.mode === 'duration' || btn.dataset.mode === 'closing')) {
           modeInput.value = btn.dataset.mode;
+          const keepInput = document.querySelector('#modal-form input[name="keepOriginalExpiry"]');
+          if (keepInput) keepInput.checked = false;
           syncExpiryModeUI();
         }
       } else if (action === 'expiry-unit') {
@@ -173,6 +181,8 @@
         if (unitInput && (btn.dataset.unit === 'minute' || btn.dataset.unit === 'hour' || btn.dataset.unit === 'day')) {
           unitInput.value = btn.dataset.unit;
           if (modeInput) modeInput.value = 'duration';
+          const keepInput = document.querySelector('#modal-form input[name="keepOriginalExpiry"]');
+          if (keepInput) keepInput.checked = false;
           syncExpiryModeUI();
         }
       } else if (action === 'save-and-print-expiry') {
@@ -258,7 +268,7 @@
         openConfirmDialog({
           title: '恢复内置资源包',
           message: '确定卸载当前热更新包并切回安装包自带的 Web 资源吗？',
-          confirmText: '确认恢复',
+          confirmText: '恢复',
           icon: 'rotate-ccw',
           onConfirm: () => {
             otaResetToBuiltin().then((res) => {
@@ -340,6 +350,8 @@
             showToast(res.error || '推送失败', true);
           }
         });
+      } else if (action === 'cloud-conflict-cancel') {
+        closeModal();
       } else if (action === 'cloud-resolve-remote') {
         const box = document.getElementById('cloud-status-box');
         if (box) {
@@ -365,7 +377,7 @@
         openConfirmDialog({
           title: '强制覆盖云端',
           message: '确定强制用本地冲突项覆盖云端吗？此操作将替换云端对应记录。',
-          confirmText: '确认覆盖',
+          confirmText: '覆盖',
           icon: 'alert-triangle',
           onConfirm: () => {
             cloudIncrementalPush({ force: true }).then((res) => {
@@ -428,7 +440,7 @@
         openConfirmDialog({
           title: nextStatus === 'archived' ? '停用门店' : '恢复门店',
           message: nextStatus === 'archived' ? '停用后员工将无法切换到该门店，数据会完整保留。确定继续吗？' : '确定恢复该门店的正常使用吗？',
-          confirmText: nextStatus === 'archived' ? '确认停用' : '确认恢复',
+          confirmText: nextStatus === 'archived' ? '停用' : '恢复',
           icon: nextStatus === 'archived' ? 'pause-circle' : 'play-circle',
           danger: nextStatus === 'archived',
           onConfirm: () => {
@@ -457,7 +469,7 @@
         openConfirmDialog({
           title: '删除总部标准物料',
           message: '确定从总部物料库删除此项吗？门店已导入的库存不受影响。',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.materialCatalog = state.materialCatalog.filter(m => m && m.id !== matId);
@@ -467,71 +479,33 @@
             showToast('已删除总部物料');
           }
         });
-      } else if (action === 'open-pick-material-catalog') {
-        if (typeof openPickMaterialCatalogModal === 'function') openPickMaterialCatalogModal();
-      } else if (action === 'sync-material-catalog') {
-        if (typeof cloudIncrementalPull !== 'function') {
-          showToast('当前版本不支持云端同步', true);
-          return;
-        }
-        btn.disabled = true;
-        btn.classList.add('opacity-60');
-        cloudIncrementalPull({ preferRemote: true })
-          .then((res) => {
-            if (!res || !res.ok) {
-              showToast((res && res.error) || '同步总部物料失败，请重试', true);
-              return;
-            }
-            const cnt = typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0;
-            if (typeof openInventoryModal === 'function') openInventoryModal(null);
-            if (cnt > 0) {
-              showToast(`已同步总部物料库（共 ${cnt} 项）`);
-            } else {
-              showToast('同步完成，云端总部物料库暂无数据');
-            }
-          })
-          .catch(() => {
-            showToast('同步总部物料异常，请检查网络', true);
-          })
-          .finally(() => {
-            btn.disabled = false;
-            btn.classList.remove('opacity-60');
-          });
-      } else if (action === 'pick-material-catalog-item') {
-        const matId = btn.dataset.id || '';
-        const mat = (typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : []).find(m => m && m.id === matId);
-        if (!mat) return;
-        openInventoryModal(null);
-        const f = document.getElementById('modal-form');
-        if (f) {
-          const n = f.querySelector('input[name="name"]');
-          const u = f.querySelector('input[name="unit"]');
-          const c = f.querySelector('select[name="category"], input[name="category"]');
-          const mq = f.querySelector('input[name="minQty"]');
-          if (n) n.value = mat.name || '';
-          if (u) u.value = mat.unit || '袋';
-          if (c && mat.category) c.value = mat.category;
-          if (mq && mat.minQty !== undefined && mat.minQty !== null) mq.value = String(mat.minQty);
-        }
-        showToast(`已填入「${mat.name}」参数`);
-      } else if (action === 'toggle-hide-brand-recipe') {
-        const rid = btn.dataset.id || '';
+      } else if (action === 'toggle-hide-brand-recipe' || action === 'toggle-hide-brand-sop') {
+        // 主列表按钮由 app.js main 分发器处理；这里保留给「已隐藏」管理弹窗内的恢复按钮
+        const type = action === 'toggle-hide-brand-sop' ? 'sop' : 'recipe';
+        const itemId = btn.dataset.id || '';
         const nextHidden = btn.dataset.hidden === '1';
-        if (rid && typeof setBrandItemHidden === 'function') {
-          setBrandItemHidden('recipe', rid, nextHidden);
+        if (itemId && typeof setBrandItemHidden === 'function') {
+          if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) return;
+          setBrandItemHidden(type, itemId, nextHidden);
           saveState();
           render();
-          showToast(nextHidden ? '已在本店隐藏该总部配方' : '已恢复显示该总部配方');
+          const form = document.getElementById('modal-form');
+          if (form && form.dataset.mode === 'hidden-brand-items' && typeof openHiddenBrandItemsModal === 'function') {
+            openHiddenBrandItemsModal();
+          }
+          showToast(nextHidden
+            ? (type === 'sop' ? '已在本店隐藏该总部备料' : '已在本店隐藏该总部配方')
+            : (type === 'sop' ? '已恢复显示该总部备料' : '已恢复显示该总部配方'));
         }
-      } else if (action === 'toggle-hide-brand-sop') {
-        const did = btn.dataset.id || '';
-        const nextHidden = btn.dataset.hidden === '1';
-        if (did && typeof setBrandItemHidden === 'function') {
-          setBrandItemHidden('sop', did, nextHidden);
-          saveState();
-          render();
-          showToast(nextHidden ? '已在本店隐藏该总部备料' : '已恢复显示该总部备料');
-        }
+      } else if (action === 'restore-all-hidden-brand') {
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) return;
+        const hidden = typeof getHiddenBrandItems === 'function' ? getHiddenBrandItems() : { recipes: [], sops: [] };
+        hidden.recipes.forEach(r => setBrandItemHidden('recipe', r.id, false));
+        hidden.sops.forEach(d => setBrandItemHidden('sop', d.id, false));
+        saveState();
+        render();
+        if (typeof openHiddenBrandItemsModal === 'function') openHiddenBrandItemsModal();
+        showToast('已恢复全部已隐藏条目');
       } else if (action === 'cloud-toggle-member-role') {
         const userId = btn.dataset.userId;
         const nextRole = btn.dataset.nextRole || 'viewer';
@@ -559,16 +533,16 @@
         const uname = btn.dataset.username || '';
         openConfirmDialog({
           title: '重置成员密码',
-          message: `为账号「${uname}」设置新密码（至少 6 位）。`,
+          message: `为账号「${uname}」设置新密码（至少 8 位）。`,
           confirmText: '保存密码',
           cancelText: '取消',
           icon: 'key-round',
           danger: false,
-          input: { value: '', placeholder: '请输入至少 6 位新密码', maxLength: 60 },
+          input: { value: '', placeholder: '请输入至少 8 位新密码', maxLength: 60 },
           onConfirm: (newPwd) => {
             const clean = String(newPwd || '').trim();
-            if (clean.length < 6) {
-              showToast('密码长度至少 6 位', true);
+            if (clean.length < 8) {
+              showToast('密码长度至少 8 位', true);
               return;
             }
             cloudUpdateMember({ userId, password: clean }).then((res) => {
@@ -641,7 +615,7 @@
         openConfirmDialog({
           title: '退出云端账号',
           message: '确定退出当前云端账号吗？退出后将返回登录界面。',
-          confirmText: '确认退出',
+          confirmText: '退出',
           icon: 'log-out',
           onConfirm: () => {
             cloudLogout().then(() => {
@@ -880,7 +854,7 @@
             openConfirmDialog({
               title: '增量合并云端备份',
               message: `从「${file.name}」合并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项${updText}${skpText}${olderText}。`,
-              confirmText: '确认合并',
+              confirmText: '合并',
               icon: 'cloud-download',
               onConfirm: () => {
                 const prev = state;
@@ -907,7 +881,7 @@
             openConfirmDialog({
               title: '覆盖恢复云端备份',
               message: `将用「${file.name}」覆盖当前数据（配方 ${clean.recipes.length} 款、原料 ${clean.inventory.length} 项、效期 ${clean.batches.length} 条）。`,
-              confirmText: '确认覆盖',
+              confirmText: '覆盖',
               icon: 'cloud-download',
               onConfirm: () => {
                 const prev = state;
@@ -1033,7 +1007,7 @@
             openConfirmDialog({
               title: '移除份量配比',
               message: `确定移除「${targetVar.size || '该份量'}」及其已填写的配比与参考出杯吗？`,
-              confirmText: '确认移除',
+              confirmText: '移除',
               icon: 'trash-2',
               onConfirm: doRemove
             });
@@ -1047,7 +1021,7 @@
         openConfirmDialog({
           title: '删除备料',
           message: target ? `确定删除「${target.title}」吗？删除后无法恢复。` : '确定删除这条备料吗？',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.sopDocs = getSopDocs().filter(d => d.id !== delId);
@@ -1119,7 +1093,7 @@
         openConfirmDialog({
           title: '删除快捷标签',
           message: `确定删除标签「${tag}」吗？`,
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             removeRecipeSnippet(tag, isIng);
@@ -1147,7 +1121,7 @@
         openConfirmDialog({
           title: '删除盘点记录',
           message: `确定删除 ${rec.savedAt}（${rec.scopeLabel}）的盘点记录吗？`,
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             deleteStocktakeLog(logId);
@@ -1262,7 +1236,7 @@
         openConfirmDialog({
           title: '恢复历史版本',
           message: `确定将「${recipe.name}」恢复至 v${rev.version} 吗？当前版本会自动备份到历史记录。`,
-          confirmText: '确认恢复',
+          confirmText: '恢复',
           icon: 'undo-2',
           onConfirm: () => {
             const res = restoreRecipeRevision(recipeId, revId);
@@ -1286,7 +1260,7 @@
         openConfirmDialog({
           title: '恢复历史版本',
           message: `确定将「${doc.title}」恢复至 v${rev.version} 吗？当前版本会自动备份到历史记录。`,
-          confirmText: '确认恢复',
+          confirmText: '恢复',
           icon: 'undo-2',
           onConfirm: () => {
             const res = restoreSopRevision(docId, revId);
@@ -1307,7 +1281,7 @@
           message: target
             ? `确定删除配方「${target.name}」吗？删除后无法恢复。`
             : '确定删除这款配方吗？删除后无法恢复。',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.recipes = state.recipes.filter(r => r.id !== delId);
@@ -1431,7 +1405,7 @@
           message: affectedCount > 0
             ? `确定删除分类「${targetName}」吗？其中的 ${affectedCount} 款配方将自动移至「${fallbackCat}」。`
             : `确定删除分类「${targetName}」吗？`,
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             const curCats = getRecipeCategories();
@@ -1527,7 +1501,7 @@
           message: affectedCount > 0
             ? `确定删除分类「${targetName}」吗？其中的 ${affectedCount} 项原料将自动移至「${fallbackCat}」。`
             : `确定删除分类「${targetName}」吗？`,
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             const curCats = getInventoryCategories();
@@ -1623,7 +1597,7 @@
           message: affectedCount > 0
             ? `确定删除分类「${targetName}」吗？其中的 ${affectedCount} 项备料将自动移至「${fallbackCat}」。`
             : `确定删除分类「${targetName}」吗？`,
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             const curCats = getPrepCategories();
@@ -1661,7 +1635,7 @@
         openConfirmDialog({
           title: '退出登录',
           message: '确定退出当前门店账号吗？本机保存的配方、仓库与效期数据不会被删除。',
-          confirmText: '确认退出',
+          confirmText: '退出',
           icon: 'log-out',
           onConfirm: () => {
             closeModal();
@@ -1686,7 +1660,7 @@
           message: target
             ? `确定删除原料「${target.name}」吗？删除后无法恢复。`
             : '确定删除这项原料吗？删除后无法恢复。',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.inventory = state.inventory.filter(i => i.id !== delId);
@@ -1704,7 +1678,7 @@
           message: target
             ? `确定删除效期批次「${target.name}」吗？删除后无法恢复。`
             : '确定删除这条效期记录吗？删除后无法恢复。',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.batches = state.batches.filter(b => b.id !== delId);
@@ -1733,7 +1707,7 @@
             openConfirmDialog({
               title: '移除杯型规格',
               message: `确定移除「${targetVar.size || '该杯型'}」及其已填写的配比与步骤吗？`,
-              confirmText: '确认移除',
+              confirmText: '移除',
               icon: 'trash-2',
               onConfirm: doRemove
             });
@@ -2608,10 +2582,15 @@
         const target = state.batches.find(b => b.id === editId);
         if (target) {
           target.name = name;
-          target.expiryDate = computed.expiryDate;
-          target.expiryMode = computed.expiryMode;
-          target.shelfLifeValue = computed.shelfLifeValue;
-          target.shelfLifeUnit = computed.shelfLifeUnit;
+          // 保留原到期时间：只改名称/保存方式/备注，不顺延到期
+          const keepOriginal = fd.get('keepOriginalExpiry') === '1'
+            && String(fd.get('originalExpiryDate') || '') === String(target.expiryDate || '');
+          if (!keepOriginal) {
+            target.expiryDate = computed.expiryDate;
+            target.expiryMode = computed.expiryMode;
+            target.shelfLifeValue = computed.shelfLifeValue;
+            target.shelfLifeUnit = computed.shelfLifeUnit;
+          }
           target.storage = storage || target.storage;
           target.note = note;
           savedBatch = target;

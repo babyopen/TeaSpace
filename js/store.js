@@ -91,6 +91,16 @@ let lastMainTab = 'recipes';
 let expandedRecipeId = null;
 let expandedKbId = null;
 let searchQuery = '';
+let searchQueries = { recipes: '', inventory: '', expiry: '', kb: '' };
+// 搜索词按 Tab 保留（与 iOS 每 Tab 独立 searchText 对齐）：切 Tab 时存旧取新
+function switchSearchTab(nextTab) {
+  if (Object.prototype.hasOwnProperty.call(searchQueries, activeTab)) {
+    searchQueries[activeTab] = searchQuery;
+  }
+  searchQuery = Object.prototype.hasOwnProperty.call(searchQueries, nextTab) ? (searchQueries[nextTab] || '') : searchQuery;
+  const input = document.getElementById('search-input');
+  if (input) input.value = searchQuery;
+}
 let selectedSizes = {}; // { [recipeId]: variant.size } 仅用于当前界面切换，不破坏旧备份结构
 let selectedPrepSizes = {}; // { [docId]: variant.size } 备料份量切换
 let aiMessages = loadAiMessages(getActiveStoreId());
@@ -270,7 +280,10 @@ function sanitizeState(parsed) {
       })()
     },
     settings: {
-      expiryWarningMinutes: Number.isFinite(warnMinRaw) && warnMinRaw >= 1 ? Math.round(warnMinRaw) : DEFAULT_STATE.settings.expiryWarningMinutes,
+      // 旧版 Web 档位 180/360 统一映射到与 iOS 一致的 240/480
+      expiryWarningMinutes: Number.isFinite(warnMinRaw) && warnMinRaw >= 1
+        ? (Math.round(warnMinRaw) === 180 ? 240 : Math.round(warnMinRaw) === 360 ? 480 : Math.round(warnMinRaw))
+        : DEFAULT_STATE.settings.expiryWarningMinutes,
       expiryWarningDays: Number.isFinite(warnRaw) && warnRaw >= 1 ? Math.round(warnRaw) : DEFAULT_STATE.settings.expiryWarningDays,
       hiddenBrandRecipeIds: Array.isArray(rawSettings.hiddenBrandRecipeIds)
         ? Array.from(new Set(rawSettings.hiddenBrandRecipeIds.map(x => String(x || '').trim()).filter(Boolean)))
@@ -479,6 +492,7 @@ function executeResetToSampleData() {
   expandedRecipeId = null;
   expandedKbId = null;
   searchQuery = '';
+  searchQueries = { recipes: '', inventory: '', expiry: '', kb: '' };
   filters = { recipes: '全部', inventory: '全部', expiry: '全部', kb: '全部' };
   const searchEl = document.getElementById('search-input');
   if (searchEl) searchEl.value = '';
@@ -500,7 +514,12 @@ function executeResetToSampleData() {
 
 function getWarnMinutes() {
   const m = Number(state.settings && state.settings.expiryWarningMinutes);
-  return Number.isFinite(m) && m >= 1 ? Math.round(m) : 60;
+  if (!Number.isFinite(m) || m < 1) return 60;
+  const rounded = Math.round(m);
+  // 旧版 Web 档位 180/360 映射到与 iOS 一致的 240/480
+  if (rounded === 180) return 240;
+  if (rounded === 360) return 480;
+  return rounded;
 }
 
 function getThemeMode() {

@@ -513,6 +513,16 @@ struct PrinterSettings: Codable, Equatable {
         !sn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var hasDirectCreds: Bool {
+        !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !ukey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // 可打印判定：有 SN，且（已登录走云端代理，或填了应急直连 USER/UKEY）
+    func canPrint(cloudSignedIn: Bool) -> Bool {
+        isConfigured && (cloudSignedIn || hasDirectCreds)
+    }
+
     enum CodingKeys: String, CodingKey {
         case enabled, region, apiUrl, user, ukey, sn, paperWidth, paperHeight, direction, copies
     }
@@ -650,7 +660,9 @@ struct AppSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let legacyDays = try c.decodeIfPresent(Int.self, forKey: .expiryWarningDays) ?? 2
         expiryWarningDays = legacyDays
-        expiryWarningMinutes = try c.decodeIfPresent(Int.self, forKey: .expiryWarningMinutes) ?? 60
+        // 旧版 Web 档位 180/360 映射到统一档位 240/480，避免 Picker 无匹配项
+        let rawWarnMinutes = try c.decodeIfPresent(Int.self, forKey: .expiryWarningMinutes) ?? 60
+        expiryWarningMinutes = rawWarnMinutes == 180 ? 240 : (rawWarnMinutes == 360 ? 480 : rawWarnMinutes)
         ambientAnim = try c.decodeIfPresent(Bool.self, forKey: .ambientAnim) ?? true
         themeMode = try c.decodeIfPresent(String.self, forKey: .themeMode) ?? "auto"
         accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? ""
@@ -803,7 +815,7 @@ struct ShopState: Codable, Equatable {
     static let legacyStorageKeys = ["milktea_manager_v1"]
     /// 旧版背景图存储键（茶铺管家时期），仅用于一次性数据迁移
     static let legacyBgStorageKeys = ["milktea_manager_bg_v1"]
-    static let appVersion = "3.26.5"
+    static let appVersion = "3.26.6"
     static let appBuildDate = "2026-12-30"
     static let cupSizePresets = ["中杯", "大杯", "霸王杯"]
     static let storageOptions = ["冷藏", "常温", "常温保温", "冷冻", "阴凉干燥"]

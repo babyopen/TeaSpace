@@ -8,23 +8,26 @@ struct FilterBarView: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(options, id: \.self) { option in
-                    Button {
-                        selection = option
-                    } label: {
-                        Text(option)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .filterChip(selected: selection == option)
-                            .contentShape(Capsule())
+            GlassControlGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            selection = option
+                        } label: {
+                            Text(option)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .filterChip(selected: selection == option)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .padding(.horizontal, 2)
             .padding(.vertical, verticalPadding)
         }
     }
@@ -247,7 +250,7 @@ struct BatchMoveCategorySheet: View {
         self.selectedCount = selectedCount
         self.categories = categories
         self.onConfirm = onConfirm
-        _chosenCategory = State(initialValue: categories.first ?? "")
+        _chosenCategory = State(initialValue: "") // 不预选，防止误触直接移错分类
     }
 
     private var effectiveCategory: String {

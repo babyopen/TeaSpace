@@ -72,7 +72,7 @@
           <div class="card glass overflow-hidden">
             <div class="settings-row relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="indigo">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="indigo">
                   <i data-lucide="contrast" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -93,7 +93,7 @@
 
             <div class="settings-row relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
                   <i data-lucide="bell-ring" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -109,8 +109,8 @@
                   { value: '30', label: '提前 30 分钟' },
                   { value: '60', label: '提前 1 小时' },
                   { value: '120', label: '提前 2 小时' },
-                  { value: '180', label: '提前 3 小时' },
-                  { value: '360', label: '提前 6 小时' },
+                  { value: '240', label: '提前 4 小时' },
+                  { value: '480', label: '提前 8 小时' },
                   { value: '720', label: '提前 12 小时' },
                   { value: '1440', label: '提前 24 小时' }
                 ]
@@ -119,11 +119,11 @@
 
             <div class="settings-row relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="pink">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="pink">
                   <i data-lucide="image" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">自定义背景图</p>
+                  <p class="text-[14px] font-semibold">更换背景照片</p>
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
@@ -134,7 +134,7 @@
 
             <div class="settings-row relative z-10 flex-wrap">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="accent">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
                   <i data-lucide="palette" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -171,11 +171,11 @@
           <div class="card glass overflow-hidden">
             <button type="button" data-action="open-recipe-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="accent">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
                   <i data-lucide="tags" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">配方设置</p>
+                  <p class="text-[14px] font-semibold">配方设置·分类管理</p>
                 </div>
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
@@ -183,11 +183,11 @@
 
             <button type="button" data-action="open-inventory-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="emerald">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="emerald">
                   <i data-lucide="boxes" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">仓库设置</p>
+                  <p class="text-[14px] font-semibold">仓库设置·分类管理</p>
                 </div>
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
@@ -195,11 +195,11 @@
 
             <button type="button" data-action="open-prep-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
                   <i data-lucide="chef-hat" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">备料设置</p>
+                  <p class="text-[14px] font-semibold">备料设置·分类管理</p>
                 </div>
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
@@ -207,7 +207,7 @@
             ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('brandSettingsWrite')) ? `
             <button type="button" data-action="open-material-catalog" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
                   <i data-lucide="package-search" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -238,11 +238,11 @@
           <div class="card glass overflow-hidden">
             <button type="button" data-action="open-printer-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
                   <i data-lucide="printer" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">飞鹅标签打印机</p>
+                  <p class="text-[14px] font-semibold">飞鹅云标签打印</p>
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
@@ -253,7 +253,7 @@
 
             <button type="button" data-action="open-ai-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="purple">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="purple">
                   <i data-lucide="sparkles" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -274,30 +274,53 @@
       const cloudCfg = typeof loadCloudConfig === 'function' ? loadCloudConfig() : { token: '', user: null, store: null, lastSyncAt: '' };
       const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       const cloudCanPush = cloudSignedIn && !(typeof isCloudReadOnly === 'function' && isCloudReadOnly());
+      const cloudReadOnly = cloudSignedIn && !cloudCanPush;
+      const lockedCls = cloudReadOnly ? ' is-locked' : '';
+      const lockedChevron = cloudReadOnly ? '<i data-lucide="lock" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>' : '<i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>';
       const cloudBrandRev = Number(cloudCfg.brandRev || 0);
       const cloudStoreRev = Number(cloudCfg.storeRev || cloudCfg.dataVersion || 0);
-      const cloudPending = cloudCfg.pendingPush ? ' · 待同步' : '';
-      const cloudSubText = cloudSignedIn
-        ? `品牌 v${cloudBrandRev} · 门店 v${cloudStoreRev} · ${cloudCfg.lastSyncAt || '尚未同步'}${cloudPending}`
-        : '';
+      const cloudHasConflict = cloudSignedIn && Number(cloudCfg.conflictVersion || 0) > 0;
+      const cloudBusy = typeof isCloudSyncBusy === 'function' && isCloudSyncBusy();
+      const cloudLastSyncShort = cloudCfg.lastSyncAt ? String(cloudCfg.lastSyncAt).slice(5) : '';
+      const cloudSubText = !cloudSignedIn
+        ? ''
+        : cloudHasConflict
+          ? '云端版本冲突 · 点击处理'
+          : `品牌 v${cloudBrandRev} · 门店 v${cloudStoreRev} · ${cloudLastSyncShort || '尚未同步'}${cloudCfg.pendingPush ? ' · 待同步' : ''}`;
 
       const cloudSyncRow = cloudSignedIn
         ? `
             <div class="settings-row w-full flex items-center justify-between gap-2 relative z-10">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+              <button type="button" data-action="open-cloud-settings" class="btn-tap flex items-center gap-2.5 min-w-0 flex-1 text-left">
+                <span class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
                   <i data-lucide="refresh-cw" class="w-4 h-4"></i>
-                </div>
-                <div class="min-w-0">
-                  <p class="text-[14px] font-semibold">云同步</p>
-                  <p class="text-[11px] truncate" style="color: ${cloudCfg.pendingPush ? 'var(--warning-text, #B45309)' : 'var(--muted)'};">${escapeHtml(cloudSubText)}</p>
-                </div>
-              </div>
+                </span>
+                <span class="min-w-0">
+                  <span class="block text-[14px] font-semibold">云同步</span>
+                  <span class="block text-[11px] truncate" style="color: ${cloudHasConflict ? '#C81E1E' : (cloudCfg.pendingPush ? 'var(--warning-text, #B45309)' : 'var(--muted)')};">${escapeHtml(cloudSubText)}</span>
+                </span>
+              </button>
               <div class="flex items-center gap-1.5 shrink-0">
-                <button type="button" data-action="cloud-pull-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">拉取</button>
-                ${cloudCanPush ? `<button type="button" data-action="cloud-push-inline" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">推送</button>` : ''}
+                <span data-cloud-sync-busy class="sync-spinner ${cloudBusy ? '' : 'hidden'}" aria-label="同步中"></span>
+                <button type="button" data-action="cloud-manual-sync" data-cloud-sync-btn ${cloudBusy ? 'disabled' : ''} class="btn-tap glass-chip px-3 py-1 rounded-full text-[11.5px] font-semibold ${cloudBusy ? 'opacity-60' : ''}" style="color: var(--accent-deep);">同步</button>
+                <button type="button" data-action="open-cloud-settings" aria-label="云同步选项" class="btn-tap glass-chip w-7 h-7 rounded-full inline-flex items-center justify-center" style="color: var(--muted);"><i data-lucide="more-horizontal" class="w-4 h-4"></i></button>
               </div>
             </div>
+            ${cloudCanPush ? `
+            <div class="settings-row w-full flex items-center justify-between gap-2 relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="cloud-upload" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[14px] font-semibold">自动同步</p>
+                  <p class="text-[11px] truncate" style="color: var(--muted);">修改有权限的数据后自动推送</p>
+                </div>
+              </div>
+              <button type="button" role="switch" aria-checked="${cloudCfg.autoSync !== false ? 'true' : 'false'}" data-action="cloud-toggle-auto-sync" class="ios-switch ${cloudCfg.autoSync !== false ? 'is-on' : ''} shrink-0">
+                <span class="ios-switch-thumb"></span>
+              </button>
+            </div>` : ''}
           `
         : '';
 
@@ -309,7 +332,7 @@
 
             <button type="button" data-action="open-webdav-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="indigo">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="indigo">
                   <i data-lucide="cloud" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -325,7 +348,7 @@
 
             <button type="button" data-action="export-data" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="blue">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
                   <i data-lucide="download" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -335,44 +358,48 @@
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
             </button>
 
-            <button type="button" data-action="import-merge-data" class="settings-row w-full text-left btn-tap relative z-10">
+            <button type="button" data-action="import-merge-data" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="emerald">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="emerald">
                   <i data-lucide="file-plus-2" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
                   <p class="text-[14px] font-semibold">增量导入数据</p>
                 </div>
               </div>
-              <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
+              ${lockedChevron}
             </button>
 
-            <button type="button" data-action="import-data" class="settings-row w-full text-left btn-tap relative z-10">
+            <button type="button" data-action="import-data" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="purple">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="purple">
                   <i data-lucide="upload" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
                   <p class="text-[14px] font-semibold">恢复数据备份（覆盖）</p>
                 </div>
               </div>
-              <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
+              ${lockedChevron}
             </button>
 
-            <button type="button" data-action="confirm-reset" class="settings-row w-full text-left btn-tap relative z-10">
+            <button type="button" data-action="confirm-reset" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="red">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="red">
                   <i data-lucide="trash-2" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
                   <p class="text-[14px] font-semibold num-danger">清空所有数据</p>
                 </div>
               </div>
-              <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
+              ${lockedChevron}
             </button>
           </div>
         </div>
       `;
+
+      const readOnlyNote = cloudReadOnly
+        ? `<p class="text-[11.5px] leading-relaxed px-1 pt-1" style="color: var(--muted);">当前账号为只读权限：可查看与导出数据，导入、恢复与清空已被锁定。</p>`
+        : '';
 
       const aboutGroup = `
         <div class="profile-group-about space-y-1.5">
@@ -380,7 +407,7 @@
           <div class="card glass overflow-hidden">
             <div class="settings-row relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="accent">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
                   <i data-lucide="info" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -392,7 +419,7 @@
 
             <button type="button" data-action="check-update" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-8 h-8 rounded-full flex items-center justify-center shrink-0" data-tone="green">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="green">
                   <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                 </div>
                 <div class="min-w-0">
@@ -405,7 +432,7 @@
         </div>
       `;
 
-      container.innerHTML = accountCard + statsCard + generalSettingsGroup + categorySettingsGroup + printerGroup + dataSettingsGroup + aboutGroup;
+      container.innerHTML = accountCard + statsCard + generalSettingsGroup + categorySettingsGroup + printerGroup + dataSettingsGroup + readOnlyNote + aboutGroup;
 
       const syncAccentUI = (hex) => {
         const clean = sanitizeAccentColor(hex);
@@ -559,7 +586,7 @@
               <span class="account-row-icon" style="background: #10B981;">
                 <i data-lucide="user-round" class="w-4 h-4"></i>
               </span>
-              <span class="text-[14px] font-semibold">员工昵称</span>
+              <span class="text-[14px] font-semibold">店员昵称</span>
             </div>
             <input id="account-username-input" name="userName" required value="${escapeHtml(acc.userName || '')}" placeholder="例如：小茶" class="account-row-input" />
           </div>
@@ -569,7 +596,7 @@
               <span class="account-row-icon" style="background: #8B5CF6;">
                 <i data-lucide="badge-check" class="w-4 h-4"></i>
               </span>
-              <span class="text-[14px] font-semibold">岗位角色</span>
+              <span class="text-[14px] font-semibold">职位角色</span>
             </div>
             ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof loadCloudConfig === 'function' && loadCloudConfig().user)
               ? `<span class="text-[14px]" style="color: var(--muted);">${escapeHtml(typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(loadCloudConfig().user.role) : (acc.role || '店长'))}</span><input type="hidden" name="role" value="${escapeHtml(acc.role || '店长')}" />`
@@ -588,7 +615,7 @@
               <span class="account-row-icon" style="background: #F59E0B;">
                 <i data-lucide="phone" class="w-4 h-4"></i>
               </span>
-              <span class="text-[14px] font-semibold">手机号</span>
+              <span class="text-[14px] font-semibold">联系电话</span>
             </div>
             <input id="account-phone-input" name="phone" type="tel" inputmode="tel" autocomplete="tel" value="${escapeHtml(acc.phone || '')}" placeholder="例如：138****6620" class="account-row-input" />
           </div>
@@ -662,7 +689,7 @@
                 </div>
                 <div id="cloud-members-list">${typeof renderCloudMembersHtml === 'function' ? renderCloudMembersHtml(__cloudCachedMembers || [], accUser.userId) : ''}</div>
                 <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
-                  <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增店员 / 角色账号
+                  <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增成员 / 角色账号
                 </button>
                 ${accBrandOwner ? `<button type="button" data-action="cloud-open-transfer-owner" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">转移品牌总账号</button>` : ''}
               </div>
@@ -762,7 +789,7 @@
         openConfirmDialog({
           title: '确认清空门店所有数据',
           message: `当前已登录云端门店「${storeName}」。此操作将清空所有配方、仓库、效期、备料、盘点草稿、背景图和 AI 对话记录，改动会自动同步覆盖云端所有设备。建议先导出备份。`,
-          confirmText: '确认清空并同步',
+          confirmText: '清空并同步',
           cancelText: '取消',
           icon: 'alert-triangle',
           input: {
@@ -787,7 +814,7 @@
       openConfirmDialog({
         title: '确认清空所有数据',
         message: '将清空本机离线模式的配方、仓库、效期、备料、盘点草稿、AI 对话与旧版遗留缓存。其他已登录门店与 WebDAV 备份配置不受影响。',
-        confirmText: '确认清空',
+        confirmText: '清空',
         cancelText: '取消',
         icon: 'trash-2',
         onConfirm: () => {
@@ -1109,7 +1136,7 @@
       { key: 'batches', label: '效期批次', icon: 'calendar-clock', defaultOn: true, sensitive: false },
       { key: 'sopDocs', label: '备料 / SOP（含分类）', icon: 'chef-hat', defaultOn: true, sensitive: false },
       { key: 'account', label: '门店账号（含头像）', icon: 'user-round', defaultOn: true, sensitive: false },
-      { key: 'customBg', label: '自定义背景图', icon: 'image', defaultOn: false, sensitive: false },
+      { key: 'customBg', label: '更换背景照片', icon: 'image', defaultOn: false, sensitive: false },
       { key: 'aiConfig', label: 'AI 模型账号与 Key', icon: 'sparkles', defaultOn: false, sensitive: true },
       { key: 'webdavConfig', label: 'WebDAV 账号与密码', icon: 'cloud-cog', defaultOn: false, sensitive: true },
       { key: 'printerConfig', label: '飞鹅打印机账号与 UKEY', icon: 'printer', defaultOn: false, sensitive: true }

@@ -26,10 +26,6 @@
       background: none;
     }
 
-    .glass-header {
-      top: calc(10px + env(safe-area-inset-top, 0px));
-      margin: 10px 14px 0;
-    }
 
     .bottom-nav-wrap {
       bottom: max(6px, calc(env(safe-area-inset-bottom, 0px) - 14px));
@@ -50,11 +46,6 @@
         box-shadow: none !important;
       }
 
-      .glass-header {
-        top: calc(14px + env(safe-area-inset-top, 0px));
-        margin: 14px 14px 0;
-        padding: 14px 20px;
-      }
 
       main {
         padding-left: 14px !important;

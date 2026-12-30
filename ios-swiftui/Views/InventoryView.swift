@@ -28,7 +28,7 @@ struct InventoryView: View {
     @State private var editorTarget: InventoryEditorTarget?
     @State private var showStocktake = false
     @State private var showStocktakeHistory = false
-    @State private var savedStocktakeDraft: StocktakeDraft? = StocktakeDraft.load()
+    @State private var savedStocktakeDraft: StocktakeDraft? = nil
     @State private var activeResumeDraft: StocktakeDraft? = nil
     @State private var showDiscardDraftConfirm = false
     @State private var pendingDeleteItem: InventoryItem?
@@ -41,6 +41,11 @@ struct InventoryView: View {
     @State private var selectedIds: Set<String> = []
     @State private var showBatchMoveSheet = false
     @State private var showBatchDeleteConfirm = false
+    @State private var isFetchingCatalog = false
+    @State private var showFetchCatalogConfirm = false
+    @State private var fetchCatalogTotal = 0
+    @State private var fetchCatalogNewCount = 0
+    @State private var fetchCatalogSkipped = 0
 
     private var visibleItemIds: [String] {
         filteredItems.map(\.id)
@@ -59,6 +64,33 @@ struct InventoryView: View {
         selectedIds.removeAll()
         showBatchMoveSheet = false
         showBatchDeleteConfirm = false
+    }
+
+    /// 获取总部物料：拉取云端最新物料库后弹窗确认导入/取消；取消不导入，已拉取数据保留同步
+    private func fetchMaterialCatalog() {
+        guard !isFetchingCatalog else { return }
+        guard store.isCloudSignedIn else {
+            store.showToast("未登录云端，无法获取总部物料，请先登录", isError: true)
+            return
+        }
+        isFetchingCatalog = true
+        Task {
+            let res = await store.cloudIncrementalPull(silent: true, preferRemote: true)
+            isFetchingCatalog = false
+            guard res.ok else {
+                store.showToast(res.message.isEmpty ? "获取总部物料失败，请重试" : res.message, isError: true)
+                return
+            }
+            let summary = store.materialCatalogImportSummary()
+            guard summary.total > 0 else {
+                store.showToast("获取完成，云端总部物料库暂无数据")
+                return
+            }
+            fetchCatalogTotal = summary.total
+            fetchCatalogNewCount = summary.newCount
+            fetchCatalogSkipped = summary.skipped
+            showFetchCatalogConfirm = true
+        }
     }
 
     private func toggleSelection(_ id: String) {
@@ -104,7 +136,7 @@ struct InventoryView: View {
                 if effectiveFilter != "全部" && effectiveFilter != "仅看缺货" && item.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
-            return item.name.lowercased().contains(q) || item.category.lowercased().contains(q)
+            return item.name.lowercased().contains(q) || item.category.lowercased().contains(q) || item.unit.lowercased().contains(q)
         }
     }
 
@@ -341,7 +373,22 @@ struct InventoryView: View {
                 onCancelBatch: { exitBatchMode() }
             ) {
                 if !store.isCloudReadOnly {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        // 获取总部物料：右上角 + 号旁；先拉取云端最新物料库，弹窗确认后才导入
+                        let catalogCount = (store.state.materialCatalog ?? []).count
+                        if catalogCount > 0 || store.isCloudSignedIn {
+                            Button {
+                                fetchMaterialCatalog()
+                            } label: {
+                                if isFetchingCatalog {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("获取总部物料", systemImage: "square.and.arrow.down")
+                                }
+                            }
+                            .disabled(isFetchingCatalog)
+                            .accessibilityLabel("获取总部物料")
+                        }
                         Button {
                             editorTarget = .create
                         } label: {
@@ -384,6 +431,9 @@ struct InventoryView: View {
                 }
             ])
         }
+        .task(id: store.activeStoreId) {
+            savedStocktakeDraft = StocktakeDraft.load(storeId: store.activeStoreId)
+        }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticTick)
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
@@ -400,7 +450,7 @@ struct InventoryView: View {
             .tint(AppTheme.brand(for: scheme))
         }
         .sheet(isPresented: $showStocktake, onDismiss: {
-            savedStocktakeDraft = StocktakeDraft.load()
+            savedStocktakeDraft = StocktakeDraft.load(storeId: store.activeStoreId)
             activeResumeDraft = nil
         }) {
             StocktakeSheet(
@@ -419,7 +469,7 @@ struct InventoryView: View {
             titleVisibility: .visible
         ) {
             Button("丢弃暂存", role: .destructive) {
-                StocktakeDraft.clear()
+                StocktakeDraft.clear(storeId: store.activeStoreId)
                 savedStocktakeDraft = nil
                 store.showToast("已丢弃盘点暂存")
             }
@@ -474,6 +524,14 @@ struct InventoryView: View {
             Text(hiddenSelectedCount > 0
                  ? "确定删除选中的 \(selectedIds.count) 项原料吗？（其中 \(hiddenSelectedCount) 项不在当前筛选结果中）删除后将无法恢复。"
                  : "确定删除选中的 \(selectedIds.count) 项原料吗？删除后将无法恢复。")
+        }
+        .alert("已获取总部物料", isPresented: $showFetchCatalogConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("导入") {
+                store.batchImportMaterialCatalog()
+            }
+        } message: {
+            Text("总部物料共 \(fetchCatalogTotal) 项，可新增 \(fetchCatalogNewCount) 项，已存在跳过 \(fetchCatalogSkipped) 项。是否导入到本店仓库？（新增初始库存 0）")
         }
         .onDisappear {
             if isBatchMode { exitBatchMode() }
@@ -673,13 +731,7 @@ struct InventoryEditorSheet: View {
     @State private var qtyText: String
     @State private var unit: String
     @State private var minQtyText: String
-    @State private var showCatalogPicker = false
-    @State private var isSyncingCatalog = false
 
-    private var materialCatalog: [MaterialCatalogItem] {
-        store.state.materialCatalog ?? []
-    }
-    
 
     private var isDirty: Bool {
         if let existing {
@@ -740,48 +792,7 @@ struct InventoryEditorSheet: View {
             onSave: submitSave,
             onDelete: existing.map { item in { onDelete(item.id) } }
         ) {
-                if existing == nil && (!materialCatalog.isEmpty || store.isCloudSignedIn) {
-                    Section("总部物料库") {
-                        if !materialCatalog.isEmpty {
-                            Button {
-                                showCatalogPicker = true
-                            } label: {
-                                HStack {
-                                    Label("从总部物料库获取参数", systemImage: "shippingbox.and.arrow.backward")
-                                        .font(.subheadline.weight(.medium))
-                                    Spacer()
-                                    Text("\(materialCatalog.count) 项")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                        } else {
-                            Button {
-                                syncCatalogFromCloud()
-                            } label: {
-                                HStack {
-                                    if isSyncingCatalog {
-                                        ProgressView()
-                                            .scaleEffect(0.85)
-                                    } else {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                    }
-                                    Text(isSyncingCatalog ? "正在同步总部物料…" : "暂无本地总部物料 · 点击同步")
-                                        .font(.subheadline)
-                                    Spacer()
-                                }
-                                .foregroundStyle(.secondary)
-                            }
-                            .disabled(isSyncingCatalog)
-                        }
-                    }
-                    .glassSheetRowBackground()
-                }
-
-                Section("原料信息") {
+            Section("原料信息") {
                     TextField("原料名称 *", text: $name)
                     Picker("分类", selection: $category) {
                         ForEach(displayCategories, id: \.self) { cat in
@@ -811,46 +822,6 @@ struct InventoryEditorSheet: View {
 
                 .glassSheetRowBackground()
         }
-        .sheet(isPresented: $showCatalogPicker) {
-            MaterialCatalogPickerSheet { mat in
-                applyCatalogItem(mat)
-            }
-            .environmentObject(store)
-        }
-    }
-
-    private func applyCatalogItem(_ mat: MaterialCatalogItem) {
-        name = mat.name
-        unit = mat.unit.trimmingCharacters(in: .whitespaces).isEmpty ? "袋" : mat.unit
-        if !mat.category.trimmingCharacters(in: .whitespaces).isEmpty {
-            category = mat.category
-        }
-        if mat.minQty.truncatingRemainder(dividingBy: 1) == 0 {
-            minQtyText = String(Int(mat.minQty))
-        } else {
-            minQtyText = String(mat.minQty)
-        }
-        store.showToast("已填入「\(mat.name)」参数")
-    }
-
-    private func syncCatalogFromCloud() {
-        guard !isSyncingCatalog else { return }
-        Task {
-            isSyncingCatalog = true
-            defer { isSyncingCatalog = false }
-            let res = await store.cloudIncrementalPull(silent: true, preferRemote: true)
-            if !res.ok {
-                store.showToast(res.message.isEmpty ? "同步总部物料失败，请重试" : res.message, isError: true)
-                return
-            }
-            let cnt = (store.state.materialCatalog ?? []).count
-            if cnt > 0 {
-                store.showToast("已同步总部物料库（共 \(cnt) 项）")
-                showCatalogPicker = true
-            } else {
-                store.showToast("同步完成，云端总部物料库暂无数据")
-            }
-        }
     }
 
     private func submitSave() {
@@ -870,13 +841,17 @@ struct InventoryEditorSheet: View {
 }
 
 private struct StocktakeDraft: Codable {
-    static let storageKey = "teaspace_stocktake_draft_v1"
+    // 按门店隔离的暂存键，防止 A 店暂存被带到 B 店提交改错库存（与 Web getStocktakeDraftKey 对齐）
+    static func storageKey(storeId: String) -> String {
+        "teaspace_stocktake_draft_v1_\(ShopStore.sanitizeStoreId(storeId))"
+    }
 
     let savedAt: String
     let selectedCategory: String
     let bookMap: [String: Double]
     let counts: [String: String]
     let filterMode: String
+    let searchText: String?
 
     func validCount(in items: [InventoryItem]) -> Int {
         let validIds = Set(items.map(\.id))
@@ -889,21 +864,21 @@ private struct StocktakeDraft: Codable {
         return count
     }
 
-    static func load() -> StocktakeDraft? {
-        guard let data = UserDefaults.standard.data(forKey: storageKey),
+    static func load(storeId: String) -> StocktakeDraft? {
+        guard let data = UserDefaults.standard.data(forKey: storageKey(storeId: storeId)),
               let draft = try? JSONDecoder().decode(StocktakeDraft.self, from: data),
               !draft.counts.isEmpty else { return nil }
         return draft
     }
 
-    func save() {
+    func save(storeId: String) {
         if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+            UserDefaults.standard.set(data, forKey: Self.storageKey(storeId: storeId))
         }
     }
 
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: storageKey)
+    static func clear(storeId: String) {
+        UserDefaults.standard.removeObject(forKey: storageKey(storeId: storeId))
     }
 }
 
@@ -921,6 +896,7 @@ private struct StocktakeSheet: View {
     @State private var filterMode: String
     @State private var searchText = ""
     @State private var showSubmitConfirm = false
+    @State private var showExitConfirm = false
     @FocusState private var focusedItemId: String?
 
     private let filterModes = ["全部", "待盘", "差异"]
@@ -944,6 +920,7 @@ private struct StocktakeSheet: View {
             _selectedCategory = State(initialValue: validCats.contains(draft.selectedCategory) ? draft.selectedCategory : "全部")
             _counts = State(initialValue: filteredCounts)
             _filterMode = State(initialValue: ["全部", "待盘", "差异"].contains(draft.filterMode) ? draft.filterMode : "全部")
+            _searchText = State(initialValue: draft.searchText ?? "")
         } else {
             _selectedCategory = State(initialValue: initialCategory)
             _counts = State(initialValue: [:])
@@ -973,6 +950,12 @@ private struct StocktakeSheet: View {
         return r.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(r)) : String(format: "%g", r)
     }
 
+    // 账面基准：恢复暂存时以暂存 bookMap 为准，新盘点为打开时库存快照；
+    // 盘点期间库存被改动（同步/其他端）不影响差异计算，与 Web 一致
+    private func bookQty(_ item: InventoryItem) -> Double {
+        round2(bookMap[item.id] ?? item.qty)
+    }
+
     private func parsedCount(_ id: String) -> Double? {
         guard let raw = counts[id]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
               let val = Double(raw), val >= 0 else { return nil }
@@ -984,7 +967,7 @@ private struct StocktakeSheet: View {
         for item in scopedItems {
             guard let actual = parsedCount(item.id) else { continue }
             counted += 1
-            let d = round2(actual - round2(item.qty))
+            let d = round2(actual - bookQty(item))
             if d != 0 {
                 diff += 1
                 if d > 0 { gain += 1 } else { loss += 1 }
@@ -1007,7 +990,7 @@ private struct StocktakeSheet: View {
             if filterMode == "待盘" { return actual == nil }
             if filterMode == "差异" {
                 guard let actual else { return false }
-                return round2(actual - round2(item.qty)) != 0
+                return round2(actual - bookQty(item)) != 0
             }
             return true
         }
@@ -1107,7 +1090,13 @@ private struct StocktakeSheet: View {
             .searchable(text: $searchText, prompt: "搜索盘点原料名、分类或单位...")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        if stats.counted > 0 {
+                            showExitConfirm = true
+                        } else {
+                            dismiss()
+                        }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(stats.diff > 0 ? "提交(\(stats.diff))" : "完成") {
@@ -1135,12 +1124,27 @@ private struct StocktakeSheet: View {
                      : "范围「\(currentScopeLabel)」已核对 \(stats.counted)/\(scopedItems.count) 项，全部账实相符，无需调整库存。")
             }
         }
+        .confirmationDialog(
+            "已录入 \(stats.counted) 项实盘，确定退出盘点？",
+            isPresented: $showExitConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("暂存进度，稍后继续") {
+                saveDraftAndDismiss()
+            }
+            Button("直接退出，丢弃已录入", role: .destructive) {
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("直接退出将丢弃本次已录入的实盘数量（已保存的暂存不受影响）。")
+        }
         .interactiveDismissDisabled(stats.counted > 0)
     }
 
     private func stocktakeRow(_ item: InventoryItem) -> some View {
         let actual = parsedCount(item.id)
-        let diff = actual.map { round2($0 - round2(item.qty)) }
+        let diff = actual.map { round2($0 - bookQty(item)) }
         let badgeText: String = {
             guard let diff else { return "待盘" }
             if diff == 0 { return "无差异" }
@@ -1167,7 +1171,7 @@ private struct StocktakeSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
-                        Text("账面 \(item.formattedQty) \(item.unit)")
+                        Text("账面 \(formatNum(bookQty(item))) \(item.unit)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         StatusBadge(text: badgeText, color: badgeColor)
@@ -1180,7 +1184,7 @@ private struct StocktakeSheet: View {
             Spacer(minLength: 4)
 
             Button("= 账面") {
-                counts[item.id] = item.formattedQty
+                counts[item.id] = formatNum(bookQty(item))
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(AppTheme.brand(for: scheme))
@@ -1231,10 +1235,10 @@ private struct StocktakeSheet: View {
         var diffLines: [String] = []
         for item in scopedItems {
             guard let actual = parsedCount(item.id) else { continue }
-            let d = round2(actual - round2(item.qty))
+            let d = round2(actual - bookQty(item))
             guard d != 0 else { continue }
             let sign = d > 0 ? "+\(formatNum(d))" : formatNum(d)
-            diffLines.append("• \(item.name)：账面 \(item.formattedQty)\(item.unit) → 实盘 \(formatNum(actual))\(item.unit)（\(sign)）")
+            diffLines.append("• \(item.name)：账面 \(formatNum(bookQty(item)))\(item.unit) → 实盘 \(formatNum(actual))\(item.unit)（\(sign)）")
         }
         if !diffLines.isEmpty {
             lines.append("")
@@ -1260,9 +1264,10 @@ private struct StocktakeSheet: View {
             selectedCategory: selectedCategory,
             bookMap: bookMap,
             counts: counts,
-            filterMode: filterMode
+            filterMode: filterMode,
+            searchText: searchText
         )
-        draft.save()
+        draft.save(storeId: store.activeStoreId)
         store.showToast("已暂存盘点进度（已核对 \(s.counted) 项），可随时继续")
         dismiss()
     }
@@ -1272,7 +1277,7 @@ private struct StocktakeSheet: View {
         var diffs: [StocktakeDiffItem] = []
         for item in scopedItems {
             guard let actual = parsedCount(item.id) else { continue }
-            let book = round2(item.qty)
+            let book = bookQty(item)
             let d = round2(actual - book)
             if d != 0 {
                 diffs.append(StocktakeDiffItem(
@@ -1296,7 +1301,7 @@ private struct StocktakeSheet: View {
             diffs: diffs
         )
         store.addStocktakeLog(record)
-        StocktakeDraft.clear()
+        StocktakeDraft.clear(storeId: store.activeStoreId)
         store.showToast(s.diff > 0
             ? "盘点完成：核对 \(s.counted) 项，更新 \(s.diff) 项（已留档）"
             : "盘点完成：核对 \(s.counted) 项，账实相符（已留档）")
@@ -1432,141 +1437,3 @@ private struct StocktakeHistorySheet: View {
 }
 
 
-private struct MaterialCatalogPickerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var store: ShopStore
-
-    let onSelect: (MaterialCatalogItem) -> Void
-
-    @State private var searchText = ""
-    @State private var isSyncing = false
-
-    private var filteredItems: [MaterialCatalogItem] {
-        let all = store.state.materialCatalog ?? []
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return all }
-        return all.filter {
-            $0.name.lowercased().contains(q)
-                || $0.category.lowercased().contains(q)
-                || $0.spec.lowercased().contains(q)
-                || $0.note.lowercased().contains(q)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if filteredItems.isEmpty {
-                    ContentUnavailableView {
-                        Label(
-                            searchText.isEmpty ? "暂无总部标准物料" : "未找到匹配物料",
-                            systemImage: "shippingbox"
-                        )
-                    } description: {
-                        Text(searchText.isEmpty ? "确认总部已推送物料库后，可点击下方按钮重新拉取。" : "请尝试其他关键词搜索。")
-                    } actions: {
-                        if searchText.isEmpty && store.isCloudSignedIn {
-                            Button {
-                                refreshCatalog()
-                            } label: {
-                                if isSyncing {
-                                    ProgressView()
-                                } else {
-                                    Text("从云端同步")
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(isSyncing)
-                        }
-                    }
-                } else {
-                    List(filteredItems) { item in
-                        Button {
-                            onSelect(item)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name)
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(metaLine(for: item))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !item.note.trimmingCharacters(in: .whitespaces).isEmpty {
-                                        Text(item.note)
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                                Text("填入")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(.tint.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.tint)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .listStyle(.insetGrouped)
-                }
-            }
-            .navigationTitle("从总部物料库获取")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜索物料名称、分类或规格")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                if store.isCloudSignedIn {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            refreshCatalog()
-                        } label: {
-                            if isSyncing {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                            }
-                        }
-                        .disabled(isSyncing)
-                        .accessibilityLabel("同步总部物料")
-                    }
-                }
-            }
-        }
-    }
-
-    private func metaLine(for item: MaterialCatalogItem) -> String {
-        var parts = [
-            item.category.isEmpty ? "其他" : item.category,
-            item.unit.isEmpty ? "袋" : item.unit
-        ]
-        if !item.spec.trimmingCharacters(in: .whitespaces).isEmpty {
-            parts.append(item.spec)
-        }
-        if !item.shelfLife.trimmingCharacters(in: .whitespaces).isEmpty {
-            parts.append("保质期 \(item.shelfLife)")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func refreshCatalog() {
-        guard !isSyncing else { return }
-        Task {
-            isSyncing = true
-            defer { isSyncing = false }
-            let res = await store.cloudIncrementalPull(silent: true, preferRemote: true)
-            if !res.ok {
-                store.showToast(res.message.isEmpty ? "同步总部物料失败，请重试" : res.message, isError: true)
-            } else {
-                let cnt = (store.state.materialCatalog ?? []).count
-                store.showToast(cnt > 0 ? "已同步总部物料库（共 \(cnt) 项）" : "同步完成，云端总部物料库暂无数据")
-            }
-        }
-    }
-}

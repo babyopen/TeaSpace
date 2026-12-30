@@ -10,10 +10,15 @@
       }
     }
 
-    function refreshIcons() {
+    function refreshIcons(root) {
       if (!window.lucide || typeof window.lucide.createIcons !== 'function') return;
-      if (document.querySelector('i[data-lucide]')) {
-        window.lucide.createIcons();
+      const scope = root && typeof root.querySelector === 'function' ? root : document;
+      if (scope.querySelector('i[data-lucide]')) {
+        if (scope !== document && scope.nodeType === 1) {
+          window.lucide.createIcons({ root: scope });
+        } else {
+          window.lucide.createIcons();
+        }
       }
     }
 
@@ -48,14 +53,14 @@
       const count = __batchState.selected.size;
       let hiddenCount = 0;
       __batchState.selected.forEach(id => { if (!visibleSet.has(id)) hiddenCount += 1; });
-      const hiddenHint = hiddenCount > 0 ? `（含筛选外 ${hiddenCount} 项）` : '';
+      // 对齐 iOS SearchableBatchToolbar：左「全选当前/取消全选」纯文本按钮、
+      // 居中标题「已选 N 项」（筛选外计数作副标题）、右「取消」；无可见项时全选禁用
+      const hiddenHint = hiddenCount > 0 ? `<span class="batch-toolbar-subtitle">含筛选外 ${hiddenCount} 项</span>` : '';
       return `
         <div class="batch-toolbar glass-strong">
-          <div class="flex items-center gap-2 min-w-0">
-            <button type="button" data-action="batch-select-all" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">${allSelected ? '取消全选' : '全选当前'}</button>
-            <span class="text-[12.5px] font-semibold truncate" style="color: var(--muted);">已选 ${count} 项${hiddenHint}</span>
-          </div>
-          <button type="button" data-action="exit-batch-mode" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--muted);">取消</button>
+          <button type="button" data-action="batch-select-all" class="btn-tap batch-toolbar-btn" ${ids.length === 0 ? 'disabled' : ''}>${allSelected ? '取消全选' : '全选当前'}</button>
+          <div class="batch-toolbar-title"><span>已选 ${count} 项</span>${hiddenHint}</div>
+          <button type="button" data-action="exit-batch-mode" class="btn-tap batch-toolbar-btn">取消</button>
         </div>
       `;
     }
@@ -267,7 +272,7 @@
       openConfirmDialog({
         title: titleText,
         message: msgText,
-        confirmText: tab === 'expiry' ? '确认移除' : '确认删除',
+        confirmText: tab === 'expiry' ? '移除' : '删除',
         icon: tab === 'expiry' ? 'check-circle-2' : 'trash-2',
         onConfirm: () => {
           if (tab === 'recipes') {
@@ -467,6 +472,58 @@
       });
     }
 
+
+    // 已隐藏管理：列出本店隐藏的全部总部配方+备料，逐条/全部恢复。
+    // 恢复按钮复用 toggle-hide-brand-* action，由 modal-form 分发器处理并刷新本弹窗。
+    function getHiddenBrandItems() {
+      const isHiddenFn = typeof isBrandItemHidden === 'function' ? isBrandItemHidden : () => false;
+      const recipes = (Array.isArray(state.recipes) ? state.recipes : [])
+        .filter(r => r && r.origin !== 'store' && isHiddenFn('recipe', r.id));
+      const sops = (typeof getSopDocs === 'function' ? getSopDocs() : [])
+        .filter(d => d && d.origin !== 'store' && isHiddenFn('sop', d.id));
+      return { recipes, sops };
+    }
+
+    function openHiddenBrandItemsModal() {
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      const { recipes, sops } = getHiddenBrandItems();
+      const total = recipes.length + sops.length;
+      form.dataset.mode = 'hidden-brand-items';
+      delete form.dataset.editId;
+      title.textContent = '已隐藏的总部条目';
+      const rowHtml = (type, item, name, sub) => `
+        <div class="variant-editor-card flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-[14px] font-bold truncate">${escapeHtml(name)}</span>
+              <span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已隐藏</span>
+            </div>
+            ${sub ? `<p class="text-[12px] mt-0.5" style="color: var(--muted);">${escapeHtml(sub)}</p>` : ''}
+          </div>
+          <button type="button" data-action="${type === 'sop' ? 'toggle-hide-brand-sop' : 'toggle-hide-brand-recipe'}" data-id="${escapeHtml(item.id)}" data-hidden="0" class="btn-tap glass-chip inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">
+            <i data-lucide="eye" class="w-3.5 h-3.5"></i> 恢复显示
+          </button>
+        </div>`;
+      const sectionHtml = (label, items, type, nameOf, subOf) => items.length === 0 ? '' : `
+        <p class="text-[12px] font-bold pt-1" style="color: var(--muted);">${label}（${items.length}）</p>
+        ${items.map(it => rowHtml(type, it, nameOf(it), subOf(it))).join('')}`;
+      form.innerHTML = total === 0
+        ? renderEmptyState('eye', '没有已隐藏的条目', '本店隐藏的总部配方和备料会显示在这里，可随时恢复。')
+        : `
+          <p class="text-[12.5px]" style="color: var(--muted);">共 ${total} 条在本店隐藏，不影响总部和其他门店。恢复后立即回到列表。</p>
+          ${sectionHtml('总部配方', recipes, 'recipe', r => r.name || '未命名配方', r => r.category || '')}
+          ${sectionHtml('总部备料', sops, 'sop', d => d.title || '未命名备料', d => d.category || '')}
+          <div class="flex justify-end pt-1">
+            <button type="button" data-action="restore-all-hidden-brand" class="btn-tap glass-chip inline-flex items-center gap-1 px-3.5 py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--accent-deep);">
+              <i data-lucide="eye" class="w-4 h-4"></i> 全部恢复
+            </button>
+          </div>`;
+      showModal();
+      refreshIcons();
+    }
+
     function render() {
       applyTheme();
       const isStocktakeActive = activeTab === 'inventory' && Boolean(__stocktakeState);
@@ -516,6 +573,7 @@
       btn.addEventListener('click', () => {
         cancelPendingSearchRender();
         exitBatchMode(false);
+        if (typeof switchSearchTab === 'function') switchSearchTab(btn.dataset.tab);
         activeTab = btn.dataset.tab;
         lastMainTab = activeTab;
         render();
@@ -529,6 +587,7 @@
         cancelPendingSearchRender();
         exitBatchMode(false);
         lastMainTab = activeTab !== 'ai' && activeTab !== 'kb' ? activeTab : lastMainTab;
+        if (typeof switchSearchTab === 'function') switchSearchTab('kb');
         activeTab = 'kb';
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -558,6 +617,29 @@
     const __aiBackBtn = document.getElementById('ai-back-btn');
     if (__aiBackBtn) {
       __aiBackBtn.addEventListener('click', exitAiMode);
+    }
+
+    // AI 快捷词 dock 在 main 之外，单独委托（与 main 内 ai-quick 同逻辑）
+    const __aiQuickDock = document.getElementById('ai-quick-dock');
+    if (__aiQuickDock) {
+      __aiQuickDock.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        if (btn.dataset.action === 'ai-quick') {
+          const promptText = btn.dataset.q || '';
+          if (promptText) sendAiMessage(promptText);
+        } else if (btn.dataset.action === 'ai-insert-template') {
+          const tpl = '品名：\n分类：\n规格：中杯\n原料配比：\n\n制作步骤：';
+          const input = document.getElementById('ai-bottom-input');
+          if (input) {
+            input.value = tpl;
+            resizeAiBottomInput(input);
+            input.focus();
+            try { input.setSelectionRange(3, 3); } catch (err) {}
+            showToast('已填入导入模板，补全后发送即可');
+          }
+        }
+      });
     }
 
     const __aiAttachBtn = document.getElementById('ai-attach-btn');
@@ -676,9 +758,9 @@
       if (typeof guardCloudWritable === 'function' && !guardCloudWritable('新增内容')) return;
       openModal();
     });
-    document.getElementById('modal-close').addEventListener('click', closeModal);
+    document.getElementById('modal-close').addEventListener('click', requestCloseModal);
     document.getElementById('modal').addEventListener('click', (e) => {
-      if (e.target.id === 'modal') closeModal();
+      if (e.target.id === 'modal') requestCloseModal();
     });
     const __confirmModalEl = document.getElementById('confirm-modal');
     const __confirmCancelBtn = document.getElementById('confirm-cancel-btn');
@@ -718,7 +800,7 @@
         if (__confirmModalEl && !__confirmModalEl.classList.contains('hidden')) {
           closeConfirmDialog();
         } else if (modalEl && !modalEl.classList.contains('hidden')) {
-          closeModal();
+          requestCloseModal();
         } else if (__batchState.active) {
           exitBatchMode(true);
         }
@@ -734,7 +816,7 @@
     let __longPressStartX = 0;
     let __longPressStartY = 0;
     const __mainEl = document.querySelector('main');
-    const __LONG_PRESS_IGNORE_SELECTOR = 'input, textarea, select, a, [data-action="toggle-favorite"], [data-action="switch-cup-size"], [data-action="switch-prep-size"], [data-action="dec-stock"], [data-action="inc-stock"], [data-action="edit-stock-qty"], [data-action="edit-inventory"], [data-action="edit-recipe"], [data-action="delete-recipe"], [data-action="recipe-history"], [data-action="edit-kb"], [data-action="delete-kb"], [data-action="kb-history"], [data-action="print-expiry"], [data-action="edit-expiry"], [data-action="remove-batch"]';
+    const __LONG_PRESS_IGNORE_SELECTOR = 'input, textarea, select, a, [data-action="toggle-favorite"], [data-action="switch-cup-size"], [data-action="switch-prep-size"], [data-action="dec-stock"], [data-action="inc-stock"], [data-action="edit-stock-qty"], [data-action="edit-inventory"], [data-action="edit-recipe"], [data-action="delete-recipe"], [data-action="recipe-history"], [data-action="edit-kb"], [data-action="delete-kb"], [data-action="kb-history"], [data-action="print-expiry"], [data-action="edit-expiry"], [data-action="remove-batch"], [data-action="toggle-hide-brand-recipe"], [data-action="toggle-hide-brand-sop"], [data-action="open-hidden-brand-items"]';
     const clearLongPressTimer = () => {
       if (__longPressTimer !== null) {
         clearTimeout(__longPressTimer);
@@ -838,7 +920,8 @@
         'discard-stocktake-draft', 'stocktake-submit', 'remove-batch',
         'ai-confirm-expiry-draft', 'ai-confirm-stock-draft', 'ai-confirm-recipe-draft',
         'import-merge-data', 'import-data', 'confirm-reset',
-        'batch-open-move', 'batch-recipe-new', 'batch-recipe-fav', 'batch-delete'
+        'batch-open-move', 'batch-recipe-new', 'batch-recipe-fav', 'batch-delete',
+        'toggle-hide-brand-recipe', 'toggle-hide-brand-sop', 'fetch-material-catalog'
       ]);
       if (__writeActions.has(action) && typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) {
         return;
@@ -875,6 +958,19 @@
           }
           showToast(target.favorite ? `已收藏「${target.name}」` : `已取消收藏「${target.name}」`);
         }
+      } else if (action === 'toggle-hide-brand-recipe' || action === 'toggle-hide-brand-sop') {
+        const type = action === 'toggle-hide-brand-sop' ? 'sop' : 'recipe';
+        const nextHidden = btn.dataset.hidden === '1';
+        if (id && typeof setBrandItemHidden === 'function') {
+          setBrandItemHidden(type, id, nextHidden);
+          saveState();
+          render();
+          showToast(nextHidden
+            ? (type === 'sop' ? '已在本店隐藏该总部备料' : '已在本店隐藏该总部配方')
+            : (type === 'sop' ? '已恢复显示该总部备料' : '已恢复显示该总部配方'));
+        }
+      } else if (action === 'open-hidden-brand-items') {
+        openHiddenBrandItemsModal();
       } else if (action === 'switch-prep-size') {
         const size = btn.dataset.size;
         if (id && size) {
@@ -899,7 +995,7 @@
         openConfirmDialog({
           title: '删除备料',
           message: target ? `确定删除「${target.title}」吗？删除后无法恢复。` : '确定删除这条备料吗？',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.sopDocs = getSopDocs().filter(d => d.id !== id);
@@ -913,6 +1009,7 @@
       } else if (action === 'open-kb') {
         cancelPendingSearchRender();
         lastMainTab = activeTab !== 'ai' && activeTab !== 'kb' ? activeTab : lastMainTab;
+        if (typeof switchSearchTab === 'function') switchSearchTab('kb');
         activeTab = 'kb';
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1150,7 +1247,7 @@
           message: target
             ? `确定删除配方「${target.name}」吗？删除后无法恢复。`
             : '确定删除这款配方吗？删除后无法恢复。',
-          confirmText: '确认删除',
+          confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
             state.recipes = state.recipes.filter(r => r.id !== id);
@@ -1216,7 +1313,7 @@
         openConfirmDialog({
           title: '丢弃盘点暂存',
           message: '确定丢弃已暂存的盘点进度吗？丢弃后无法恢复。',
-          confirmText: '确认丢弃',
+          confirmText: '丢弃',
           icon: 'trash-2',
           onConfirm: () => {
             clearStocktakeDraft();
@@ -1240,13 +1337,19 @@
         openStocktakeHistoryModal();
       } else if (action === 'open-material-catalog') {
         if (typeof openMaterialCatalogModal === 'function') openMaterialCatalogModal();
-      } else if (action === 'batch-import-material-catalog') {
-        const doImport = () => {
+      } else if (action === 'fetch-material-catalog') {
+        // 获取总部物料：先拉取云端最新物料库，弹窗确认后才批量导入；取消不导入（已拉取数据保留同步）
+        if (typeof isCloudSignedIn !== 'function' || !isCloudSignedIn()) {
+          showToast('未登录云端，无法获取总部物料，请先登录', true);
+          return;
+        }
+        if (typeof cloudIncrementalPull !== 'function') {
+          showToast('当前版本不支持云端同步', true);
+          return;
+        }
+        if (btn.disabled) return;
+        const computePlan = () => {
           const catalog = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
-          if (!Array.isArray(catalog) || catalog.length === 0) {
-            showToast('云端总部物料库暂无可导入数据');
-            return;
-          }
           const existingNames = new Set(
             (Array.isArray(state.inventory) ? state.inventory : [])
               .map(i => (typeof normalizeEntityName === 'function' ? normalizeEntityName(i && i.name) : String((i && i.name) || '').trim().toLowerCase()))
@@ -1254,59 +1357,72 @@
           );
           const toAdd = [];
           let skipped = 0;
-          catalog.forEach(mat => {
+          (Array.isArray(catalog) ? catalog : []).forEach(mat => {
             const name = String((mat && mat.name) || '').trim();
-            if (!name) return;
+            if (!name) { skipped += 1; return; }
             const key = typeof normalizeEntityName === 'function' ? normalizeEntityName(name) : name.toLowerCase();
-            if (existingNames.has(key)) {
-              skipped += 1;
-              return;
-            }
+            if (existingNames.has(key)) { skipped += 1; return; }
             existingNames.add(key);
             toAdd.push({
               id: createId('i'),
               name,
               category: String((mat && mat.category) || '').trim() || (getInventoryCategories()[0] || '小料'),
               qty: 0,
-              unit: String((mat && mat.unit) || '').trim() || '袋',
+              unit: String((mat && mat.unit) || '').trim() || '个',
               minQty: Math.max(0, Number(mat && mat.minQty) || 0)
             });
           });
-          if (toAdd.length === 0) {
-            showToast(`总部物料均已在本店仓库中（跳过 ${skipped} 项）`);
-            return;
-          }
-          state.inventory = [...toAdd, ...(Array.isArray(state.inventory) ? state.inventory : [])];
-          saveState();
-          render();
-          showToast(`已导入 ${toAdd.length} 项总部物料（初始库存 0${skipped > 0 ? `，跳过重复 ${skipped} 项` : ''}）`);
+          return { total: Array.isArray(catalog) ? catalog.length : 0, toAdd, skipped };
         };
-        const catalogNow = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
-        if (catalogNow.length === 0 && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof cloudIncrementalPull === 'function') {
-          btn.disabled = true;
-          btn.classList.add('opacity-60');
-          cloudIncrementalPull({ preferRemote: true })
-            .then((res) => {
-              if (!res || !res.ok) {
-                showToast((res && res.error) || '同步总部物料失败，请重试', true);
-                return;
+        btn.disabled = true;
+        btn.classList.add('opacity-60');
+        btn.setAttribute('aria-busy', 'true');
+        const __fetchBtnHtml = btn.innerHTML;
+        btn.innerHTML = '<span class="sync-spinner"></span><span>获取中</span>';
+        cloudIncrementalPull({ preferRemote: true })
+          .then((res) => {
+            if (!res || !res.ok) {
+              showToast((res && res.error) || '获取总部物料失败，请重试', true);
+              return;
+            }
+            const plan = computePlan();
+            if (plan.total === 0) {
+              showToast('获取完成，云端总部物料库暂无数据');
+              return;
+            }
+            openConfirmDialog({
+              title: '已获取总部物料',
+              message: `总部物料共 ${plan.total} 项，可新增 ${plan.toAdd.length} 项，已存在跳过 ${plan.skipped} 项。是否导入到本店仓库？（新增初始库存 0）`,
+              confirmText: '导入',
+              cancelText: '取消',
+              icon: 'package-plus',
+              danger: false,
+              onConfirm: () => {
+                if (plan.toAdd.length === 0) {
+                  showToast(`总部物料均已在本店仓库中（跳过 ${plan.skipped} 项）`);
+                  return;
+                }
+                state.inventory = [...plan.toAdd, ...(Array.isArray(state.inventory) ? state.inventory : [])];
+                saveState();
+                render();
+                showToast(`已导入 ${plan.toAdd.length} 项总部物料（初始库存 0${plan.skipped > 0 ? `，跳过重复 ${plan.skipped} 项` : ''}）`);
               }
-              doImport();
-            })
-            .catch(() => showToast('同步总部物料异常，请检查网络', true))
-            .finally(() => {
-              btn.disabled = false;
-              btn.classList.remove('opacity-60');
             });
-        } else {
-          doImport();
-        }
+          })
+          .catch(() => showToast('获取总部物料异常，请检查网络', true))
+          .finally(() => {
+            btn.disabled = false;
+            btn.classList.remove('opacity-60');
+            btn.removeAttribute('aria-busy');
+            btn.innerHTML = __fetchBtnHtml;
+            refreshIcons(btn);
+          });
       } else if (action === 'stocktake-cancel') {
         if (__stocktakeState && getStocktakeStats().counted > 0) {
           openConfirmDialog({
             title: '退出盘点',
             message: '当前已录入的实盘数据尚未提交，确定直接退出吗？',
-            confirmText: '确认退出',
+            confirmText: '退出',
             icon: 'alert-triangle',
             onConfirm: cancelInventoryStocktake
           });
@@ -1372,7 +1488,7 @@
         openConfirmDialog({
           title: '提交盘点结果',
           message: msg,
-          confirmText: '确认提交',
+          confirmText: '提交',
           icon: 'clipboard-check',
           onConfirm: () => {
             if (!__stocktakeState) return;
@@ -1453,7 +1569,7 @@
         openConfirmDialog({
           title: '退出登录',
           message: '确定退出当前门店账号吗？本机保存的配方、仓库与效期数据不会被删除。',
-          confirmText: '确认退出',
+          confirmText: '退出',
           icon: 'log-out',
           onConfirm: () => {
             if (typeof cloudLogout === 'function') {
@@ -1476,7 +1592,7 @@
         openConfirmDialog({
           title: '恢复默认背景',
           message: '确定移除当前自定义背景图并恢复默认柔光背景吗？',
-          confirmText: '确认恢复',
+          confirmText: '恢复',
           icon: 'image-off',
           onConfirm: () => {
             window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
@@ -1508,14 +1624,17 @@
       } else if (action === 'export-data') {
         exportBackupJson();
       } else if (action === 'import-merge-data') {
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('导入数据')) return;
         const input = document.getElementById('import-file-input');
         input.dataset.mode = 'merge';
         input.click();
       } else if (action === 'import-data') {
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('恢复数据备份')) return;
         const input = document.getElementById('import-file-input');
         input.dataset.mode = 'replace';
         input.click();
       } else if (action === 'confirm-reset') {
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('清空所有数据')) return;
         openResetConfirmModal();
       } else if (action === 'check-update') {
         openCheckUpdateModal();
@@ -1561,6 +1680,31 @@
             showToast(res.error || '推送失败', true);
           }
         }).catch(() => showToast('网络请求失败，请稍后重试', true));
+      } else if (action === 'cloud-manual-sync') {
+        if (typeof isCloudSyncBusy === 'function' && isCloudSyncBusy()) return;
+        showToast('正在同步…');
+        const syncBtn = e.target.closest('[data-cloud-sync-btn]');
+        if (syncBtn) { syncBtn.disabled = true; syncBtn.classList.add('opacity-60'); }
+        cloudManualSync().then((res) => {
+          render();
+          if (res.ok && Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+            showToast(`${res.conflicts.length} 条记录存在云端并发冲突，点击云同步行处理`, true);
+          } else if (res.ok) {
+            showToast(res.appliedCount > 0 ? `同步完成，已推送 ${res.appliedCount} 条（v${res.dataVersion || 0}）` : '同步完成，已是最新状态');
+          } else {
+            showToast(res.error || '同步失败', true);
+          }
+        }).catch(() => { render(); showToast('网络请求失败，请稍后重试', true); });
+      } else if (action === 'cloud-toggle-auto-sync') {
+        const cfg = loadCloudConfig();
+        const next = cfg.autoSync === false;
+        saveCloudConfig({ autoSync: next });
+        const btn = e.target.closest('[data-action="cloud-toggle-auto-sync"]');
+        if (btn) {
+          btn.classList.toggle('is-on', next);
+          btn.setAttribute('aria-checked', next ? 'true' : 'false');
+        }
+        showToast(next ? '已开启自动同步' : '已关闭自动同步');
       } else if (action === 'open-webdav-settings') {
         openWebDavSettingsModal();
       } else if (action === 'open-printer-settings') {
@@ -1576,7 +1720,7 @@
           message: target
             ? `确认「${target.name}」已消耗或废弃并移除记录吗？`
             : '确认该批次已消耗或废弃并移除记录吗？',
-          confirmText: '确认移除',
+          confirmText: '移除',
           icon: 'check-circle-2',
           onConfirm: () => {
             state.batches = state.batches.filter(b => b.id !== id);
@@ -1616,6 +1760,9 @@
 
     document.getElementById('search-input').addEventListener('input', (e) => {
       searchQuery = e.target.value;
+      if (typeof searchQueries !== 'undefined' && Object.prototype.hasOwnProperty.call(searchQueries, activeTab)) {
+        searchQueries[activeTab] = searchQuery;
+      }
       cancelPendingSearchRender();
       __searchDebounceTimer = setTimeout(() => {
         __searchDebounceTimer = null;
@@ -1626,6 +1773,9 @@
     document.getElementById('search-clear').addEventListener('click', () => {
       cancelPendingSearchRender();
       searchQuery = '';
+      if (typeof searchQueries !== 'undefined' && Object.prototype.hasOwnProperty.call(searchQueries, activeTab)) {
+        searchQueries[activeTab] = '';
+      }
       const input = document.getElementById('search-input');
       input.value = '';
       input.focus();
@@ -1743,7 +1893,7 @@
             openConfirmDialog({
               title: '增量合并数据',
               message: `将保留现有数据并新增：配方 ${added.recipes} 款、原料 ${added.inventory} 项、效期 ${added.batches} 条、备料 ${added.sopDocs} 项${updText}${skpText}${olderText}。`,
-              confirmText: '确认合并',
+              confirmText: '合并',
               icon: 'file-plus-2',
               onConfirm: () => {
                 const prevState = state;
@@ -1769,7 +1919,7 @@
             openConfirmDialog({
               title: '覆盖当前数据',
               message: `将用备份文件恢复 ${clean.recipes.length} 款配方、${clean.inventory.length} 项原料和 ${clean.batches.length} 条效期记录，当前未导出的改动会被覆盖。`,
-              confirmText: '确认恢复',
+              confirmText: '恢复',
               icon: 'upload',
               onConfirm: () => {
                 const prevState = state;
@@ -1969,11 +2119,7 @@
         e.preventDefault();
       }, { passive: false });
     });
-    document.addEventListener('touchmove', (e) => {
-      if (e.touches && e.touches.length > 1) {
-        e.preventDefault();
-      }
-    }, { passive: false });
+    // 双指捏合缩放已由 CSS touch-action: pan-x pan-y 在合成层禁用，不再挂载全局非 passive touchmove 监听以免阻塞滚动
     document.addEventListener('wheel', (e) => {
       if (e.ctrlKey) {
         e.preventDefault();

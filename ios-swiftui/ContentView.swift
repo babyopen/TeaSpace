@@ -38,6 +38,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: MainTab = .recipes
     @State private var lastMainTab: MainTab = .recipes
+    @State private var visitedTabs: Set<MainTab> = [.recipes]
     @State private var dragX: CGFloat? = nil
     @State private var showPrep = false
 
@@ -89,6 +90,9 @@ struct ContentView: View {
                 lastMainTab = oldValue
             } else if newValue != .ai {
                 lastMainTab = newValue
+                if !visitedTabs.contains(newValue) {
+                    visitedTabs.insert(newValue)
+                }
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -156,18 +160,38 @@ struct ContentView: View {
 
     private var legacyFloatingTabContainer: some View {
         ZStack(alignment: .bottom) {
-            Group {
-                switch selectedTab {
-                case .recipes:
+            ZStack {
+                if visitedTabs.contains(.recipes) || selectedTab == .recipes {
                     RecipesView(showPrep: $showPrep, searchText: $recipeSearch, selectedFilter: $recipeFilter)
-                case .inventory:
+                        .opacity(selectedTab == .recipes ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .recipes)
+                        .accessibilityHidden(selectedTab != .recipes)
+                        .zIndex(selectedTab == .recipes ? 1 : 0)
+                }
+                if visitedTabs.contains(.inventory) || selectedTab == .inventory {
                     InventoryView(searchText: $inventorySearch, selectedFilter: $inventoryFilter)
-                case .expiry:
+                        .opacity(selectedTab == .inventory ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .inventory)
+                        .accessibilityHidden(selectedTab != .inventory)
+                        .zIndex(selectedTab == .inventory ? 1 : 0)
+                }
+                if visitedTabs.contains(.expiry) || selectedTab == .expiry {
                     ExpiryView(searchText: $expirySearch, selectedFilter: $expiryFilter)
-                case .profile:
+                        .opacity(selectedTab == .expiry ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .expiry)
+                        .accessibilityHidden(selectedTab != .expiry)
+                        .zIndex(selectedTab == .expiry ? 1 : 0)
+                }
+                if visitedTabs.contains(.profile) || selectedTab == .profile {
                     ProfileView()
-                case .ai:
+                        .opacity(selectedTab == .profile ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .profile)
+                        .accessibilityHidden(selectedTab != .profile)
+                        .zIndex(selectedTab == .profile ? 1 : 0)
+                }
+                if selectedTab == .ai {
                     AIAssistantView(returnTab: lastMainTab, onReturn: returnFromAI)
+                        .zIndex(2)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -362,7 +386,7 @@ private struct AuthGateView: View {
         if isRegister {
             return !storeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && password.count >= 6
+                && password.count >= 8 // 注册新密码至少 8 位，与服务端一致
         }
         if loginMethod == .emailCode {
             return !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -493,9 +517,9 @@ private struct AuthGateView: View {
                             formRow(icon: "lock") {
                                 Group {
                                     if showPassword {
-                                        TextField("密码（至少 6 位）", text: $password)
+                                        TextField(isRegister ? "密码（至少 8 位）" : "密码", text: $password)
                                     } else {
-                                        SecureField("密码（至少 6 位）", text: $password)
+                                        SecureField(isRegister ? "密码（至少 8 位）" : "密码", text: $password)
                                     }
                                 }
                                 .textInputAutocapitalization(.never)
@@ -557,8 +581,8 @@ private struct AuthGateView: View {
                         }
                         .padding(.horizontal, 4)
                         .padding(.top, -10)
-                    } else if !password.isEmpty && password.count < 6 {
-                        Text("密码至少需要 6 位")
+                    } else if !password.isEmpty && password.count < 8 {
+                        Text("密码至少需要 8 位")
                             .font(.caption)
                             .foregroundStyle(AppTheme.statusDanger(for: scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -717,7 +741,7 @@ private struct ForgotPasswordSheet: View {
         !submitting
             && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && code.count == 6
-            && newPassword.count >= 6
+            && newPassword.count >= 8
     }
 
     var body: some View {
@@ -746,7 +770,7 @@ private struct ForgotPasswordSheet: View {
                         )
                     }
 
-                    SecureField("新密码（至少 6 位）", text: $newPassword)
+                    SecureField("新密码（至少 8 位）", text: $newPassword)
                         .textContentType(.newPassword)
                 }
                 .glassSheetRowBackground()

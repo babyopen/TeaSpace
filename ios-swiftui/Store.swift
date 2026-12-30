@@ -1061,6 +1061,132 @@ final class ShopStore: ObservableObject {
         showToast(state.recipes[idx].favorite ? "已收藏配方" : "已取消收藏")
     }
 
+    // MARK: - 总部/本店与本店隐藏（与 Web hiddenBrand*Ids 同字段同步）
+
+    var canWriteBrandRecipes: Bool { !isCloudSignedIn || hasCloudPermission("recipeWrite") }
+    var canWriteStoreRecipes: Bool { !isCloudSignedIn || hasCloudPermission("storeRecipeWrite") }
+    var canWriteBrandSop: Bool { !isCloudSignedIn || hasCloudPermission("sopWrite") }
+    var canWriteStoreSop: Bool { !isCloudSignedIn || hasCloudPermission("storeSopWrite") }
+    var canHideBrandRecipes: Bool {
+        isCloudSignedIn && !canWriteBrandRecipes && hasCloudPermission("storeSettingsManage")
+    }
+    var canHideBrandSop: Bool {
+        isCloudSignedIn && !canWriteBrandSop && hasCloudPermission("storeSettingsManage")
+    }
+
+    func isBrandRecipeHidden(_ id: String) -> Bool {
+        (state.settings.hiddenBrandRecipeIds ?? []).contains(id)
+    }
+
+    func isBrandSopHidden(_ id: String) -> Bool {
+        (state.settings.hiddenBrandSopIds ?? []).contains(id)
+    }
+
+    var hiddenBrandRecipes: [Recipe] {
+        state.recipes.filter { !$0.isStoreOrigin && isBrandRecipeHidden($0.id) }
+    }
+
+    var hiddenBrandSopDocs: [SopDoc] {
+        state.sopDocs.filter { !$0.isStoreOrigin && isBrandSopHidden($0.id) }
+    }
+
+    func setBrandRecipeHidden(_ id: String, hidden: Bool) {
+        var ids = state.settings.hiddenBrandRecipeIds ?? []
+        if hidden {
+            if !ids.contains(id) { ids.append(id) }
+        } else {
+            ids.removeAll { $0 == id }
+        }
+        state.settings.hiddenBrandRecipeIds = ids
+        showToast(hidden ? "已在本店隐藏该总部配方" : "已恢复显示该总部配方")
+    }
+
+    func setBrandSopHidden(_ id: String, hidden: Bool) {
+        var ids = state.settings.hiddenBrandSopIds ?? []
+        if hidden {
+            if !ids.contains(id) { ids.append(id) }
+        } else {
+            ids.removeAll { $0 == id }
+        }
+        state.settings.hiddenBrandSopIds = ids
+        showToast(hidden ? "已在本店隐藏该总部备料" : "已恢复显示该总部备料")
+    }
+
+    func restoreAllHiddenBrandItems() {
+        state.settings.hiddenBrandRecipeIds = []
+        state.settings.hiddenBrandSopIds = []
+        showToast("已恢复显示全部总部条目")
+    }
+
+    /// 总部物料导入计划（与 Web fetch-material-catalog 同口径：按规范化名称去重、初始库存 0）
+    func materialCatalogImportPlan() -> (total: Int, toAdd: [InventoryItem], skipped: Int) {
+        let catalog = state.materialCatalog ?? []
+        var existingNames = Set(state.inventory.map { normalizeEntityName($0.name) }.filter { !$0.isEmpty })
+        var toAdd: [InventoryItem] = []
+        var skipped = 0
+        for mat in catalog {
+            let name = mat.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty { skipped += 1; continue }
+            let key = normalizeEntityName(name)
+            if existingNames.contains(key) {
+                skipped += 1
+                continue
+            }
+            existingNames.insert(key)
+            let category = mat.category.trimmingCharacters(in: .whitespacesAndNewlines)
+            let unit = mat.unit.trimmingCharacters(in: .whitespacesAndNewlines)
+            toAdd.append(InventoryItem(
+                name: name,
+                category: category.isEmpty ? (state.settings.inventoryCategories.first ?? "小料") : category,
+                qty: 0,
+                unit: unit.isEmpty ? "个" : unit,
+                minQty: max(0, mat.minQty)
+            ))
+        }
+        return (catalog.count, toAdd, skipped)
+    }
+
+    /// 获取完成后的概要：总数 / 可新增 / 已存在跳过
+    func materialCatalogImportSummary() -> (total: Int, newCount: Int, skipped: Int) {
+        let plan = materialCatalogImportPlan()
+        return (plan.total, plan.toAdd.count, plan.skipped)
+    }
+
+    /// 批量导入总部物料（获取弹窗点「导入」后调用）
+    @discardableResult
+    func batchImportMaterialCatalog() -> (added: Int, skipped: Int) {
+        let plan = materialCatalogImportPlan()
+        guard plan.total > 0 else {
+            showToast("云端总部物料库暂无可导入数据", isError: true)
+            return (0, 0)
+        }
+        if plan.toAdd.isEmpty {
+            showToast("总部物料均已在本店仓库中（跳过 \(plan.skipped) 项）")
+            return (0, plan.skipped)
+        }
+        state.inventory = plan.toAdd + state.inventory
+        showToast(plan.skipped > 0
+            ? "已导入 \(plan.toAdd.count) 项总部物料（初始库存 0，跳过重复 \(plan.skipped) 项）"
+            : "已导入 \(plan.toAdd.count) 项总部物料（初始库存 0）")
+        return (plan.toAdd.count, plan.skipped)
+    }
+
+    /// AI 回复模式三档（与 Web ai.replyMode 同字段，经 aiConfig 用户偏好同步）
+    func setAIReplyMode(_ mode: String) {
+        let next = (mode == "local" || mode == "cloud") ? mode : "auto"
+        guard state.settings.ai.replyMode != next else { return }
+        state.settings.ai.replyMode = next
+        saveNow()
+        if isCloudSignedIn {
+            let snap = state.settings.ai
+            markUserSyncPending("aiConfig")
+            Task { [weak self] in
+                guard let self else { return }
+                _ = await self.cloudUpdateUserPrefs(aiConfig: snap)
+            }
+        }
+    }
+
     // MARK: - 配方快捷标签管理
 
     func addSnippet(_ raw: String, isIngredient: Bool) {
@@ -1901,8 +2027,8 @@ final class ShopStore: ObservableObject {
 
     func queryPrinterStatus() async -> (ok: Bool, message: String) {
         let p = trimmedPrinter(state.settings.printer)
-        guard p.isConfigured else {
-            return (false, "请先填写打印机编号（SN）")
+        guard p.canPrint(cloudSignedIn: isCloudSignedIn) else {
+            return (false, p.isConfigured ? "请先登录门店账号后通过云端使用打印机" : "请先填写打印机编号（SN）")
         }
         return await sendFeieyun(apiname: "Open_queryPrinterStatus", sn: p.sn, content: nil, times: nil, printer: p)
     }
@@ -1910,8 +2036,10 @@ final class ShopStore: ObservableObject {
     @discardableResult
     func printLabel(_ payload: LabelPrintPayload, copies: Int? = nil, showToast shouldShowToast: Bool = true) async -> (ok: Bool, message: String) {
         let printer = trimmedPrinter(state.settings.printer)
-        guard printer.isConfigured else {
-            let msg = "请先在「我的 → 飞鹅云标签打印」绑定打印机 SN"
+        guard printer.canPrint(cloudSignedIn: isCloudSignedIn) else {
+            let msg = printer.isConfigured
+                ? "请先登录门店账号后通过云端使用打印机"
+                : "请先在「我的 → 飞鹅云标签打印」绑定打印机 SN"
             if shouldShowToast { showToast(msg, isError: true) }
             return (false, msg)
         }
@@ -1957,8 +2085,8 @@ final class ShopStore: ObservableObject {
     @discardableResult
     func printTestLabel() async -> (ok: Bool, message: String) {
         let printer = trimmedPrinter(state.settings.printer)
-        guard printer.isConfigured else {
-            let msg = "请先填写打印机编号（SN）"
+        guard printer.canPrint(cloudSignedIn: isCloudSignedIn) else {
+            let msg = printer.isConfigured ? "请先登录门店账号后通过云端使用打印机" : "请先填写打印机编号（SN）"
             showToast(msg, isError: true)
             return (false, msg)
         }

@@ -82,9 +82,14 @@ struct LabelPrintSheet: View {
                         Text(printer.direction == 0 ? "反向（0）" : "正向（1）")
                     }
 
-                    if !printer.isConfigured {
+                    if !printer.canPrint(cloudSignedIn: store.isCloudSignedIn) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("尚未配置飞鹅云打印机（USER / UKEY / SN）", systemImage: "exclamationmark.triangle.fill")
+                            Label(
+                                printer.isConfigured
+                                    ? "请先登录门店账号通过云端使用打印机，或在打印机设置中填写应急直连 USER / UKEY"
+                                    : "尚未配置飞鹅云打印机，请先绑定打印机 SN",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.statusWarning(for: scheme))
                             if let onOpenPrinterSettings {
@@ -125,7 +130,7 @@ struct LabelPrintSheet: View {
                             Spacer()
                         }
                     }
-                    .disabled(isPrinting || !printer.isConfigured)
+                    .disabled(isPrinting || !printer.canPrint(cloudSignedIn: store.isCloudSignedIn))
                 }
                 .glassSheetRowBackground()
             }

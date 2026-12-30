@@ -6,7 +6,7 @@
       const container = document.getElementById('view-expiry');
       if (state.batches.length === 0) {
         if (typeof exitBatchMode === 'function') exitBatchMode(false);
-        container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">暂无效期记录，点击右上角「记效期」添加。</div>`;
+        container.innerHTML = renderEmptyState('calendar-clock', '暂无效期记录', '点击右上角「记效期」添加。');
         return;
       }
 
@@ -66,7 +66,7 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('expiry', visibleIds) : '';
 
       const listHtml = filteredBatches.length === 0
-        ? `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的效期批次。</div>`
+        ? renderEmptyState('search-x', '没有找到匹配的效期批次', '换个关键词或筛选试试。')
         : filteredBatches.map(b => {
         const info = getExpiryInfo(b, warnMins);
 
@@ -125,6 +125,12 @@
       const mode = modeInput.value === 'closing' ? 'closing' : 'duration';
       const unit = unitInput ? unitInput.value : 'hour';
       const val = valInput ? valInput.value : 1;
+      const keepInput = form.querySelector('input[name="keepOriginalExpiry"]');
+      const originalInput = form.querySelector('input[name="originalExpiryDate"]');
+      if (keepInput && keepInput.checked && originalInput && originalInput.value) {
+        previewEl.textContent = `保留原到期时间：${originalInput.value}`;
+        return;
+      }
       const computed = computeExpiryFromShelfLife(mode, val, unit);
       previewEl.textContent = `预计到期：${computed.display}`;
     }
@@ -256,6 +262,14 @@
           <label class="field-label">到期时间 *</label>
           <input type="hidden" name="expiryMode" value="${initMode}" />
           <input type="hidden" name="shelfLifeUnit" value="${initUnit}" />
+          <input type="hidden" name="originalExpiryDate" value="${isEdit ? escapeHtml(batch.expiryDate || '') : ''}" />
+          ${isEdit && batch.expiryDate ? `
+          <label class="flex items-center gap-2.5 py-1 cursor-pointer">
+            <input type="checkbox" name="keepOriginalExpiry" value="1" checked class="w-4 h-4" />
+            <span class="text-[13.5px] font-semibold">保留原到期时间（${escapeHtml(batch.expiryDate)}）</span>
+          </label>
+          <p class="text-[12px]" style="color: var(--muted);">勾选时只改名称/保存方式/备注，不顺延到期；取消勾选后按下方时长重新计算。</p>
+          ` : ''}
           <div class="expiry-panel space-y-3">
             <button type="button" data-action="expiry-mode" data-mode="duration" class="expiry-radio-row btn-tap">
               <span class="expiry-radio-dot" aria-hidden="true"></span>
@@ -371,6 +385,8 @@
 
           const parsedLife = parseSopShelfLife(doc.shelfLife);
           if (parsedLife && modeInput) {
+            const keepInput = form.querySelector('input[name="keepOriginalExpiry"]');
+            if (keepInput) keepInput.checked = false;
             modeInput.value = parsedLife.mode;
             if (parsedLife.mode === 'duration') {
               if (valInput && parsedLife.value) valInput.value = String(parsedLife.value);

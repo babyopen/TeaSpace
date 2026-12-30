@@ -31,6 +31,7 @@ struct ExpiryView: View {
     @State private var isBatchMode = false
     @State private var selectedIds: Set<String> = []
     @State private var showBatchDeleteConfirm = false
+    @State private var pendingConsumeBatch: ExpiryBatch?
     @State private var isBatchPrinting = false
     @State private var batchHapticTick = 0
 
@@ -85,6 +86,9 @@ struct ExpiryView: View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { _ in
                 let snapshot = computeSnapshot()
+                let visibleIds = snapshot.filtered.map(\.0.id)
+                let hiddenSelCount = selectedIds.subtracting(visibleIds).count
+                let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
 
                 List {
                     // 状态汇总与筛选（与「我的」页统一为单层一体化磨砂卡片）
@@ -137,10 +141,10 @@ struct ExpiryView: View {
                         ForEach(snapshot.filtered, id: \.0.id) { batch, info in
                             Section {
                                 batchRow(batch, info: info)
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                         if !store.isCloudReadOnly && !isBatchMode {
                                             Button(role: .destructive) {
-                                                store.deleteBatch(batch.id)
+                                                pendingConsumeBatch = batch
                                             } label: {
                                                 Label("已消耗", systemImage: "checkmark")
                                             }
@@ -191,7 +195,7 @@ struct ExpiryView: View {
                                             Divider()
 
                                             Button(role: .destructive) {
-                                                store.deleteBatch(batch.id)
+                                                pendingConsumeBatch = batch
                                             } label: {
                                                 Label("已消耗", systemImage: "checkmark")
                                             }
@@ -209,18 +213,13 @@ struct ExpiryView: View {
                 .searchableBatchToolbar(
                     isBatchMode: isBatchMode,
                     selectedCount: selectedIds.count,
-                    hiddenSelectedCount: selectedIds.subtracting(snapshot.filtered.map(\.0.id)).count,
-                    allVisibleSelected: {
-                        let visibleIds = snapshot.filtered.map(\.0.id)
-                        return !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
-                    }(),
-                    hasVisibleItems: !snapshot.filtered.isEmpty,
+                    hiddenSelectedCount: hiddenSelCount,
+                    allVisibleSelected: allSelected,
+                    hasVisibleItems: !visibleIds.isEmpty,
                     isBusy: isBatchPrinting,
                     searchPrompt: "搜索批次名、保存方式或备注...",
                     searchText: $searchText,
                     onToggleSelectAll: {
-                        let visibleIds = snapshot.filtered.map(\.0.id)
-                        let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
                         if allSelected {
                             for id in visibleIds { selectedIds.remove(id) }
                         } else {
@@ -292,6 +291,24 @@ struct ExpiryView: View {
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }
+        .alert(
+            "核销效期批次",
+            isPresented: Binding(
+                get: { pendingConsumeBatch != nil },
+                set: { if !$0 { pendingConsumeBatch = nil } }
+            ),
+            presenting: pendingConsumeBatch
+        ) { batch in
+            Button("取消", role: .cancel) {
+                pendingConsumeBatch = nil
+            }
+            Button("已消耗", role: .destructive) {
+                store.deleteBatch(batch.id)
+                pendingConsumeBatch = nil
+            }
+        } message: { batch in
+            Text("确定将「\(batch.name)」标记为已消耗并移除吗？")
+        }
         .alert("批量核销效期批次", isPresented: $showBatchDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("已消耗(\(selectedIds.count))", role: .destructive) {
@@ -311,12 +328,13 @@ struct ExpiryView: View {
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
-        .onChange(of: store.state.batches.map(\.id)) { _, ids in
+        .onChange(of: store.state.batches.count) { _, _ in
             guard isBatchMode else { return }
-            if ids.isEmpty && !isBatchPrinting {
+            let idSet = Set(store.state.batches.map(\.id))
+            if idSet.isEmpty && !isBatchPrinting {
                 exitBatchMode()
             } else {
-                selectedIds.formIntersection(ids)
+                selectedIds.formIntersection(idSet)
             }
         }
     }
@@ -363,6 +381,8 @@ struct ExpiryView: View {
                 let matched = b.name.lowercased().contains(q)
                     || b.storage.lowercased().contains(q)
                     || b.note.lowercased().contains(q)
+                    || b.expiryDate.lowercased().contains(q)
+                    || info.displayExpiry.lowercased().contains(q)
                 if !matched { continue }
             }
             filtered.append((b, info))
@@ -443,7 +463,7 @@ struct ExpiryView: View {
                         }
 
                         Button {
-                            store.deleteBatch(batch.id)
+                            pendingConsumeBatch = batch
                         } label: {
                             Label("已消耗", systemImage: "checkmark")
                                 .labelStyle(.titleAndIcon)
@@ -554,12 +574,12 @@ struct ExpiryEditorSheet: View {
                 _mode = State(initialValue: .closing)
                 _durationValue = State(initialValue: 4)
                 _durationUnit = State(initialValue: .hour)
-                _keepOriginalDate = State(initialValue: false)
+                _keepOriginalDate = State(initialValue: true) // 编辑默认保留原到期，改备注不顺延
             } else if b.shelfLifeValue != nil && b.shelfLifeUnit != nil {
                 _mode = State(initialValue: .duration)
                 _durationValue = State(initialValue: b.shelfLifeValue ?? 4)
                 _durationUnit = State(initialValue: ShelfLifeUnit(rawValue: b.shelfLifeUnit ?? "hour") ?? .hour)
-                _keepOriginalDate = State(initialValue: false)
+                _keepOriginalDate = State(initialValue: true)
             } else {
                 _mode = State(initialValue: .duration)
                 _durationValue = State(initialValue: 4)

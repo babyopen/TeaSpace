@@ -861,8 +861,7 @@ struct PrinterSettingsSheet: View {
     }
 
     private var hasDirectCreds: Bool {
-        !printer.user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !printer.ukey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        printer.hasDirectCreds
     }
 
     private var regionBinding: Binding<String> {
@@ -995,14 +994,14 @@ struct PrinterSettingsSheet: View {
                             }
                         }
                     }
-                    .disabled(isTesting || !printer.isConfigured)
+                    .disabled(isTesting || !printer.canPrint(cloudSignedIn: store.isCloudSignedIn))
 
                     Button {
                         runTest(isStatus: false)
                     } label: {
                         Label("发送测试标签", systemImage: "printer")
                     }
-                    .disabled(isTesting || !printer.isConfigured)
+                    .disabled(isTesting || !printer.canPrint(cloudSignedIn: store.isCloudSignedIn))
                 }
                 .glassSheetRowBackground()
             }

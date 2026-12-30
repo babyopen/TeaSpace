@@ -80,9 +80,12 @@ extension ShopStore {
 
         let aiCfg = state.settings.ai
 
+        let replyMode = (aiCfg.replyMode == "local" || aiCfg.replyMode == "cloud") ? aiCfg.replyMode : "auto"
+        let allowCloud = aiCfg.isConfigured && replyMode != "local"
+
         // 带附件场景：优先走云端多模态提取；离线时仅支持纯文本文档规则解析
         if let att = attachment {
-            if aiCfg.isConfigured {
+            if allowCloud {
                 let pendingId = UUID()
                 messages.append(ChatMessage(id: pendingId, isUser: false, text: "正在识别附件「\(att.name)」中的配方信息…", source: "cloud", pending: true))
                 llmRequestTask?.cancel()
@@ -141,7 +144,9 @@ extension ShopStore {
 
             messages.append(ChatMessage(
                 isUser: false,
-                text: "图片和 PDF 需要云端多模态模型才能识别。\n\n请点击左上角设置按钮启用「云端大模型」（推荐 Google Gemini 或支持视觉的 OpenAI 兼容接口）后重新发送。",
+                text: replyMode == "local" && aiCfg.isConfigured
+                    ? "当前为「本地离线」模式，图片/PDF 识别需切换为「自动」或「云端」模式后再试。"
+                    : "图片和 PDF 需要云端多模态模型才能识别。\n\n请点击左上角设置按钮启用「云端大模型」（推荐 Google Gemini 或支持视觉的 OpenAI 兼容接口）后重新发送。",
                 source: "local"
             ))
             saveAIMessages()
@@ -150,10 +155,15 @@ extension ShopStore {
 
         let localRes = buildLocalAIResult(for: trimmed)
         let wantsDeep = matches(trimmed, anyOf: ["建议", "总结", "分析", "采购单", "话术", "怎么卖", "如何", "推荐", "规划", "培训"])
-        let shouldTryCloud = aiCfg.isConfigured && (!localRes.matched || wantsDeep)
+        let shouldTryCloud = replyMode == "cloud"
+            ? aiCfg.isConfigured
+            : (replyMode == "auto" && aiCfg.isConfigured && (!localRes.matched || wantsDeep))
 
         if !shouldTryCloud {
-            messages.append(ChatMessage(isUser: false, text: localRes.text, cards: localRes.cards, source: "local"))
+            let missingCloudNote = replyMode == "cloud" && !aiCfg.isConfigured
+                ? "\n\n（未开启云端模型或未填写 API Key，已改用本地离线回复）"
+                : ""
+            messages.append(ChatMessage(isUser: false, text: localRes.text + missingCloudNote, cards: localRes.cards, source: "local"))
             saveAIMessages()
             return
         }

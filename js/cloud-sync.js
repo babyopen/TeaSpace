@@ -56,6 +56,9 @@ const CLOUD_OFFLINE_GUEST_KEY = 'teaspace_offline_guest';
 let __authGateTab = 'login';
 let __authGateRequestSeq = 0;
 
+let __cloudConfigCache = null;
+let __cloudConfigCacheRaw = undefined;
+
 function loadCloudConfig() {
   const empty = {
     apiUrl: CLOUD_DEFAULT_API_URL,
@@ -84,8 +87,11 @@ function loadCloudConfig() {
   };
   try {
     const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
+    if (__cloudConfigCache && raw === __cloudConfigCacheRaw) {
+      return { ...__cloudConfigCache };
+    }
     const p = raw ? JSON.parse(raw) : {};
-    return {
+    const parsed = {
       ...empty,
       token: String(p.token || '').trim(),
       user: p.user && typeof p.user === 'object' ? p.user : null,
@@ -110,7 +116,12 @@ function loadCloudConfig() {
       syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
       syncMode: String(p.syncMode || 'incremental')
     };
+    __cloudConfigCache = parsed;
+    __cloudConfigCacheRaw = raw;
+    return { ...parsed };
   } catch (e) {
+    __cloudConfigCache = null;
+    __cloudConfigCacheRaw = undefined;
     return empty;
   }
 }
@@ -123,9 +134,15 @@ function saveCloudConfig(patch) {
     apiUrl: CLOUD_DEFAULT_API_URL
   };
   try {
-    localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(next));
-  } catch (e) {}
-  return next;
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(CLOUD_CONFIG_KEY, serialized);
+    __cloudConfigCache = next;
+    __cloudConfigCacheRaw = serialized;
+  } catch (e) {
+    __cloudConfigCache = null;
+    __cloudConfigCacheRaw = undefined;
+  }
+  return { ...next };
 }
 
 function getCloudBaselineKey(storeId) {
@@ -1334,14 +1351,48 @@ function saveCloudBaseline(payload, itemRevs, storeId, opts = {}) {
 
 // ---- 同步串行门：push/pull 同一时刻只跑一个，后到触发排队等待 ----
 let __cloudSyncGateBusy = false;
+let __cloudSyncGateWaiters = 0;
+function isCloudSyncBusy() {
+  return __cloudSyncGateBusy || __cloudSyncGateWaiters > 0;
+}
+function notifyCloudSyncBusy() {
+  document.querySelectorAll('[data-cloud-sync-busy]').forEach((el) => {
+    const busy = isCloudSyncBusy();
+    el.classList.toggle('hidden', !busy);
+  });
+  document.querySelectorAll('[data-cloud-sync-btn]').forEach((el) => {
+    el.disabled = isCloudSyncBusy();
+    el.classList.toggle('opacity-60', isCloudSyncBusy());
+  });
+}
 async function acquireCloudSyncGate() {
-  while (__cloudSyncGateBusy) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  __cloudSyncGateWaiters += 1;
+  notifyCloudSyncBusy();
+  try {
+    while (__cloudSyncGateBusy) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    __cloudSyncGateBusy = true;
+  } finally {
+    __cloudSyncGateWaiters = Math.max(0, __cloudSyncGateWaiters - 1);
+    notifyCloudSyncBusy();
   }
-  __cloudSyncGateBusy = true;
 }
 function releaseCloudSyncGate() {
   __cloudSyncGateBusy = false;
+  notifyCloudSyncBusy();
+}
+
+// 手动同步（与 iOS cloudManualSync 对齐）：先拉后推，存量冲突先自愈，真冲突返回明细数
+async function cloudManualSync() {
+  const pullRes = await cloudIncrementalPull();
+  if (!pullRes.ok) return { ok: false, stage: 'pull', error: pullRes.error || '拉取失败', pull: pullRes };
+  if (isCloudReadOnly()) {
+    return { ok: true, stage: 'pull', pull: pullRes, conflicts: [] };
+  }
+  const pushRes = await cloudIncrementalPush();
+  if (!pushRes.ok) return { ok: false, stage: 'push', error: pushRes.error || '推送失败', pull: pullRes, push: pushRes, code: pushRes.code, currentVersion: pushRes.currentVersion };
+  return { ok: true, pull: pullRes, push: pushRes, conflicts: Array.isArray(pushRes.conflicts) ? pushRes.conflicts : [], appliedCount: pushRes.appliedCount || 0, dataVersion: pushRes.dataVersion || pullRes.dataVersion || 0 };
 }
 
 // ---- 冲突明细持久化 ----
@@ -2525,7 +2576,7 @@ function openCloudSyncModal(initialTab) {
         <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">品牌 v${brandRev} · 门店 v${storeRev}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
-      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? (() => { const details = loadCloudConflictDetails(); const lines = cloudConflictSummaryLines(details); return `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到 ${details.length > 0 ? details.length : ''} 条记录并发冲突：请选择保留哪一端的数据（建议先导出 JSON 备份）。</p>${lines.length > 0 ? `<div class="text-[11.5px] leading-relaxed" style="color: var(--muted);">${lines.map((l) => escapeHtml(l)).join('<br>')}${details.length > lines.length ? `<br>· 其余 ${details.length - lines.length} 条略` : ''}</div>` : ''}<div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>`; })() : ''}
+      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? (() => { const details = loadCloudConflictDetails(); const lines = cloudConflictSummaryLines(details); return `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到 ${details.length > 0 ? details.length : ''} 条记录并发冲突：请选择保留哪一端的数据（建议先导出 JSON 备份）。</p>${lines.length > 0 ? `<div class="text-[11.5px] leading-relaxed" style="color: var(--muted);">${lines.map((l) => escapeHtml(l)).join('<br>')}${details.length > lines.length ? `<br>· 其余 ${details.length - lines.length} 条略` : ''}</div>` : ''}<div class="grid grid-cols-3 gap-2"><button type="button" data-action="cloud-conflict-cancel" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">取消</button><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>`; })() : ''}
       ${canPush && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
       ${!canPush ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>
@@ -2853,7 +2904,7 @@ function renderAuthGate() {
   const loginMode = isReg ? 'password' : (__authGateLoginMode || 'password');
   const submitLabel = isReg
     ? '创建门店并登录'
-    : (loginMode === 'reset' ? '重置密码' : '登录并同步门店数据');
+    : (loginMode === 'reset' ? '重置密码' : '登录');
 
   el.innerHTML = `
     <div class="auth-gate-card">
@@ -2866,8 +2917,8 @@ function renderAuthGate() {
       </div>
 
       <div class="grid grid-cols-2 gap-1.5 p-1 rounded-full mb-4" style="background: rgba(120,120,128,0.14);">
-        <button type="button" data-gate-action="tab" data-tab="login" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${!isReg ? 'glass-pill-btn text-white' : ''}" ${isReg ? 'style="color: var(--muted);"' : ''}>账号登录</button>
-        <button type="button" data-gate-action="tab" data-tab="register" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${isReg ? 'glass-pill-btn text-white' : ''}" ${!isReg ? 'style="color: var(--muted);"' : ''}>创建门店（店长）</button>
+        <button type="button" data-gate-action="tab" data-tab="login" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${!isReg ? 'glass-pill-btn text-white' : ''}" ${isReg ? 'style="color: var(--muted);"' : ''}>登录</button>
+        <button type="button" data-gate-action="tab" data-tab="register" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${isReg ? 'glass-pill-btn text-white' : ''}" ${!isReg ? 'style="color: var(--muted);"' : ''}>创建门店</button>
       </div>
 
       <div id="auth-gate-error" class="hidden mb-3 px-3 py-2 rounded-2xl text-[12.5px] font-medium" style="color: #C81E1E; background: rgba(239, 68, 68, 0.12);"></div>
@@ -2945,7 +2996,7 @@ function renderAuthGate() {
 
       <p class="text-[11.5px] text-center leading-relaxed mt-3" style="color: var(--muted);">${loginMode === 'email' ? '需先在「个人 → 账号安全」绑定邮箱后方可使用验证码登录。' : loginMode === 'reset' ? '重置成功后将失效旧会话，请使用新密码重新登录。' : '登录后任意设备使用账号密码即可拉取同一门店数据；店长可创建只读员工账号。'}</p>
     </div>
-    <button type="button" data-gate-action="skip" class="auth-gate-skip-btn">暂不登录，离线查看本地数据</button>
+    <button type="button" data-gate-action="skip" class="auth-gate-skip-btn">先离线查看本地数据</button>
   `;
 
   el.querySelectorAll('[data-gate-action="tab"]').forEach((btn) => {

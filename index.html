@@ -61,9 +61,9 @@
       document.head.appendChild(m);
     }
   </script>
-  <link rel="stylesheet" href="./css/tokens.css?v=3.26.5" />
-  <link rel="stylesheet" href="./css/styles.css?v=3.72" />
-  <link rel="stylesheet" href="./css/responsive.css?v=1.3" />
+  <link rel="stylesheet" href="./css/tokens.css?v=3.76" />
+  <link rel="stylesheet" href="./css/styles.css?v=3.79" />
+  <link rel="stylesheet" href="./css/responsive.css?v=1.4" />
 
   <!-- UI 工具库（已本地化至 vendor/，支持完全离线运行与打包；lucide 移至 body 底部减少 head 阻塞） -->
   <script src="./vendor/tailwindcss-3.4.17.js"></script>
@@ -80,13 +80,13 @@
 
   <div class="app-shell">
     <!-- 主内容区 -->
-    <main class="px-3.5 pt-3.5 space-y-3">
+    <main class="px-4 pt-3.5 space-y-3">
       <!-- 通用液态玻璃搜索框、操作按钮与筛选栏 -->
       <div id="search-filter-area" class="space-y-2">
         <div class="flex items-center gap-2">
           <div class="search-wrap flex-1 min-w-0">
             <i data-lucide="search" class="search-icon w-4 h-4"></i>
-            <input id="search-input" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索配方、原料或备注..." class="glass-input w-full pl-10 pr-9 py-2.5 rounded-full text-[13.5px]" />
+            <input id="search-input" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索饮品、原料或步骤..." class="glass-input w-full pl-10 pr-9 py-2.5 rounded-full text-[13.5px]" />
             <button id="search-clear" type="button" class="search-clear btn-tap hidden" aria-label="清空搜索">
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
@@ -94,6 +94,10 @@
           <button id="kb-entry-btn" type="button" class="btn-tap glass-chip inline-flex items-center gap-1 px-3 py-2.5 rounded-full text-[13px] font-semibold shrink-0" style="color: var(--accent-deep);">
             <i data-lucide="chef-hat" class="w-4 h-4"></i>
             <span>备料</span>
+          </button>
+          <button id="import-catalog-btn" type="button" data-action="fetch-material-catalog" class="btn-tap glass-chip hidden inline-flex items-center gap-1 px-3 py-2.5 rounded-full text-[13px] font-semibold shrink-0" style="color: var(--accent-deep);" aria-label="获取总部物料" title="获取总部物料">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span>获取</span>
           </button>
           <button id="add-btn" type="button" class="btn-tap glass-pill-btn inline-flex items-center gap-1 px-3.5 py-2.5 rounded-full text-[13px] font-semibold text-white shrink-0">
             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -137,12 +141,12 @@
             <button type="button" data-tab="inventory" class="tab-btn btn-tap flex flex-col items-center justify-center py-2 relative">
               <i data-lucide="package" class="w-[19px] h-[19px] mb-0.5"></i>
               <span class="text-[11px] font-semibold">仓库</span>
-              <span id="badge-inventory" class="hidden absolute top-1 right-3.5 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center shadow-sm" style="background: linear-gradient(135deg, #F05252, #C81E1E);"></span>
+              <span id="badge-inventory" class="hidden absolute top-1 right-3.5 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center shadow-sm" style="background: var(--danger);"></span>
             </button>
             <button type="button" data-tab="expiry" class="tab-btn btn-tap flex flex-col items-center justify-center py-2 relative">
               <i data-lucide="calendar-clock" class="w-[19px] h-[19px] mb-0.5"></i>
               <span class="text-[11px] font-semibold">效期</span>
-              <span id="badge-expiry" class="hidden absolute top-1 right-3.5 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center shadow-sm" style="background: linear-gradient(135deg, #F59E0B, #D97706);"></span>
+              <span id="badge-expiry" class="hidden absolute top-1 right-3.5 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center shadow-sm" style="background: var(--warning);"></span>
             </button>
             <button type="button" data-tab="profile" class="tab-btn btn-tap flex flex-col items-center justify-center py-2">
               <i data-lucide="user-round" class="w-[19px] h-[19px] mb-0.5"></i>
@@ -159,6 +163,7 @@
 
       <!-- AI 展开态：左侧原页面图标圆钮 + 右侧长条提问胶囊（支持图片/文档导入配方） -->
       <div class="bottom-nav-ai" style="position: relative;">
+        <div id="ai-quick-dock" class="ai-quick-dock" aria-label="AI 快捷查询"></div>
         <div id="ai-attachment-bar" class="ai-attachment-bar hidden"></div>
         <button id="ai-back-btn" type="button" class="ai-circle-btn glass-strong btn-tap" aria-label="返回上一页">
           <i id="ai-back-icon" data-lucide="book-open" class="w-[22px] h-[22px]"></i>
@@ -218,7 +223,7 @@
   </div>
 
   <!-- 液态玻璃轻提示 Toast -->
-  <div id="toast" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[60] hidden toast-anim px-4 py-2 rounded-full text-[13px] font-semibold text-white" style="background: rgba(30, 23, 19, 0.78); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 10px 24px rgba(0,0,0,0.18);"></div>
+  <div id="toast" role="status" class="fixed left-1/2 -translate-x-1/2 z-[60] hidden toast-anim px-4 py-2 rounded-full text-[13px] font-semibold text-white max-w-[92vw] text-center" style="top: calc(env(safe-area-inset-top, 0px) + 14px); background: rgba(30, 23, 19, 0.78); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 10px 24px rgba(0,0,0,0.18);"></div>
 
   <!-- 按职责拆分的 JS 模块：数据模型 -> 状态存储 -> 通用 UI -> 各页面视图 -> 主调度 -->
   <script src="./js/beiliao-data.js?v=3.23"></script>
@@ -227,20 +232,20 @@
   <script src="./js/ai-core.js?v=3.54"></script>
   <script src="./js/bg-storage.js?v=1.0"></script>
   <script src="./js/versioning.js?v=1.3"></script>
-  <script src="./js/store.js?v=3.63"></script>
-  <script src="./js/cloud-sync.js?v=1.9"></script>
+  <script src="./js/store.js?v=3.65"></script>
+  <script src="./js/cloud-sync.js?v=2.1"></script>
   <script src="./js/components.js?v=3.40"></script>
-  <script src="./js/ui.js?v=3.48"></script>
-  <script src="./js/views/recipes.js?v=3.66"></script>
-  <script src="./js/views/inventory.js?v=3.59"></script>
-  <script src="./js/views/expiry.js?v=3.45"></script>
+  <script src="./js/ui.js?v=3.52"></script>
+  <script src="./js/views/recipes.js?v=3.68"></script>
+  <script src="./js/views/inventory.js?v=3.63"></script>
+  <script src="./js/views/expiry.js?v=3.47"></script>
   <script src="./js/ota.js?v=1.1"></script>
-  <script src="./js/views/profile.js?v=3.69"></script>
-  <script src="./js/views/kb.js?v=3.60"></script>
-  <script src="./js/views/ai.js?v=3.53"></script>
+  <script src="./js/views/profile.js?v=3.72"></script>
+  <script src="./js/views/kb.js?v=3.62"></script>
+  <script src="./js/views/ai.js?v=3.55"></script>
   <script src="./vendor/lucide-0.460.0.min.js"></script>
-  <script src="./js/app.js?v=3.83"></script>
-  <script src="./js/modal-events.js?v=3.74"></script>
+  <script src="./js/app.js?v=3.92"></script>
+  <script src="./js/modal-events.js?v=3.79"></script>
   <script src="./js/drag-sort.js?v=3.34"></script>
 </body>
 </html>

@@ -390,7 +390,7 @@
 
       if (visibleItems.length === 0) {
         const emptyMsg = q ? '没有找到匹配的盘点原料，换个关键词试试。' : '当前筛选下没有需要显示的盘点项。';
-        return `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">${emptyMsg}</div>`;
+        return renderEmptyState('clipboard-list', '暂无盘点项', emptyMsg);
       }
       return visibleItems.map(item => {
         const book = Number(__stocktakeState.bookMap[item.id] ?? 0);
@@ -434,7 +434,7 @@
         if (typeof exitBatchMode === 'function') exitBatchMode(false);
         __stocktakeState = null;
         syncStocktakeChrome(false);
-        container.innerHTML = `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">仓库是空的，点击右上角「新原料」入库第一项。</div>`;
+        container.innerHTML = renderEmptyState('package', '仓库是空的', '点击右上角「新原料」入库第一项。');
         return;
       }
 
@@ -482,20 +482,6 @@
             </button>
           </div>
           ${(() => {
-            const catList = typeof getMaterialCatalog === 'function' ? getMaterialCatalog() : [];
-            const signed = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-            if (catList.length === 0 && !signed) return '';
-            const label = catList.length > 0
-              ? `一键批量导入总部物料（${catList.length} 项）`
-              : '同步并批量导入总部物料';
-            return `
-              <button type="button" data-action="batch-import-material-catalog" class="col-span-2 btn-tap card glass px-3 py-2.5 flex items-center justify-center gap-1.5 text-[13px] font-semibold" style="color: var(--accent-deep);">
-                <i data-lucide="package-plus" class="w-4 h-4"></i>
-                <span>${escapeHtml(label)}</span>
-              </button>
-            `;
-          })()}
-          ${(() => {
             const draft = loadStocktakeDraft();
             if (!draft) return '';
             const dc = countStocktakeDraftEntries(draft);
@@ -521,7 +507,7 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('inventory', visibleIds) : '';
 
       const listHtml = filteredInv.length === 0
-        ? `<div class="card glass p-7 text-center text-sm" style="color: var(--muted);">没有找到匹配的原料，换个关键词或筛选试试。</div>`
+        ? renderEmptyState('search-x', '没有找到匹配的原料', '换个关键词或筛选试试。')
         : filteredInv.map(item => {
         const isLow = Number(item.qty) <= Number(item.minQty);
         if (batchOn) {
@@ -633,13 +619,8 @@
         delete form.dataset.editId;
       }
 
-      title.textContent = isEdit ? '编辑原料' : '原料入库';
-      const catalogCount = typeof getMaterialCatalog === 'function' ? getMaterialCatalog().length : 0;
-      const canPickCatalog = !isEdit && catalogCount > 0;
-      const canSyncCatalog = !isEdit && catalogCount === 0 && typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+      title.textContent = isEdit ? '编辑原料' : '新增原料';
       form.innerHTML = `
-        ${canPickCatalog ? `<button type="button" data-action="open-pick-material-catalog" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);"><i data-lucide="package-search" class="w-4 h-4"></i> 从总部物料库获取参数</button>` : ''}
-        ${canSyncCatalog ? `<button type="button" data-action="sync-material-catalog" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5" style="color: var(--muted);"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 暂无本地总部物料 · 点击同步</button>` : ''}
         <div>
           <label class="field-label">原料名称 *</label>
           <input name="name" required value="${isEdit ? escapeHtml(item.name) : ''}" placeholder="例如：茉莉花茶叶" class="glass-input w-full" />
@@ -655,17 +636,17 @@
           </div>
           <div>
             <label class="field-label">单位</label>
-            <input name="unit" required value="${isEdit ? escapeHtml(item.unit) : '袋'}" placeholder="盒/袋/瓶/个" class="glass-input w-full" />
+            <input name="unit" required value="${isEdit ? escapeHtml(item.unit) : '个'}" placeholder="盒/袋/瓶/个" class="glass-input w-full" />
           </div>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="field-label">当前数量 *</label>
-            <input name="qty" type="number" min="0" step="1" required value="${isEdit ? escapeHtml(item.qty) : '10'}" class="glass-input w-full" />
+            <input name="qty" type="number" min="0" step="any" inputmode="decimal" required value="${isEdit ? escapeHtml(item.qty) : '0'}" class="glass-input w-full" />
           </div>
           <div>
             <label class="field-label">缺货警戒值</label>
-            <input name="minQty" type="number" min="0" step="1" required value="${isEdit ? escapeHtml(item.minQty) : '3'}" class="glass-input w-full" />
+            <input name="minQty" type="number" min="0" step="any" inputmode="decimal" required value="${isEdit ? escapeHtml(item.minQty) : '2'}" class="glass-input w-full" />
           </div>
         </div>
         <div class="${isEdit ? 'grid grid-cols-3 gap-2.5 pt-1' : ''}">

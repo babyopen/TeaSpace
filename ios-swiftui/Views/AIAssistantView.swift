@@ -311,11 +311,43 @@ struct AIAssistantView: View {
         .padding(.top, 6)
     }
 
+    private var replyMode: String {
+        let m = store.state.settings.ai.replyMode
+        return (m == "local" || m == "cloud") ? m : "auto"
+    }
+
+    private var replyModeHint: String {
+        let cloudReady = store.state.settings.ai.isConfigured
+        switch replyMode {
+        case "local": return "仅本地离线：秒回门店数据，不调用云端"
+        case "cloud": return cloudReady ? "云端模型：每次交由大模型回复" : "未配置云端模型，当前回退本地离线"
+        default: return cloudReady ? "自动模式：本地秒回 + 云端大模型" : "离线模式：本地秒回 + 快捷录入"
+        }
+    }
+
+    private var replyModeSwitch: some View {
+        HStack(spacing: 8) {
+            Text("回复模式")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("回复模式", selection: Binding(
+                get: { replyMode },
+                set: { store.setAIReplyMode($0) }
+            )) {
+                Text("自动").tag("auto")
+                Text("离线").tag("local")
+                Text("云端").tag("cloud")
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 220)
+        }
+    }
+
     private var welcomeCard: some View {
         let alertCount = store.expiryAlertCount
         let lowCount = store.lowStockCount
         let favCount = store.state.recipes.filter(\.favorite).count
-        let isHybrid = store.state.settings.ai.isConfigured
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -327,12 +359,14 @@ struct AIAssistantView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tea Space 门店助手")
                         .font(.headline.weight(.bold))
-                    Text(isHybrid ? "混合模式：本地秒回 + 云端大模型" : "离线模式：本地秒回 + 快捷录入")
+                    Text(replyModeHint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
             }
+
+            replyModeSwitch
 
             HStack(spacing: 8) {
                 statBtn(label: "临期/过期", value: alertCount, tint: alertCount > 0 ? .red : .primary, query: "今天哪些快过期？")
@@ -926,6 +960,22 @@ struct AISettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("回复模式") {
+                    Picker("回复模式", selection: Binding(
+                        get: { (ai.replyMode == "local" || ai.replyMode == "cloud") ? ai.replyMode : "auto" },
+                        set: { ai.replyMode = $0 }
+                    )) {
+                        Text("自动").tag("auto")
+                        Text("离线").tag("local")
+                        Text("云端").tag("cloud")
+                    }
+                    .pickerStyle(.segmented)
+                    Text("自动：本地秒回，复杂问题交云端；离线：只用本地，不调用云端；云端：每次交大模型回复。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .glassSheetRowBackground()
+
                 Section("混合模式（Keychain 安全存储）") {
                     Toggle("启用云端大模型", isOn: $ai.enabled)
                     Picker("接口协议", selection: $ai.provider) {
