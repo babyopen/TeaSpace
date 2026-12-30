@@ -36,6 +36,7 @@ struct ContentView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: MainTab = .recipes
     @State private var lastMainTab: MainTab = .recipes
     @State private var visitedTabs: Set<MainTab> = [.recipes]
@@ -65,18 +66,12 @@ struct ContentView: View {
                     .foregroundStyle(toast.isError ? .white : .primary)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .background {
-                        if toast.isError {
-                            Capsule().fill(AppTheme.statusDanger(for: scheme))
-                        } else {
-                            Capsule().fill(.regularMaterial)
-                        }
-                    }
-                    .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+                    .modifier(ToastBackgroundModifier(isError: toast.isError))
+                    .shadow(color: .black.opacity(toast.isError ? 0.16 : 0.08), radius: 10, y: 4)
                     .padding(.top, 12)
                     .allowsHitTesting(false)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: store.toast)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .animation(AppMotion.spring(response: 0.35, dampingFraction: 0.8, reduceMotion: reduceMotion), value: store.toast)
                     .zIndex(99)
             }
         }
@@ -100,10 +95,36 @@ struct ContentView: View {
                 store.handleAppDidBecomeActive()
             }
         }
+        .onChange(of: store.activeStoreId) { _, _ in
+            recipeSearch = ""
+            recipeFilter = "全部"
+            inventorySearch = ""
+            inventoryFilter = "全部"
+            expirySearch = ""
+            expiryFilter = "全部"
+        }
+        .alert(
+            "导入离线访客数据？",
+            isPresented: Binding(
+                get: { store.guestImportPrompt != nil },
+                set: { if !$0 { store.dismissGuestImportPrompt() } }
+            )
+        ) {
+            Button("导入到当前门店") {
+                Task { _ = await store.cloudImportGuestDataToCurrentStore() }
+            }
+            Button("暂不导入", role: .cancel) {
+                store.dismissGuestImportPrompt()
+            }
+        } message: {
+            if let prompt = store.guestImportPrompt {
+                Text("检测到登录前的离线数据（\(prompt.summary)），尚未自动合并。是否导入到「\(prompt.storeName)」？导入按条目去重，配方/SOP 将作为本店自建数据。")
+            }
+        }
     }
 
     private func returnFromAI() {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+        withAnimation(AppMotion.spring(response: 0.30, dampingFraction: 0.84, reduceMotion: reduceMotion)) {
             selectedTab = lastMainTab
         }
     }
@@ -205,7 +226,7 @@ struct ContentView: View {
                     )
 
                     Button {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                        withAnimation(AppMotion.spring(response: 0.26, dampingFraction: 0.82, reduceMotion: reduceMotion)) {
                             selectedTab = .ai
                         }
                     } label: {
@@ -223,10 +244,10 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: selectedTab == .ai)
+        .animation(AppMotion.spring(response: 0.30, dampingFraction: 0.84, reduceMotion: reduceMotion), value: selectedTab == .ai)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -245,8 +266,23 @@ struct ContentView: View {
     }
 }
 
+private struct ToastBackgroundModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let isError: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isError {
+            content.background(AppTheme.statusDanger(for: scheme), in: Capsule())
+        } else {
+            content.glassControl(in: Capsule(), interactive: false)
+        }
+    }
+}
+
 private struct SlidingGlassTabBar: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selectedTab: MainTab
     @Binding var dragX: CGFloat?
     let badgeForTab: (MainTab) -> Int
@@ -268,7 +304,7 @@ private struct SlidingGlassTabBar: View {
                     .frame(width: slotWidth, height: barHeight - barPadding * 2)
                     .offset(x: barPadding + activeOffset)
                     .opacity(selectedTab == .ai && dragX == nil ? 0 : 1)
-                    .animation(dragX == nil ? .spring(response: 0.26, dampingFraction: 0.82) : nil, value: selectedTab)
+                    .animation(dragX == nil ? AppMotion.spring(response: 0.26, dampingFraction: 0.82, reduceMotion: reduceMotion) : nil, value: selectedTab)
 
                 HStack(spacing: 0) {
                     ForEach(tabs) { tab in
@@ -326,7 +362,7 @@ private struct SlidingGlassTabBar: View {
                         if let target = tabs[safe: idx] {
                             selectedTab = target
                         }
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                        withAnimation(AppMotion.spring(response: 0.26, dampingFraction: 0.82, reduceMotion: reduceMotion)) {
                             dragX = nil
                         }
                     }

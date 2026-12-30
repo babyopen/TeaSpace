@@ -22,6 +22,7 @@ private enum PrepEditorTarget: Identifiable {
 struct PrepView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onBatchModeChange: ((Bool) -> Void)? = nil
 
     @State private var searchText = ""
@@ -169,7 +170,7 @@ struct PrepView: View {
                             .contextMenu {
                                 if !store.isCloudReadOnly && !isBatchMode {
                                     Button {
-                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.85, reduceMotion: reduceMotion)) {
                                             expandedId = nil
                                             isBatchMode = true
                                             selectedIds.insert(doc.id)
@@ -478,7 +479,7 @@ struct PrepView: View {
                                 .foregroundStyle(.tertiary)
                                 .rotationEffect(.degrees(isExpanded ? 180 : 0))
                                 .frame(minWidth: 34, minHeight: 34)
-                                .contentShape(Rectangle())
+                                .contentShape(Rectangle().inset(by: -6))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isExpanded ? "收起详情" : "展开详情")
@@ -536,7 +537,7 @@ struct PrepView: View {
         }
         .accessibilityAction(named: "多选") {
             guard !store.isCloudReadOnly && !isBatchMode else { return }
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.85, reduceMotion: reduceMotion)) {
                 expandedId = nil
                 isBatchMode = true
                 selectedIds.insert(doc.id)
@@ -656,7 +657,7 @@ struct PrepView: View {
     }
 
     private func toggleExpand(_ id: String) {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+        withAnimation(AppMotion.spring(response: 0.30, dampingFraction: 0.88, reduceMotion: reduceMotion)) {
             expandedId = (expandedId == id) ? nil : id
         }
     }

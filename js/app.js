@@ -927,7 +927,14 @@
         return;
       }
 
-      if (action === 'exit-batch-mode') {
+      if (action === 'open-store-switcher') {
+        if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()
+          && typeof openCloudStoreSwitcherModal === 'function') {
+          openCloudStoreSwitcherModal();
+        } else if (typeof showAuthGate === 'function') {
+          showAuthGate('login');
+        }
+      } else if (action === 'exit-batch-mode') {
         exitBatchMode(true);
       } else if (action === 'batch-select-all') {
         selectAllBatchVisible();

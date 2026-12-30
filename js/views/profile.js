@@ -18,21 +18,33 @@
         : (acc.role || '店长');
       const displayStoreName = (cloudStoreTop && cloudStoreTop.name) || acc.storeName || '我的奶茶铺';
       const displayAccount = (cloudUserTop && cloudUserTop.username) || acc.phone || '未绑定';
+      const usableStoreCount = cloudCfgTop && Array.isArray(cloudCfgTop.stores)
+        ? cloudCfgTop.stores.filter((s) => s && !s.deletedAt && s.status !== 'archived' && s.status !== 'disabled').length
+        : 0;
       const accountCard = cloudSignedTop
         ? `
-          <button type="button" data-action="edit-account" class="card glass-strong p-4 w-full text-left btn-tap flex items-center gap-3.5 relative">
-            <div class="glass-icon-badge w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shrink-0 overflow-hidden relative z-10">${renderAvatarContent({ ...acc, userName: displayUserName })}</div>
-            <div class="min-w-0 flex-1 relative z-10">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-[17px] font-bold truncate">${escapeHtml(displayUserName)}</h2>
-                <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(displayRole)}</span>
+          <div class="card glass-strong overflow-hidden">
+            <button type="button" data-action="edit-account" class="p-4 w-full text-left btn-tap flex items-center gap-3.5 relative">
+              <div class="glass-icon-badge w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shrink-0 overflow-hidden relative z-10">${renderAvatarContent({ ...acc, userName: displayUserName })}</div>
+              <div class="min-w-0 flex-1 relative z-10">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h2 class="text-[17px] font-bold truncate">${escapeHtml(displayUserName)}</h2>
+                  <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(displayRole)}</span>
+                </div>
+                <p class="text-[12.5px] truncate mt-0.5" style="color: var(--muted);">${escapeHtml(displayStoreName)}</p>
+                <p class="text-[11.5px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(displayAccount)}</p>
               </div>
-              <p class="text-[12.5px] truncate mt-0.5" style="color: var(--muted);">${escapeHtml(displayStoreName)}</p>
-              <p class="text-[11.5px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(displayAccount)}</p>
-            </div>
-            ${offlineMsg ? `<span role="button" tabindex="0" data-action="show-cloud-offline-info" title="${escapeHtml(offlineMsg)}" aria-label="${escapeHtml(offlineMsg)}" class="cloud-offline-icon-btn shrink-0 relative z-10"><i data-lucide="wifi-off" class="w-3.5 h-3.5"></i></span>` : ''}
-            <i data-lucide="chevron-right" class="w-5 h-5 shrink-0 relative z-10" style="color: var(--muted);"></i>
-          </button>
+              ${offlineMsg ? `<span role="button" tabindex="0" data-action="show-cloud-offline-info" title="${escapeHtml(offlineMsg)}" aria-label="${escapeHtml(offlineMsg)}" class="cloud-offline-icon-btn shrink-0 relative z-10"><i data-lucide="wifi-off" class="w-3.5 h-3.5"></i></span>` : ''}
+              <i data-lucide="chevron-right" class="w-5 h-5 shrink-0 relative z-10" style="color: var(--muted);"></i>
+            </button>
+            ${usableStoreCount > 1 ? `
+            <button type="button" data-action="open-store-switcher" class="w-full px-4 py-3 text-left btn-tap flex items-center gap-3 relative" style="border-top: 1px solid rgba(120,120,128,0.14);">
+              <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style="background: rgba(20,184,166,0.14); color: #0F766E;"><i data-lucide="arrow-left-arrow-right" class="w-4 h-4"></i></span>
+              <span class="text-[14px] font-semibold flex-1">切换门店</span>
+              <span class="text-[13px] truncate max-w-[45%]" style="color: var(--muted);">${escapeHtml(displayStoreName)}</span>
+              <i data-lucide="chevrons-up-down" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
+            </button>` : ''}
+          </div>
         `
         : `
           <div class="card glass-strong p-5 text-center space-y-3">
@@ -627,23 +639,26 @@
           const accBrandOwner = typeof isCloudBrandOwner === 'function' && isCloudBrandOwner();
           const accCanManageMembers = typeof hasCloudPermission === 'function' && hasCloudPermission('memberManage');
           const accCanCreateStore = typeof hasCloudPermission === 'function' && hasCloudPermission('storeCreate');
-          const accCanBrandManage = typeof hasCloudPermission === 'function' && hasCloudPermission('brandManage');
+          const accCanBrandManage = accBrandOwner; // 停用/恢复门店仅总账号 role，brandManage 覆盖不算
           const accStores = Array.isArray(cloudCfgAcc.stores) ? cloudCfgAcc.stores : [];
           const accCurStoreId = (cloudCfgAcc.store && cloudCfgAcc.store.storeId) || '';
           const accBrandName = (cloudCfgAcc.brand && cloudCfgAcc.brand.name) || '';
           const accUser = cloudCfgAcc.user || {};
-          const showMultiStore = accStores.length > 1 || accCanCreateStore;
-          const storesHtml = showMultiStore ? `
+          const accCurStore = accStores.find((st) => st.storeId === accCurStoreId) || cloudCfgAcc.store || {};
+          const accCanRenameCurrentStore = typeof hasCloudPermission === 'function' && hasCloudPermission('storeManage');
+          const storesHtml = `
             <div class="variant-editor-card space-y-2 mt-2.5">
               <div class="flex items-center justify-between gap-2">
-                <p class="text-[13px] font-bold">多门店管理</p>
+                <p class="text-[13px] font-bold">门店管理</p>
                 ${accBrandName ? `<span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold truncate max-w-[140px]" style="color: var(--muted);">${escapeHtml(accBrandName)}</span>` : ''}
               </div>
+              <p class="text-[12px]" style="color: var(--muted);">当前门店：<strong style="color: var(--ink);">${escapeHtml(accCurStore.name || '未命名门店')}</strong>${accBrandName ? ` · 品牌：${escapeHtml(accBrandName)}` : ''}</p>
               <div class="space-y-1.5">
-                ${accStores.map(st => {
+                ${accStores.filter((st) => !st.deletedAt).map(st => {
                   const sid = st.storeId || '';
                   const isCurrent = sid === accCurStoreId;
                   const disabled = st.status === 'archived' || st.status === 'disabled';
+                  const canRename = accBrandOwner || (isCurrent && accCanRenameCurrentStore);
                   return `
                     <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color: rgba(120,120,128,0.14);">
                       <div class="min-w-0 flex-1">
@@ -653,17 +668,25 @@
                           ${disabled ? `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">已停用</span>` : ''}
                         </div>
                       </div>
-                      <div class="flex items-center gap-1.5 shrink-0">
+                      <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                         ${!isCurrent && !disabled ? `<button type="button" data-action="cloud-switch-store" data-store-id="${escapeHtml(sid)}" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">切换</button>` : ''}
-                        ${accCanBrandManage && !isCurrent ? `<button type="button" data-action="cloud-toggle-store-status" data-store-id="${escapeHtml(sid)}" data-next-status="${disabled ? 'active' : 'archived'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${disabled ? 'num-ok' : 'num-danger'}">${disabled ? '恢复' : '停用'}</button>` : ''}
+                        ${canRename ? `<button type="button" data-action="cloud-open-rename-store" data-store-id="${escapeHtml(sid)}" data-store-name="${escapeHtml(st.name || '')}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">改名</button>` : ''}
+                        ${accCanBrandManage ? `<button type="button" data-action="cloud-toggle-store-status" data-store-id="${escapeHtml(sid)}" data-next-status="${disabled ? 'active' : 'archived'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${disabled ? 'num-ok' : 'num-danger'}">${disabled ? '启用' : '停用'}</button>` : ''}
+                        ${accBrandOwner ? `<button type="button" data-action="cloud-delete-store" data-store-id="${escapeHtml(sid)}" data-store-name="${escapeHtml(st.name || '')}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold num-danger">删除</button>` : ''}
                       </div>
                     </div>
                   `;
                 }).join('')}
               </div>
               ${accCanCreateStore ? `<button type="button" data-action="cloud-open-create-store" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);"><i data-lucide="plus" class="w-3.5 h-3.5"></i> 新建门店</button>` : ''}
+              ${accBrandOwner ? `
+              <div class="grid grid-cols-3 gap-2">
+                <button type="button" data-action="cloud-open-rename-brand" class="btn-tap glass-chip py-2 rounded-full text-[12px] font-semibold" style="color: var(--muted);">品牌改名</button>
+                <button type="button" data-action="cloud-open-deleted-stores" class="btn-tap glass-chip py-2 rounded-full text-[12px] font-semibold" style="color: var(--muted);">已删除门店</button>
+                <button type="button" data-action="cloud-open-audit-logs" class="btn-tap glass-chip py-2 rounded-full text-[12px] font-semibold" style="color: var(--muted);">审计日志</button>
+              </div>` : ''}
             </div>
-          ` : '';
+          `;
           return `
             <div class="variant-editor-card space-y-2 mt-3">
               <div class="flex items-center justify-between gap-2">
@@ -681,16 +704,21 @@
             ${storesHtml}
             ${accCanManageMembers ? `
               <div class="variant-editor-card space-y-2 mt-2.5">
-                <div class="flex items-center justify-between">
-                  <p class="text-[13px] font-bold">门店成员与角色</p>
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-[13px] font-bold truncate">门店成员与角色 · ${escapeHtml(accCurStore.name || '当前门店')}</p>
                   <button type="button" data-action="cloud-refresh-members" class="btn-tap glass-chip px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1" style="color: var(--accent-deep);">
                     <i data-lucide="refresh-cw" class="w-3 h-3"></i> 刷新
                   </button>
                 </div>
                 <div id="cloud-members-list">${typeof renderCloudMembersHtml === 'function' ? renderCloudMembersHtml(__cloudCachedMembers || [], accUser.userId) : ''}</div>
-                <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
-                  <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增成员 / 角色账号
-                </button>
+                <div class="grid grid-cols-2 gap-2">
+                  <button type="button" data-action="cloud-open-create-member" class="btn-tap glass-chip py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
+                    <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> 新增成员
+                  </button>
+                  <button type="button" data-action="cloud-open-add-membership" class="btn-tap glass-chip py-2 rounded-full text-[12.5px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
+                    <i data-lucide="users" class="w-3.5 h-3.5"></i> 已有账号加店
+                  </button>
+                </div>
                 ${accBrandOwner ? `<button type="button" data-action="cloud-open-transfer-owner" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">转移品牌总账号</button>` : ''}
               </div>
             ` : ''}
@@ -764,9 +792,7 @@
       }
       if (isEdit && typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('memberManage') && typeof cloudListMembers === 'function') {
         const curUser = loadCloudConfig().user || {};
-        const req = (typeof isCloudBrandOwner === 'function' && isCloudBrandOwner() && typeof cloudListBrandMembers === 'function')
-          ? cloudListBrandMembers()
-          : cloudListMembers();
+        const req = cloudListMembers(typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : undefined);
         req.then((res) => {
           const box = document.getElementById('cloud-members-list');
           if (box && res.ok && typeof renderCloudMembersHtml === 'function') {
@@ -1996,7 +2022,7 @@
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
           <p class="font-semibold" style="color: var(--ink);">总部标准物料参数库</p>
-          <p>由总部统一维护物料名称、分类、单位、规格、保质期与建议预警线。各门店在「仓库 → 原料入库」中可一键获取，导入后与本店库存完全独立。</p>
+          <p>由总部统一维护物料名称、分类、单位、规格、保质期与建议预警线。<strong>在此编辑保存后全品牌门店生效。</strong>各门店在「仓库 → 原料入库」中可一键获取，导入后与本店库存完全独立。</p>
         </div>
         ${canEdit ? `
         <div class="variant-editor-card space-y-2.5">

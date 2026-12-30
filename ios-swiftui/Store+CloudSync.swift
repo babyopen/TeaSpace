@@ -33,6 +33,7 @@ struct CloudUser: Codable, Equatable, Identifiable {
     var prefs: CloudUserPrefs?
     var aiConfig: AISettings?
     var permissions: [String]?
+    var lastStoreId: String?
 
     var isBrandOwner: Bool { role == "brand_owner" }
     var isOwner: Bool { role == "brand_owner" || role == "owner" }
@@ -49,28 +50,56 @@ struct CloudStoreInfo: Codable, Equatable, Identifiable {
     var dataVersion: Int
     var updatedAt: String?
     var updatedBy: String?
+    var deletedAt: String?
 
     var isActive: Bool { (status ?? "active") == "active" }
+    var isDeleted: Bool { status == "deleted" || !(deletedAt ?? "").isEmpty }
+    var statusLabel: String { isDeleted ? "已删除" : (isActive ? "营业中" : "已停用") }
     var roleLabel: String { ShopStore.cloudRoleLabel(role ?? "") }
 }
 
 struct CloudMember: Codable, Equatable, Identifiable {
-    var id: String { userId }
+    // 同一账号可在多店有不同角色，列表 id 必须带门店防撞
+    var id: String { "\(userId)|\(storeId ?? scopeId ?? "")" }
     var userId: String
     var username: String
     var displayName: String
     var role: String
+    /// 本店关系是否启用（按店停用）；总账号行为 true
     var active: Bool
     var scopeType: String?
     var scopeId: String?
+    var storeId: String?
     var storeName: String?
     var permissionOverrides: [String: Bool]?
+    /// 服务端 permissions 若为数组（生效权限列表）时存这里，字典时存 permissionOverrides
+    var permissionList: [String]?
+    /// 账号全局是否启用（disableAccount）；nil 表示服务端未返回
+    var accountActive: Bool?
     var createdAt: String?
 
     var isBrandOwner: Bool { role == "brand_owner" }
     var isOwner: Bool { role == "brand_owner" || role == "owner" }
     var roleLabel: String { ShopStore.cloudRoleLabel(role) }
     var overrideCount: Int { permissionOverrides?.count ?? 0 }
+}
+
+struct CloudAuditLog: Codable, Equatable, Identifiable {
+    var id: String
+    var actorName: String
+    var action: String
+    var target: String?
+    var storeId: String?
+    var storeName: String?
+    var detail: String?
+    var createdAt: String?
+}
+
+/// 登录前 guest 沙盒有离线数据时，登录后提示导入（不自动合并）
+struct GuestImportPrompt: Equatable {
+    var storeId: String
+    var storeName: String
+    var summary: String
 }
 
 struct CloudSyncConfig: Codable, Equatable {
@@ -251,6 +280,8 @@ extension ShopStore {
         var set = Set(roleDefaultPermissions[role] ?? [])
         if let overrides {
             for (k, v) in overrides {
+                // 存量品牌级覆盖对非总账号不生效（与服务端一致）
+                if v && role != "brand_owner" && brandScopedPermissions.contains(k) { continue }
                 if v { set.insert(k) } else { set.remove(k) }
             }
         }
@@ -306,12 +337,44 @@ extension ShopStore {
     }
 
     var isCloudOwner: Bool {
-        hasCloudPermission("storeManage") || hasCloudPermission("brandManage")
+        hasCloudPermission("storeManage") || isCloudBrandOwner
     }
 
     var isCloudReadOnly: Bool {
         guard isCloudSignedIn else { return false }
         return !Self.writablePermissionKeys.contains { hasCloudPermission($0) }
+    }
+
+    /// 当前门店 id（同步/成员接口必带）；guest/未登录为空
+    var currentCloudStoreId: String {
+        if let sid = cloudStore?.storeId, !sid.isEmpty { return sid }
+        return activeStoreId == "guest" ? "" : activeStoreId
+    }
+
+    var currentCloudStoreName: String {
+        cloudStore?.name ?? state.account.storeName
+    }
+
+    var availableCloudStores: [CloudStoreInfo] {
+        cloudStores.filter { $0.isActive && !$0.isDeleted }
+    }
+
+    /// 总部（品牌级）数据编辑提示：配方/SOP/物料库/分类改动全店生效
+    var brandDataEditNotice: String {
+        "总部数据修改将对全店生效，所有门店同步更新；本店自建数据仅影响当前门店。"
+    }
+
+    private func resolveStoreId(_ explicit: String?) -> String {
+        let trimmed = (explicit ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? currentCloudStoreId : trimmed
+    }
+
+    /// STORE_MISMATCH 响应里服务端当前门店 id
+    private func storeMismatchServerId(_ res: (ok: Bool, statusCode: Int, json: [String: Any], error: String)) -> String? {
+        guard (res.json["code"] as? String) == "STORE_MISMATCH" else { return nil }
+        let sid = ((res.json["serverStoreId"] as? String) ?? (res.json["storeId"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return sid.isEmpty ? nil : sid
     }
 
     func persistCloudSessionCache() {
@@ -650,7 +713,8 @@ extension ShopStore {
             avatar: dict["avatar"] as? String,
             prefs: prefs,
             aiConfig: aiConfig,
-            permissions: dict["permissions"] as? [String]
+            permissions: dict["permissions"] as? [String],
+            lastStoreId: dict["lastStoreId"] as? String
         )
     }
 
@@ -667,7 +731,8 @@ extension ShopStore {
             role: dict["role"] as? String,
             dataVersion: dataVersion,
             updatedAt: dict["updatedAt"] as? String,
-            updatedBy: dict["updatedBy"] as? String
+            updatedBy: dict["updatedBy"] as? String,
+            deletedAt: dict["deletedAt"] as? String
         )
     }
 
@@ -706,6 +771,14 @@ extension ShopStore {
         }
         cfg.syncMode = "incremental"
         saveCloudConfig(cfg)
+        // 登录记住上次门店：以服务端 lastStoreId 为准落本地（顶层或 user 内）
+        let serverLast = ((json["lastStoreId"] as? String) ?? cloudUser?.lastStoreId ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !serverLast.isEmpty {
+            defaults.set(serverLast, forKey: Self.lastCloudStoreIdKey)
+        } else if let sid = nextStore?.storeId, !sid.isEmpty {
+            defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
+        }
         persistCloudSessionCache()
     }
 
@@ -736,8 +809,17 @@ extension ShopStore {
         let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
         let nextStore = parseCloudStore(res.json["store"] as? [String: Any])
         let targetSid = nextStore?.storeId ?? "guest"
+        if activeStoreId == "guest" { saveNow(triggerCloudPush: false) }
+        let pendingGuestSummary = (activeStoreId == "guest") ? guestDataSummary() : nil
         // 新门店使用全新空沙盒，注册时不触发云端自动推送，保持云端 v0
         switchToStoreSandbox(storeId: targetSid, initializeEmpty: true)
+        if let pendingGuestSummary, let nextStore {
+            guestImportPrompt = GuestImportPrompt(
+                storeId: nextStore.storeId,
+                storeName: nextStore.name,
+                summary: pendingGuestSummary
+            )
+        }
         offlineGuestMode = false
         cloudOfflineBanner = nil
         if let token = res.json["token"] as? String, !token.isEmpty {
@@ -768,11 +850,88 @@ extension ShopStore {
         return (true, "创建成功")
     }
 
+    /// guest 沙盒离线数据摘要（无数据返回 nil）
+    private func guestDataSummary() -> String? {
+        guard let guest = Self.loadStoredState(for: "guest", allowLegacy: false) else { return nil }
+        let counts: [(String, Int)] = [
+            ("配方", guest.recipes.count),
+            ("原料", guest.inventory.count),
+            ("效期批次", guest.batches.count),
+            ("备料SOP", guest.sopDocs.count),
+            ("物料", guest.materialCatalog?.count ?? 0),
+            ("盘点记录", guest.stocktakeLogs?.count ?? 0)
+        ]
+        let parts = counts.filter { $0.1 > 0 }.map { "\($0.0) \($0.1) 项" }
+        return parts.isEmpty ? nil : parts.joined(separator: "、")
+    }
+
+    /// 用户确认后把 guest 离线数据合并导入当前门店（按 id 去重，配方/SOP 按本店自建），不自动合并
+    func cloudImportGuestDataToCurrentStore() async -> (ok: Bool, message: String) {
+        guard isCloudSignedIn, activeStoreId != "guest" else { return (false, "请先登录并切换到目标门店") }
+        guard let guest = Self.loadStoredState(for: "guest", allowLegacy: false) else {
+            guestImportPrompt = nil
+            return (false, "未找到离线访客数据")
+        }
+        var added = 0
+        let recipeIds = Set(state.recipes.map(\.id))
+        for var r in guest.recipes where !recipeIds.contains(r.id) {
+            r.origin = "store"
+            state.recipes.append(r); added += 1
+        }
+        let invIds = Set(state.inventory.map(\.id))
+        for item in guest.inventory where !invIds.contains(item.id) {
+            state.inventory.append(item); added += 1
+        }
+        let batchIds = Set(state.batches.map(\.id))
+        for b in guest.batches where !batchIds.contains(b.id) {
+            state.batches.append(b); added += 1
+        }
+        let sopIds = Set(state.sopDocs.map(\.id))
+        for var doc in guest.sopDocs where !sopIds.contains(doc.id) {
+            doc.origin = "store"
+            state.sopDocs.append(doc); added += 1
+        }
+        var catalog = state.materialCatalog ?? []
+        let catalogIds = Set(catalog.map(\.id))
+        for m in guest.materialCatalog ?? [] where !catalogIds.contains(m.id) {
+            catalog.append(m); added += 1
+        }
+        state.materialCatalog = catalog
+        var logs = state.stocktakeLogs ?? []
+        let logIds = Set(logs.map(\.id))
+        for log in guest.stocktakeLogs ?? [] where !logIds.contains(log.id) {
+            logs.append(log); added += 1
+        }
+        state.stocktakeLogs = logs
+        guestImportPrompt = nil
+        saveNow(triggerCloudPush: false)
+        if added > 0 && !isCloudReadOnly {
+            _ = await cloudIncrementalPush(silent: true)
+        }
+        let msg = added > 0 ? "已导入 \(added) 项离线数据到「\(currentCloudStoreName)」" : "离线数据与当前门店重复，未新增"
+        showToast(msg)
+        return (true, msg)
+    }
+
+    func dismissGuestImportPrompt() {
+        guestImportPrompt = nil
+    }
+
     private func applyCloudAuthSession(res: (ok: Bool, statusCode: Int, json: [String: Any], error: String), cleanUrl: String) async -> (ok: Bool, message: String) {
         let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
         let nextStore = parseCloudStore(res.json["store"] as? [String: Any])
+        // guest 离线数据不自动合并：先落盘再记摘要，登录后提示导入到当前店
+        if activeStoreId == "guest" { saveNow(triggerCloudPush: false) }
+        let pendingGuestSummary = (activeStoreId == "guest") ? guestDataSummary() : nil
         if let nextId = nextStore?.storeId, !nextId.isEmpty, nextId != activeStoreId {
             switchToStoreSandbox(storeId: nextId, initializeEmpty: false)
+        }
+        if let pendingGuestSummary, let nextStore {
+            guestImportPrompt = GuestImportPrompt(
+                storeId: nextStore.storeId,
+                storeName: nextStore.name,
+                summary: pendingGuestSummary
+            )
         }
         offlineGuestMode = false
         cloudOfflineBanner = nil
@@ -839,13 +998,25 @@ extension ShopStore {
         if let sid = cloudStore?.storeId, !sid.isEmpty {
             defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
         }
+        // 服务端当前店与本地沙盒不一致（如原店停用/删除自动落其他店、他端切店）：
+        // 走完整切店（换沙盒 + 拉取），禁止把新店数据合并进旧沙盒
+        let serverStoreId = cloudStore?.storeId ?? ""
+        let storeMismatch = !serverStoreId.isEmpty && serverStoreId != activeStoreId
+        if storeMismatch {
+            switchToStoreSandbox(storeId: serverStoreId, initializeEmpty: false)
+        }
         if let user = cloudUser {
             suppressCloudAutoPush = true
+            state.account.loggedIn = true
             state.account.role = Self.cloudRoleLabel(cloudConfig.role ?? user.role)
             if let s = cloudStore { state.account.storeName = s.name }
             saveNow(triggerCloudPush: false)
             suppressCloudAutoPush = false
             applySelfUserPayload(user)
+        }
+        if storeMismatch {
+            _ = await cloudIncrementalPull(silent: true)
+            showToast("已切换至「\(cloudStore?.name ?? serverStoreId)」")
         }
         Task { [weak self] in
             _ = await self?.cloudPullUserAiMessages(silent: true)
@@ -870,6 +1041,7 @@ extension ShopStore {
     }
 
     func cloudLogout() async {
+        guestImportPrompt = nil
         persistLastCloudAccount(username: cloudUser?.username, email: cloudUser?.email)
         _ = await cloudPost(action: "logout")
         clearLocalCloudSessionState()
@@ -971,7 +1143,7 @@ extension ShopStore {
     }
 
     func cloudCreateStore(name: String) async -> (ok: Bool, message: String, store: CloudStoreInfo?) {
-        guard hasCloudPermission("storeCreate") else {
+        guard isCloudBrandOwner else {
             return (false, "仅总账号可创建新门店", nil)
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -987,8 +1159,8 @@ extension ShopStore {
     }
 
     func cloudUpdateStoreStatus(storeId: String, status: String) async -> (ok: Bool, message: String) {
-        guard hasCloudPermission("brandManage") else {
-            return (false, "仅总账号可停用或恢复门店")
+        guard isCloudBrandOwner else {
+            return (false, "仅总账号可停用或启用门店")
         }
         let res = await cloudPost(action: "updateStoreStatus", body: [
             "storeId": storeId,
@@ -996,26 +1168,40 @@ extension ShopStore {
         ])
         guard res.ok else { return (false, res.error) }
         _ = await cloudListMyStores()
-        let msg = (status == "archived" || status == "disabled") ? "门店已停用" : "门店已恢复营业"
+        // 停用的若是服务端当前店，刷新会话让服务端落到其他可用店并完整切店
+        if storeId == currentCloudStoreId || storeId == activeStoreId {
+            _ = await cloudRefreshSession()
+        }
+        let msg = (status == "archived" || status == "disabled") ? "门店已停用" : "门店已启用"
         showToast(msg)
         return (true, msg)
     }
 
-    func cloudSwitchStore(storeId: String) async -> (ok: Bool, message: String) {
+    func cloudSwitchStore(storeId: String, skipPendingPush: Bool = false) async -> (ok: Bool, message: String) {
         guard isCloudSignedIn else { return (false, "请先登录") }
         let targetId = storeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !targetId.isEmpty else { return (false, "请选择要切换的门店") }
         if targetId == cloudStore?.storeId && targetId == activeStoreId {
             return (true, "已在当前门店")
         }
+        if !skipPendingPush && !isCloudReadOnly && cloudConfig.hasPendingPush {
+            let pushRes = await cloudIncrementalPush(silent: true)
+            if !pushRes.ok || pushRes.conflictCount > 0 {
+                let msg = pushRes.conflictCount > 0
+                    ? "当前门店存在 \(pushRes.conflictCount) 项同步冲突，已取消切店，请先处理冲突"
+                    : "当前门店仍有未同步数据且推送失败，已取消切店：\(pushRes.message)"
+                showToast(msg, isError: true)
+                return (false, msg)
+            }
+        }
         cloudSyncBusy = true
         defer { cloudSyncBusy = false }
-        if !isCloudReadOnly && cloudConfig.hasPendingPush {
-            _ = await cloudIncrementalPush(silent: true)
-        }
         let res = await cloudPost(action: "switchStore", body: ["storeId": targetId])
         guard res.ok else { return (false, res.error) }
-        switchToStoreSandbox(storeId: targetId, initializeEmpty: false)
+        // 以服务端返回的当前店为准（目标店停用/删除时服务端可能落其他可用店）
+        let serverStore = parseCloudStore(res.json["store"] as? [String: Any])
+        let landedId = serverStore?.storeId ?? targetId
+        switchToStoreSandbox(storeId: landedId, initializeEmpty: false)
         applySessionEnvelope(json: res.json)
         if let sid = cloudStore?.storeId, !sid.isEmpty {
             defaults.set(sid, forKey: Self.lastCloudStoreIdKey)
@@ -1026,51 +1212,160 @@ extension ShopStore {
         saveNow(triggerCloudPush: false)
         suppressCloudAutoPush = false
         _ = await cloudIncrementalPull(silent: true)
-        showToast("已切换至「\(cloudStore?.name ?? targetId)」")
+        showToast("已切换至「\(cloudStore?.name ?? landedId)」")
         return (true, "切换成功")
     }
 
-    func cloudUpdateStoreName(_ name: String) async -> (ok: Bool, message: String) {
-        guard hasCloudPermission("storeManage") else { return (false, "无权修改门店名称") }
+    /// 门店改名：总账号可改任意店，店长仅本店（服务端校验）；storeId 必带
+    func cloudUpdateStoreName(_ name: String, storeId: String? = nil) async -> (ok: Bool, message: String) {
+        guard isCloudBrandOwner || hasCloudPermission("storeManage") else { return (false, "无权修改门店名称") }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "门店名称不能为空") }
-        let res = await cloudPost(action: "updateStoreName", body: ["name": trimmed])
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "缺少门店（STORE_REQUIRED）") }
+        let res = await cloudPost(action: "updateStoreName", body: [
+            "storeId": targetStoreId,
+            "name": trimmed
+        ])
         guard res.ok else { return (false, res.error) }
-        if var s = cloudStore {
+        if cloudStore?.storeId == targetStoreId, var s = cloudStore {
             s.name = trimmed
             cloudStore = s
         }
-        if let idx = cloudStores.firstIndex(where: { $0.storeId == cloudStore?.storeId }) {
+        if let idx = cloudStores.firstIndex(where: { $0.storeId == targetStoreId }) {
             cloudStores[idx].name = trimmed
         }
         persistCloudSessionCache()
-        suppressCloudAutoPush = true
-        state.account.storeName = trimmed
-        saveNow(triggerCloudPush: false)
-        suppressCloudAutoPush = false
+        if targetStoreId == activeStoreId {
+            suppressCloudAutoPush = true
+            state.account.storeName = trimmed
+            saveNow(triggerCloudPush: false)
+            suppressCloudAutoPush = false
+        }
         return (true, "门店名称已更新")
     }
 
-    func cloudListMembers() async -> (ok: Bool, message: String, members: [CloudMember]) {
-        guard hasCloudPermission("memberManage") else { return (false, "无权查看成员列表", []) }
-        let res = await cloudPost(action: "listMembers")
+    /// 品牌改名（仅总账号）
+    func cloudRenameBrand(name: String) async -> (ok: Bool, message: String) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可修改品牌名称") }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "品牌名称不能为空") }
+        let res = await cloudPost(action: "renameBrand", body: ["name": trimmed])
+        guard res.ok else { return (false, res.error) }
+        if var brand = cloudBrand {
+            brand.name = trimmed
+            cloudBrand = brand
+        }
+        var cfg = cloudConfig
+        cfg.brandName = trimmed
+        saveCloudConfig(cfg)
+        persistCloudSessionCache()
+        showToast("品牌名称已更新")
+        return (true, "品牌名称已更新")
+    }
+
+    /// 软删除门店（仅总账号，需输入店名确认；30 天内可恢复，服务端校验）
+    func cloudDeleteStore(storeId: String, confirmName: String) async -> (ok: Bool, message: String) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可删除门店") }
+        let res = await cloudPost(action: "deleteStore", body: [
+            "storeId": storeId,
+            "confirmName": confirmName.trimmingCharacters(in: .whitespacesAndNewlines)
+        ])
+        guard res.ok else { return (false, res.error) }
+        cloudStores.removeAll { $0.storeId == storeId }
+        persistCloudSessionCache()
+        _ = await cloudListMyStores()
+        if storeId == activeStoreId || storeId == currentCloudStoreId {
+            _ = await cloudRefreshSession()
+        }
+        showToast("门店已删除，可在「已删除门店」中恢复")
+        return (true, "门店已删除")
+    }
+
+    func cloudListDeletedStores() async -> (ok: Bool, message: String, stores: [CloudStoreInfo]) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可查看已删除门店", []) }
+        let res = await cloudPost(action: "listDeletedStores")
         guard res.ok else { return (false, res.error, []) }
-        return (true, "ok", parseCloudMembers(res.json["members"] as? [[String: Any]]))
+        let raw = (res.json["stores"] as? [[String: Any]])
+            ?? (res.json["deletedStores"] as? [[String: Any]]) ?? []
+        return (true, "ok", raw.compactMap { parseCloudStore($0) })
+    }
+
+    func cloudRestoreStore(storeId: String) async -> (ok: Bool, message: String) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可恢复门店") }
+        let res = await cloudPost(action: "restoreStore", body: ["storeId": storeId])
+        guard res.ok else { return (false, res.error) }
+        _ = await cloudListMyStores()
+        showToast("门店已恢复")
+        return (true, "门店已恢复")
+    }
+
+    /// 审计日志（仅总账号，分页）
+    func cloudListAuditLogs(limit: Int = 50, offset: Int = 0) async -> (ok: Bool, message: String, logs: [CloudAuditLog], hasMore: Bool) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可查看审计日志", [], false) }
+        let res = await cloudPost(action: "listAuditLogs", body: [
+            "limit": limit,
+            "offset": offset
+        ])
+        guard res.ok else { return (false, res.error, [], false) }
+        let raw = (res.json["logs"] as? [[String: Any]])
+            ?? (res.json["auditLogs"] as? [[String: Any]])
+            ?? (res.json["items"] as? [[String: Any]]) ?? []
+        let logs: [CloudAuditLog] = raw.enumerated().compactMap { idx, item in
+            let detailText: String?
+            if let d = item["detail"] as? String {
+                detailText = d
+            } else if let d = item["detail"] as? [String: Any],
+                      JSONSerialization.isValidJSONObject(d),
+                      let data = try? JSONSerialization.data(withJSONObject: d) {
+                detailText = String(data: data, encoding: .utf8)
+            } else {
+                detailText = nil
+            }
+            return CloudAuditLog(
+                id: (item["id"] as? String) ?? (item["_id"] as? String) ?? "audit_\(offset + idx)",
+                actorName: (item["actorName"] as? String) ?? "未知操作人",
+                action: (item["action"] as? String) ?? "",
+                target: item["target"] as? String,
+                storeId: item["storeId"] as? String,
+                storeName: item["storeName"] as? String,
+                detail: detailText,
+                createdAt: item["createdAt"] as? String
+            )
+        }
+        let hasMore = (res.json["hasMore"] as? Bool) ?? (logs.count >= limit)
+        return (true, "ok", logs, hasMore)
+    }
+
+    /// 成员列表跟随指定店（默认当前店）：只含该店成员 + 总账号行
+    func cloudListMembers(storeId: String? = nil) async -> (ok: Bool, message: String, members: [CloudMember]) {
+        guard hasCloudPermission("memberManage") else { return (false, "无权查看成员列表", []) }
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "缺少门店（STORE_REQUIRED）", []) }
+        let res = await cloudPost(action: "listMembers", body: ["storeId": targetStoreId])
+        guard res.ok else { return (false, res.error, []) }
+        return (true, "ok", parseCloudMembers(res.json["members"] as? [[String: Any]], fallbackStoreId: targetStoreId))
     }
 
     func cloudListBrandMembers() async -> (ok: Bool, message: String, members: [CloudMember]) {
-        guard hasCloudPermission("brandManage") else { return (false, "仅总账号可查看品牌全部成员", []) }
+        guard isCloudBrandOwner else { return (false, "仅总账号可查看品牌全部成员", []) }
         let res = await cloudPost(action: "listBrandMembers")
-        guard res.ok else { return (false, res.error, []) }
-        return (true, "ok", parseCloudMembers(res.json["members"] as? [[String: Any]]))
+        if res.ok {
+            return (true, "ok", parseCloudMembers(res.json["members"] as? [[String: Any]]))
+        }
+        // 服务端若已下线 listBrandMembers，回退当前店成员（转移总账号候选）
+        let fallback = await cloudListMembers()
+        return fallback.ok ? fallback : (false, res.error, [])
     }
 
-    private func parseCloudMembers(_ raw: [[String: Any]]?) -> [CloudMember] {
+    private func parseCloudMembers(_ raw: [[String: Any]]?, fallbackStoreId: String? = nil) -> [CloudMember] {
         guard let raw else { return [] }
+        let normalizedFallback = fallbackStoreId?.trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.compactMap { item in
             guard let userId = item["userId"] as? String,
                   let username = item["username"] as? String else { return nil }
             var overrides: [String: Bool]? = nil
+            var permList: [String]? = nil
             if let rawOv = item["permissions"] as? [String: Any], !rawOv.isEmpty {
                 var parsed: [String: Bool] = [:]
                 for (k, v) in rawOv {
@@ -1079,7 +1374,15 @@ extension ShopStore {
                     }
                 }
                 if !parsed.isEmpty { overrides = parsed }
+            } else if let rawList = item["permissions"] as? [String], !rawList.isEmpty {
+                permList = rawList
             }
+            let rawStoreId = (item["storeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedStoreId: String? = {
+                if let s = rawStoreId, !s.isEmpty { return s }
+                if let fb = normalizedFallback, !fb.isEmpty { return fb }
+                return nil
+            }()
             return CloudMember(
                 userId: userId,
                 username: username,
@@ -1088,8 +1391,11 @@ extension ShopStore {
                 active: (item["active"] as? Bool) ?? true,
                 scopeType: item["scopeType"] as? String,
                 scopeId: item["scopeId"] as? String,
+                storeId: resolvedStoreId,
                 storeName: item["storeName"] as? String,
                 permissionOverrides: overrides,
+                permissionList: permList,
+                accountActive: item["accountActive"] as? Bool,
                 createdAt: item["createdAt"] as? String
             )
         }
@@ -1103,19 +1409,42 @@ extension ShopStore {
         storeId: String? = nil
     ) async -> (ok: Bool, message: String) {
         guard hasCloudPermission("memberManage") else { return (false, "无权新增成员") }
-        var body: [String: Any] = [
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "请选择成员所属门店（STORE_REQUIRED）") }
+        let body: [String: Any] = [
             "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password,
             "displayName": displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-            "role": role
+            "role": role,
+            "storeId": targetStoreId
         ]
-        if let storeId, !storeId.isEmpty {
-            body["storeId"] = storeId
-        }
         let res = await cloudPost(action: "createMember", body: body)
         return (res.ok, res.ok ? "已创建成员账号" : res.error)
     }
 
+    /// 已有账号加店
+    func cloudAddMembership(
+        username: String,
+        storeId: String? = nil,
+        role: String,
+        permissionOverrides: [String: Bool]? = nil
+    ) async -> (ok: Bool, message: String) {
+        guard hasCloudPermission("memberManage") else { return (false, "无权添加成员到门店") }
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "请选择门店（STORE_REQUIRED）") }
+        var body: [String: Any] = [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "storeId": targetStoreId,
+            "role": role
+        ]
+        if let permissionOverrides, !permissionOverrides.isEmpty {
+            body["permissions"] = permissionOverrides
+        }
+        let res = await cloudPost(action: "addMembership", body: body)
+        return (res.ok, res.ok ? "已将账号加入门店" : res.error)
+    }
+
+    /// 改角色/权限/按店停用/改密：targetUserId + storeId 必带
     func cloudUpdateMember(
         userId: String,
         displayName: String? = nil,
@@ -1126,15 +1455,62 @@ extension ShopStore {
         permissionOverrides: [String: Bool]? = nil
     ) async -> (ok: Bool, message: String) {
         guard hasCloudPermission("memberManage") else { return (false, "无权修改成员") }
-        var body: [String: Any] = ["userId": userId]
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "缺少门店（STORE_REQUIRED）") }
+        var body: [String: Any] = [
+            "targetUserId": userId,
+            "userId": userId,
+            "storeId": targetStoreId
+        ]
         if let displayName { body["displayName"] = displayName }
         if let role { body["role"] = role }
         if let active { body["active"] = active }
         if let password, !password.isEmpty { body["password"] = password }
-        if let storeId, !storeId.isEmpty { body["storeId"] = storeId }
         if let permissionOverrides { body["permissions"] = permissionOverrides }
         let res = await cloudPost(action: "updateMember", body: body)
         return (res.ok, res.ok ? "已更新成员" : res.error)
+    }
+
+    /// 移出本店（只解除本店关系，不停用账号）
+    func cloudRemoveMemberFromStore(userId: String, storeId: String? = nil) async -> (ok: Bool, message: String) {
+        guard hasCloudPermission("memberManage") else { return (false, "无权移出成员") }
+        let targetStoreId = resolveStoreId(storeId)
+        guard !targetStoreId.isEmpty else { return (false, "缺少门店（STORE_REQUIRED）") }
+        let res = await cloudPost(action: "removeMemberFromStore", body: [
+            "userId": userId,
+            "storeId": targetStoreId
+        ])
+        return (res.ok, res.ok ? "已移出本店" : res.error)
+    }
+
+    /// 调店：从 fromStoreId 移到 toStoreId（role 不传则服务端沿用/默认）
+    func cloudTransferMemberStore(
+        userId: String,
+        fromStoreId: String? = nil,
+        toStoreId: String,
+        role: String? = nil
+    ) async -> (ok: Bool, message: String) {
+        guard hasCloudPermission("memberManage") else { return (false, "无权调动成员") }
+        let fromId = resolveStoreId(fromStoreId)
+        guard !fromId.isEmpty, !toStoreId.isEmpty else { return (false, "缺少门店（STORE_REQUIRED）") }
+        var body: [String: Any] = [
+            "userId": userId,
+            "fromStoreId": fromId,
+            "toStoreId": toStoreId
+        ]
+        if let role, !role.isEmpty { body["role"] = role }
+        let res = await cloudPost(action: "transferMemberStore", body: body)
+        return (res.ok, res.ok ? "已调店" : res.error)
+    }
+
+    /// 全局停用/启用账号（与按店停用、移出本店分开）
+    func cloudDisableAccount(userId: String, active: Bool) async -> (ok: Bool, message: String) {
+        guard isCloudBrandOwner else { return (false, "仅总账号可停用或启用账号") }
+        let res = await cloudPost(action: "disableAccount", body: [
+            "userId": userId,
+            "active": active
+        ])
+        return (res.ok, res.ok ? (active ? "账号已启用" : "账号已停用") : res.error)
     }
 
     func cloudTransferBrandOwner(targetUserId: String, password: String) async -> (ok: Bool, message: String) {
@@ -1144,8 +1520,9 @@ extension ShopStore {
         guard !password.isEmpty else { return (false, "请输入当前账号密码确认身份") }
         cloudSyncBusy = true
         defer { cloudSyncBusy = false }
+        // 服务端读 toUserId（旧字段 targetUserId 服务端不认，已核对）
         let res = await cloudPost(action: "transferBrandOwner", body: [
-            "targetUserId": target,
+            "toUserId": target,
             "password": password
         ])
         guard res.ok else { return (false, res.error) }
@@ -1988,10 +2365,12 @@ extension ShopStore {
     }
 
     @discardableResult
-    func cloudIncrementalPull(silent: Bool = false, preferRemote: Bool = false) async -> (ok: Bool, mode: String, message: String) {
+    func cloudIncrementalPull(silent: Bool = false, preferRemote: Bool = false, isStoreMismatchRetry: Bool = false) async -> (ok: Bool, mode: String, message: String) {
         guard isCloudSignedIn else { return (false, "incremental", "请先登录门店云账号") }
         await acquireCloudSyncGate()
-        defer { releaseCloudSyncGate() }
+        var gateReleased = false
+        defer { if !gateReleased { releaseCloudSyncGate() } }
+        let syncStoreId = currentCloudStoreId
         if !preferRemote { healStoredSettingsConflicts() }
 
         var brandSinceRev = preferRemote ? 0 : (cloudConfig.brandRev ?? 0)
@@ -2031,6 +2410,7 @@ extension ShopStore {
         while (hasMoreBrand || hasMoreStore) && guardPages < 50 {
             guardPages += 1
             var body: [String: Any] = [
+                "storeId": syncStoreId,
                 "brandSinceRev": brandSinceRev,
                 "storeSinceRev": storeSinceRev,
                 "limit": Self.syncPullBatchSize
@@ -2046,8 +2426,31 @@ extension ShopStore {
 
             let res = await cloudPost(action: "syncPull", body: body)
             guard res.ok else {
+                // STORE_MISMATCH：自动 switchStore 对齐服务端当前店后重试一次
+                if !isStoreMismatchRetry, let serverId = storeMismatchServerId(res), serverId != activeStoreId {
+                    gateReleased = true
+                    releaseCloudSyncGate()
+                    let switched = await cloudSwitchStore(storeId: serverId, skipPendingPush: true)
+                    if switched.ok {
+                        return await cloudIncrementalPull(silent: silent, preferRemote: preferRemote, isStoreMismatchRetry: true)
+                    }
+                    return (false, "incremental", switched.message)
+                }
                 if !silent { showToast("增量拉取失败：\(res.error)", isError: true) }
                 return (false, "incremental", res.error)
+            }
+            // 拉取响应 storeId 与本地沙盒不一致：拒绝合并，禁止串店
+            if let respStoreId = res.json["storeId"] as? String, !respStoreId.isEmpty, respStoreId != activeStoreId {
+                if !isStoreMismatchRetry {
+                    gateReleased = true
+                    releaseCloudSyncGate()
+                    let switched = await cloudSwitchStore(storeId: respStoreId, skipPendingPush: true)
+                    if switched.ok {
+                        return await cloudIncrementalPull(silent: silent, preferRemote: preferRemote, isStoreMismatchRetry: true)
+                    }
+                    return (false, "incremental", switched.message)
+                }
+                return (false, "incremental", "拉取门店与本地不一致，已拒绝合并")
             }
 
             if let role = res.json["role"] as? String, !role.isEmpty {
@@ -2165,11 +2568,13 @@ extension ShopStore {
     }
 
     @discardableResult
-    func cloudIncrementalPush(silent: Bool = false, force: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
+    func cloudIncrementalPush(silent: Bool = false, force: Bool = false, isStoreMismatchRetry: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
         guard isCloudSignedIn else { return (false, "incremental", 0, 0, "请先登录门店云账号") }
         guard !isCloudReadOnly else { return (false, "incremental", 0, 0, "当前为只读账号，无法推送数据") }
         await acquireCloudSyncGate()
-        defer { releaseCloudSyncGate() }
+        var gateReleased = false
+        defer { if !gateReleased { releaseCloudSyncGate() } }
+        let syncStoreId = currentCloudStoreId
         if !force { healStoredSettingsConflicts() }
         guard let currentPayload = buildCloudPayload() else {
             return (false, "incremental", 0, 0, "序列化门店数据失败")
@@ -2225,6 +2630,7 @@ extension ShopStore {
             }
 
             var res = await cloudPost(action: "syncPush", body: [
+                "storeId": syncStoreId,
                 "clientId": clientId,
                 "changes": batch
             ])
@@ -2233,11 +2639,24 @@ extension ShopStore {
                 guard !res.ok && (res.json["code"] as? String) == "SYNC_BUSY" else { break }
                 try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
                 res = await cloudPost(action: "syncPush", body: [
+                    "storeId": syncStoreId,
                     "clientId": clientId,
                     "changes": batch
                 ])
             }
             guard res.ok else {
+                // STORE_MISMATCH 且尚未应用任何批次：对齐服务端当前店后整批重试一次
+                // （已应用过批次时不自动切店，避免本地沙盒与已推送数据错位）
+                if !isStoreMismatchRetry, totalApplied == 0,
+                   let serverId = storeMismatchServerId(res), serverId != activeStoreId {
+                    gateReleased = true
+                    releaseCloudSyncGate()
+                    let switched = await cloudSwitchStore(storeId: serverId, skipPendingPush: true)
+                    if switched.ok {
+                        return await cloudIncrementalPush(silent: silent, force: force, isStoreMismatchRetry: true)
+                    }
+                    return (false, "incremental", 0, 0, switched.message)
+                }
                 if totalApplied > 0 {
                     saveCloudBaseline(payload: nextBaseline, itemRevs: nextRevs)
                 }
@@ -2258,6 +2677,15 @@ extension ShopStore {
                 return (false, "incremental", totalApplied, totalConflicts, res.error)
             }
 
+            // 推送响应 storeId 与本地沙盒不一致：不更新基线，保留待推送并报错（防串店基线污染）
+            if let respStoreId = res.json["storeId"] as? String, !respStoreId.isEmpty, respStoreId != activeStoreId {
+                var cfg = cloudConfig
+                cfg.pendingPush = true
+                cfg.lastPushError = "推送门店与本地不一致，已保留待推送"
+                saveCloudConfig(cfg)
+                if !silent { showToast("推送门店与本地不一致，已保留待推送，请切换门店后重试", isError: true) }
+                return (false, "incremental", totalApplied, totalConflicts, "推送门店与本地不一致")
+            }
             let appliedList = (res.json["applied"] as? [[String: Any]]) ?? []
             for a in appliedList {
                 guard let et = a["entityType"] as? String,
@@ -2297,6 +2725,7 @@ extension ShopStore {
                 }
                 if !healable.isEmpty {
                     var retryRes = await cloudPost(action: "syncPush", body: [
+                        "storeId": syncStoreId,
                         "clientId": clientId,
                         "changes": healable
                     ])
@@ -2305,6 +2734,7 @@ extension ShopStore {
                         guard !retryRes.ok && (retryRes.json["code"] as? String) == "SYNC_BUSY" else { break }
                         try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
                         retryRes = await cloudPost(action: "syncPush", body: [
+                            "storeId": syncStoreId,
                             "clientId": clientId,
                             "changes": healable
                         ])

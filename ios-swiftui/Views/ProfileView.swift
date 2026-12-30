@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ProfileView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(AppTheme.cardOpacityStorageKey) private var storedCardOpacity: Double = 0
 
     @State private var showAccountSheet = false
     @State private var showPrinterSheet = false
@@ -51,6 +52,162 @@ struct ProfileView: View {
         (hex: "#4A433D", color: Color(red: 0.290, green: 0.263, blue: 0.239), label: "焙茶灰")
     ]
 
+    private var signedInAccountRow: some View {
+        let userName = store.state.account.userName.isEmpty
+            ? (store.cloudUser?.displayName ?? "店长")
+            : store.state.account.userName
+        let roleLabel = store.cloudUser?.roleLabel
+            ?? (store.state.account.role.isEmpty ? "店长" : store.state.account.role)
+        let accountText = store.cloudUser?.username
+            ?? (store.state.account.phone.isEmpty ? "未绑定" : store.state.account.phone)
+        let brandColor = AppTheme.brand(for: scheme)
+
+        return HStack(spacing: 12) {
+            Button {
+                showAccountSheet = true
+            } label: {
+                HStack(spacing: 14) {
+                    AccountAvatarView(
+                        avatarRaw: store.state.account.avatar,
+                        fallbackName: store.state.account.userName,
+                        size: 56
+                    )
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text(userName)
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(roleLabel)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(brandColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(brandColor.opacity(0.14), in: Capsule())
+                        }
+                        Text("当前门店：\(store.currentCloudStoreName)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("账号：\(accountText)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let offlineMsg = store.cloudOfflineBanner {
+                offlineBadgeButton(offlineMsg)
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func offlineBadgeButton(_ offlineMsg: String) -> some View {
+        let warningColor = AppTheme.statusWarning(for: scheme)
+        return Button {
+            store.showToast(offlineMsg, isError: false)
+        } label: {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(warningColor)
+                .frame(width: 28, height: 28)
+                .background(warningColor.opacity(0.22), in: Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(warningColor.opacity(0.35), lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(offlineMsg)
+    }
+
+    private var storeSwitcherRow: some View {
+        Menu {
+            ForEach(store.availableCloudStores) { s in
+                Button {
+                    guard s.storeId != store.cloudStore?.storeId else { return }
+                    Task { _ = await store.cloudSwitchStore(storeId: s.storeId) }
+                } label: {
+                    if s.storeId == store.cloudStore?.storeId {
+                        Label(s.name, systemImage: "checkmark")
+                    } else {
+                        Text(s.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                rowIcon("arrow.left.arrow.right", color: .teal)
+                Text("切换门店")
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                if store.cloudSyncBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Text(store.currentCloudStoreName)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .disabled(store.cloudSyncBusy)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+        .accessibilityLabel("切换门店，当前\(store.currentCloudStoreName)")
+    }
+
+    private func accountSection(hasCustomBg: Bool) -> some View {
+        Section {
+            if store.isCloudSignedIn {
+                signedInAccountRow
+                if store.availableCloudStores.count > 1 {
+                    storeSwitcherRow
+                }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "person.circle")
+                        .font(.system(size: 44))
+                        .foregroundStyle(.secondary)
+                    VStack(spacing: 4) {
+                        Text("当前未登录")
+                            .font(.headline)
+                        Text("登录后可显示门店与员工身份，便于交接班管理。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button {
+                        store.offlineGuestMode = false
+                    } label: {
+                        Text("立即登录 / 绑定门店")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+        }
+        .adaptiveRowBackground(hasCustomBg)
+    }
+
     var body: some View {
         let hasCustomBg = !store.state.settings.customBg.isEmpty
         let isReadOnlyLocked = store.isCloudSignedIn && !store.isCloudOwner
@@ -58,98 +215,7 @@ struct ProfileView: View {
         NavigationStack {
             List {
                 // 账号卡片
-                Section {
-                    if store.isCloudSignedIn {
-                        HStack(spacing: 12) {
-                            Button {
-                                showAccountSheet = true
-                            } label: {
-                                HStack(spacing: 14) {
-                                    AccountAvatarView(
-                                        avatarRaw: store.state.account.avatar,
-                                        fallbackName: store.state.account.userName,
-                                        size: 56
-                                    )
-
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 8) {
-                                            Text(store.state.account.userName.isEmpty ? (store.cloudUser?.displayName ?? "店长") : store.state.account.userName)
-                                                .font(.headline.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(store.cloudUser?.roleLabel ?? (store.state.account.role.isEmpty ? "店长" : store.state.account.role))
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 2)
-                                                .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
-                                        }
-                                        Text(store.cloudStore?.name ?? store.state.account.storeName)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        Text("账号：\(store.cloudUser?.username ?? (store.state.account.phone.isEmpty ? "未绑定" : store.state.account.phone))")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if let offlineMsg = store.cloudOfflineBanner {
-                                Button {
-                                    store.showToast(offlineMsg, isError: false)
-                                } label: {
-                                    Image(systemName: "wifi.slash")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(AppTheme.statusWarning(for: scheme))
-                                        .frame(width: 28, height: 28)
-                                        .background(AppTheme.statusWarning(for: scheme).opacity(0.22), in: Circle())
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(AppTheme.statusWarning(for: scheme).opacity(0.35), lineWidth: 0.75)
-                                        )
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel(offlineMsg)
-                            }
-
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
-                    } else {
-                        VStack(spacing: 12) {
-                            Image(systemName: "person.circle")
-                                .font(.system(size: 44))
-                                .foregroundStyle(.secondary)
-                            VStack(spacing: 4) {
-                                Text("当前未登录")
-                                    .font(.headline)
-                                Text("登录后可显示门店与员工身份，便于交接班管理。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            Button {
-                                store.offlineGuestMode = false
-                            } label: {
-                                Text("立即登录 / 绑定门店")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                    }
-                }
-                .adaptiveRowBackground(hasCustomBg)
+                accountSection(hasCustomBg: hasCustomBg)
 
                 // 门店数据概览
                 Section {
@@ -167,7 +233,7 @@ struct ProfileView: View {
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 常规与外观
-                Section("常规与外观") {
+                Section {
                     LabeledContent {
                         Picker("", selection: Binding(
                             get: { store.state.settings.themeMode },
@@ -233,6 +299,38 @@ struct ProfileView: View {
                         }
                     }
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+
+                    if hasCustomBg {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                rowIcon("circle.lefthalf.filled", color: .cyan)
+                                Text("卡片背景不透明度")
+                                Spacer(minLength: 4)
+                                Text("\(Int(round(AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) * 100)))%")
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                if storedCardOpacity >= 0.40 {
+                                    Button("默认") {
+                                        storedCardOpacity = 0
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) },
+                                    set: { storedCardOpacity = $0 }
+                                ),
+                                in: 0.45...0.95,
+                                step: 0.05
+                            )
+                            .padding(.leading, 40)
+                        }
+                        .padding(.vertical, 2)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+                    }
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
@@ -315,11 +413,13 @@ struct ProfileView: View {
                     }
                     .padding(.vertical, 2)
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+                } header: {
+                    AdaptiveSectionHeader(title: "常规与外观", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 分类设置
-                Section("分类设置") {
+                Section {
                     menuRow(icon: "book.closed", color: .brown, title: "配方设置 · 分类管理") {
                         activeCategoryDomain = CategoryDomainSheet(domain: .recipe, title: "配方分类管理")
                     }
@@ -334,27 +434,31 @@ struct ProfileView: View {
                             icon: "shippingbox.and.arrow.backward",
                             color: .cyan,
                             title: "总部物料库",
-                            subtitle: "已维护 \((store.state.materialCatalog ?? []).count) 项标准物料"
+                            subtitle: "已维护 \((store.state.materialCatalog ?? []).count) 项 · 修改对全店生效"
                         ) {
                             showMaterialCatalogSheet = true
                         }
                     }
+                } header: {
+                    AdaptiveSectionHeader(title: "分类设置", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 打印与 AI
-                Section("打印与 AI") {
+                Section {
                     menuRow(icon: "printer", color: .blue, title: "飞鹅云标签打印") {
                         showPrinterSheet = true
                     }
                     menuRow(icon: "sparkles", color: .purple, title: "AI 助手与模型") {
                         showAISettingsSheet = true
                     }
+                } header: {
+                    AdaptiveSectionHeader(title: "打印与 AI", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 数据管理
-                Section("数据管理") {
+                Section {
                     if store.isCloudSignedIn {
                         let lastSync = formatShortSyncTime(store.cloudConfig.lastSyncAt)
                         let hasConflict = (store.cloudConfig.conflictVersion ?? 0) > 0
@@ -506,6 +610,8 @@ struct ProfileView: View {
                         importMode = .replace
                         showImporter = true
                     }
+                } header: {
+                    AdaptiveSectionHeader(title: "数据管理", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -528,13 +634,15 @@ struct ProfileView: View {
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 关于
-                Section("关于") {
+                Section {
                     menuRow(icon: "arrow.triangle.2.circlepath", color: .mint, title: "检查新版本") {
                         showUpdateSheet = true
                     }
                     menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
                         showAbout = true
                     }
+                } header: {
+                    AdaptiveSectionHeader(title: "关于", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
             }
@@ -862,6 +970,11 @@ private struct MaterialCatalogManagerSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Label(store.brandDataEditNotice, systemImage: "building.2")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Section("新增总部标准物料") {
                     TextField("物料名称 *", text: $name)
                     Picker("分类", selection: $category) {

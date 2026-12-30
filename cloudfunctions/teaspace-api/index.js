@@ -4,8 +4,9 @@
  * 依赖要求：
  * 1. @cloudbase/node-sdk 4.x
  * 2. 云函数配置 -> 环境变量 -> 开启「API Key 设置」（自动注入 CLOUDBASE_APIKEY）
- * 3. 文档型数据库（PostgreSQL / pgdoc）需提前创建 8 个集合：
- *    brands, stores, users, memberships, sessions, store_items, email_codes, user_ai_messages, auth_rate_limits
+ * 3. 文档型数据库（PostgreSQL / pgdoc）需提前创建集合：
+ *    brands, stores, users, memberships, sessions, store_items, email_codes, user_ai_messages, auth_rate_limits,
+ *    audit_logs（审计日志；未创建时审计写入 fail-open 打日志，部署时必须建集合+索引）
  *
  * 推荐唯一/普通索引：
  * - brands:       uniq_brandId (brandId 唯一)
@@ -15,6 +16,7 @@
  * - sessions:     uniq_tokenHash (tokenHash 唯一), idx_userId (userId 普通)
  * - store_items:  uniq_item (storeId + entityType + itemId 唯一), idx_store_rev (storeId + rev 普通)
  * - auth_rate_limits: uniq_key (key 唯一) —— 登录/注册限流依赖，部署前必须创建集合与索引
+ * - audit_logs:       idx_brand_created (brandId + createdAt 普通), idx_store_created (storeId + createdAt 普通)
  *
  * 数据分层（B1 单份品牌主数据 + 双游标增量同步）：
  * - brand 作用域（虚拟 storeId = brand_<brandId>）：recipe, sopDoc, brand_settings
@@ -46,7 +48,8 @@ const COLLECTIONS = [
   'store_items',
   'email_codes',
   'user_ai_messages',
-  'auth_rate_limits'
+  'auth_rate_limits',
+  'audit_logs'
 ];
 
 const MAX_AVATAR_LEN = 260 * 1024; // ~195KB JPEG base64
@@ -237,20 +240,31 @@ function sanitizePermissionOverrides(raw) {
   return clean;
 }
 
+function isBrandOwnerAuth(auth) {
+  return Boolean(auth && auth.role === 'brand_owner');
+}
+
 function validatePermissionOverridesForActor(auth, overrides, targetScopeType = 'store') {
   const clean = sanitizePermissionOverrides(overrides);
   if (targetScopeType === 'brand') {
     return { error: '品牌总账号权限不可通过个人覆盖修改', statusCode: 400 };
   }
-  const isBrandAdmin = hasPermission(auth, 'brandManage');
-  if (!isBrandAdmin) {
-    for (const [k, v] of Object.entries(clean)) {
-      if (BRAND_SCOPED_PERMISSIONS.has(k)) {
+  // 品牌级权限只随 brand_owner 角色存在，任何人都不能通过个人覆盖
+  // 授予单店成员（此前总账号可覆盖授予 brandManage，被授者可凭此
+  // 转让总账号接管品牌）。设为 false 仅用于清理存量覆盖，允许总账号执行。
+  const isBrandAdmin = isBrandOwnerAuth(auth);
+  for (const [k, v] of Object.entries(clean)) {
+    if (BRAND_SCOPED_PERMISSIONS.has(k)) {
+      if (v === true) {
+        return { error: `品牌级权限（${k}）不可通过个人覆盖授予单店成员，仅品牌总账号角色拥有`, statusCode: 403 };
+      }
+      if (!isBrandAdmin) {
         return { error: `权限不足：单店店长不能授权或修改品牌级权限（${k}）`, statusCode: 403 };
       }
-      if (v === true && !hasPermission(auth, k)) {
-        return { error: `权限不足：不能授予自己未拥有的权限（${k}）`, statusCode: 403 };
-      }
+      continue;
+    }
+    if (!isBrandAdmin && v === true && !hasPermission(auth, k)) {
+      return { error: `权限不足：不能授予自己未拥有的权限（${k}）`, statusCode: 403 };
     }
   }
   return { ok: true, clean };
@@ -260,6 +274,9 @@ function computeEffectivePermissions(role, overrides) {
   const set = new Set(ROLE_PERMISSIONS[role] || []);
   const ov = sanitizePermissionOverrides(overrides);
   for (const [k, v] of Object.entries(ov)) {
+    // 存量覆盖里的品牌级 true 对非 brand_owner 一律不生效，
+    // 部署后历史误授立即失效，无需先清理数据库。
+    if (v === true && role !== 'brand_owner' && BRAND_SCOPED_PERMISSIONS.has(k)) continue;
     if (v === true) set.add(k);
     else set.delete(k);
   }
@@ -564,12 +581,19 @@ function sanitizeBrand(doc) {
   };
 }
 
+function isStoreDeleted(doc) {
+  return Boolean(doc && doc.deletedAt);
+}
+function isStoreUsable(doc) {
+  return Boolean(doc) && !doc.deletedAt && doc.status !== 'archived';
+}
 function sanitizeStore(doc) {
   return {
     storeId: doc.storeId,
     brandId: doc.brandId || '',
     name: doc.name || '未命名门店',
     status: doc.status === 'archived' ? 'archived' : 'active',
+    deletedAt: doc.deletedAt || '',
     dataVersion: Number(doc.dataVersion || 0),
     createdAt: doc.createdAt || '',
     updatedAt: doc.updatedAt || ''
@@ -589,6 +613,7 @@ function sanitizeUser(doc, extra = {}) {
     email: doc.email || '',
     emailVerified: Boolean(doc.emailVerified),
     active: doc.active !== false,
+    lastStoreId: doc.lastStoreId || '',
     createdAt: doc.createdAt || '',
     updatedAt: doc.updatedAt || ''
   };
@@ -653,6 +678,79 @@ function parseInput(event) {
   return data;
 }
 
+// ===== 门店隔离定版：审计 / 会话吊销 / 上次门店 =====
+// audit_logs 集合未创建时 fail-open 打日志，不阻断主流程；部署必须建集合+索引。
+async function writeAuditLog(auth, action, targetType, targetId, storeId, detail) {
+  try {
+    await db.collection('audit_logs').add({
+      brandId: auth && auth.brand ? auth.brand.brandId : '',
+      actorId: auth && auth.user ? auth.user.userId : '',
+      actorName: auth && auth.user ? (auth.user.displayName || auth.user.username || '') : '',
+      action: String(action || ''),
+      targetType: String(targetType || ''),
+      targetId: String(targetId || ''),
+      storeId: String(storeId || ''),
+      detail: detail && typeof detail === 'object' ? detail : { note: String(detail || '') },
+      createdAt: nowIso()
+    });
+  } catch (err) {
+    console.error('[teaspace-api] audit log write failed (fail-open, 请确认 audit_logs 集合与索引已创建):',
+      err && err.message ? err.message : err);
+  }
+}
+
+async function revokeUserSessions(userId, exceptTokenHash) {
+  try {
+    if (!exceptTokenHash) {
+      await db.collection('sessions').where({ userId }).remove();
+      return;
+    }
+    const res = await db.collection('sessions').where({ userId }).limit(200).get();
+    for (const sess of (res.data || [])) {
+      if (sess.tokenHash !== exceptTokenHash && sess._id) {
+        await db.collection('sessions').doc(sess._id).remove().catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.error('[teaspace-api] revoke sessions failed:', err && err.message ? err.message : err);
+  }
+}
+
+async function rememberLastStore(user, storeId) {
+  if (!user || !user._id || !storeId) return;
+  if (user.lastStoreId === storeId && user.storeId === storeId) return;
+  user.lastStoreId = storeId;
+  user.storeId = storeId;
+  await db.collection('users').doc(user._id)
+    .update({ lastStoreId: storeId, storeId, updatedAt: nowIso() })
+    .catch((err) => console.error('[teaspace-api] rememberLastStore failed:', err && err.message ? err.message : err));
+}
+
+async function getBrandStores(brandId) {
+  const res = await db.collection('stores').where({ brandId }).limit(200).get();
+  return (res.data || []).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
+function memberRow(u, m, brandId, storeObj, fallbackStoreId, brandName) {
+  return {
+    ...sanitizeUser(u, {
+      brandId,
+      storeId: m.scopeType === 'store' ? m.scopeId : (fallbackStoreId || ''),
+      role: m.role
+    }),
+    accountActive: u.active !== false,
+    membershipId: m._id,
+    scopeType: m.scopeType,
+    scopeId: m.scopeId,
+    storeId: m.scopeType === 'store' ? m.scopeId : (fallbackStoreId || ''),
+    storeName: m.scopeType === 'store' ? (storeObj ? storeObj.name : '') : (brandName || ''),
+    isBrandOwner: m.scopeType === 'brand' && m.role === 'brand_owner',
+    permissions: sanitizePermissionOverrides(m.permissions),
+    effectivePermissions: computeEffectivePermissions(m.role, m.permissions),
+    membershipActive: m.active !== false
+  };
+}
+
 // 查询用户在品牌/门店体系下的有效上下文（memberships 为唯一权限源）
 async function resolveUserContext(user, preferredStoreId = '') {
   const memRes = await db.collection('memberships')
@@ -676,18 +774,16 @@ async function resolveUserContext(user, preferredStoreId = '') {
     activeBrandId = brandOwnerMem.scopeId;
     activeMembership = brandOwnerMem;
     effectiveRole = 'brand_owner';
-    const storesRes = await db.collection('stores')
-      .where({ brandId: activeBrandId })
-      .limit(200)
-      .get();
-    accessibleStores = (storesRes.data || []).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
-    const wanted = preferredStoreId || user.storeId || '';
-    const matched = accessibleStores.find((s) => s.storeId === wanted && s.status !== 'archived')
-      || accessibleStores.find((s) => s.status !== 'archived')
-      || accessibleStores[0]
+    const allStores = await getBrandStores(activeBrandId);
+    // 已软删除门店不进可访问列表（走 listDeletedStores）；停用店保留供总账号恢复
+    accessibleStores = allStores.filter((s) => !isStoreDeleted(s));
+    const wanted = preferredStoreId || user.lastStoreId || user.storeId || '';
+    // 停用/删除店不可进：上次门店不可用时自动落其他可用店
+    const matched = accessibleStores.find((s) => s.storeId === wanted && isStoreUsable(s))
+      || accessibleStores.find((s) => isStoreUsable(s))
       || null;
     if (!matched) {
-      return { error: '品牌下暂无可用门店', statusCode: 404 };
+      return { error: '品牌下暂无可用门店（门店已停用或删除）', statusCode: 404 };
     }
     activeStoreId = matched.storeId;
   } else {
@@ -695,14 +791,15 @@ async function resolveUserContext(user, preferredStoreId = '') {
     if (storeMems.length === 0) {
       return { error: '该账号暂无可访问的门店', statusCode: 403 };
     }
-    const wanted = preferredStoreId || user.storeId || '';
+    const wanted = preferredStoreId || user.lastStoreId || user.storeId || '';
     let chosenMem = storeMems.find((m) => m.scopeId === wanted) || storeMems[0];
 
     const storeDocs = [];
     for (const m of storeMems) {
       const sRes = await db.collection('stores').where({ storeId: m.scopeId }).limit(1).get();
       const sDoc = (sRes.data && sRes.data[0]) || null;
-      if (sDoc && sDoc.status !== 'archived') {
+      // 停用/软删除门店成员不可进；多店时自动落其他可用店
+      if (sDoc && isStoreUsable(sDoc)) {
         storeDocs.push({ store: sDoc, membership: m });
       }
     }
@@ -779,9 +876,19 @@ async function requireAuth(token) {
   if (!user || user.active === false) {
     return { error: '账号不存在或已被停用', statusCode: 403 };
   }
-  const ctx = await resolveUserContext(user, sess.activeStoreId || user.storeId || '');
+  const ctx = await resolveUserContext(user, sess.activeStoreId || user.lastStoreId || user.storeId || '');
   if (ctx.error) {
     return ctx;
+  }
+  // 会话门店已停用/删除/被移出时 resolve 已落其他可用店，同步会话与上次门店
+  if (ctx.store.storeId !== sess.activeStoreId) {
+    await db.collection('sessions').doc(sess._id).update({
+      activeBrandId: ctx.brand.brandId,
+      activeStoreId: ctx.store.storeId,
+      role: ctx.role
+    }).catch(() => {});
+    sess.activeStoreId = ctx.store.storeId;
+    await rememberLastStore(user, ctx.store.storeId);
   }
   return { session: sess, user, ...ctx };
 }
@@ -1093,7 +1200,10 @@ exports.main = async (event) => {
           'bindPrinter',
           'emailAuth',
           'userSync',
-          'cloudStorageBg'
+          'cloudStorageBg',
+          'storeIsolation',
+          'auditLogs',
+          'softDeleteStore'
         ],
         time: nowIso()
       }, 200, httpMode);
@@ -1159,6 +1269,7 @@ exports.main = async (event) => {
         username,
         displayName,
         role: 'brand_owner',
+        lastStoreId: storeId,
         passwordSalt: salt,
         passwordHash: hash,
         active: true,
@@ -1254,6 +1365,7 @@ exports.main = async (event) => {
       }
 
       const session = await createSession(user, ctx);
+      await rememberLastStore(user, ctx.store.storeId);
       return formatResponse({
         ok: true,
         token: session.token,
@@ -1422,6 +1534,7 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode);
       }
       const session = await createSession(user, ctx);
+      await rememberLastStore(user, ctx.store.storeId);
       return formatResponse({
         ok: true,
         token: session.token,
@@ -1734,15 +1847,22 @@ exports.main = async (event) => {
       if (!targetStore) {
         return formatResponse({ ok: false, error: '无权访问该门店或门店不存在' }, 403, httpMode);
       }
+      if (!isStoreUsable(targetStore)) {
+        return formatResponse({ ok: false, error: '该门店已停用或删除，不能切换进入' }, 403, httpMode);
+      }
       const nextCtx = await resolveUserContext(auth.user, targetStoreId);
       if (nextCtx.error) {
         return formatResponse({ ok: false, error: nextCtx.error }, nextCtx.statusCode, httpMode);
+      }
+      if (nextCtx.store.storeId !== targetStoreId) {
+        return formatResponse({ ok: false, error: '无权访问该门店或门店已停用' }, 403, httpMode);
       }
       await db.collection('sessions').doc(auth.session._id).update({
         activeBrandId: nextCtx.brand.brandId,
         activeStoreId: nextCtx.store.storeId,
         role: nextCtx.role
       });
+      await rememberLastStore(auth.user, nextCtx.store.storeId);
       return formatResponse({
         ok: true,
         brand: sanitizeBrand(nextCtx.brand),
@@ -1755,6 +1875,14 @@ exports.main = async (event) => {
 
     // 8. 双游标增量拉取（品牌主数据 + 当前门店数据）
     if (action === 'syncPull') {
+      const clientStoreId = String(input.storeId || '').trim();
+      if (clientStoreId && clientStoreId !== auth.store.storeId) {
+        return formatResponse({
+          ok: false, code: 'STORE_MISMATCH',
+          error: '客户端门店与登录会话门店不一致，请先切换门店对齐后再同步',
+          serverStoreId: auth.store.storeId, storeId: auth.store.storeId
+        }, 409, httpMode);
+      }
       const permErr = requirePermission(auth, 'dataRead', '权限不足：当前账号无数据读取权限');
       if (permErr) {
         return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
@@ -1805,10 +1933,19 @@ exports.main = async (event) => {
 
     // 9. 按权限校验的双作用域增量推送
     if (action === 'syncPush') {
+      const clientStoreId = String(input.storeId || '').trim();
+      if (clientStoreId && clientStoreId !== auth.store.storeId) {
+        return formatResponse({
+          ok: false, code: 'STORE_MISMATCH',
+          error: '客户端门店与登录会话门店不一致，请先切换门店对齐后再同步',
+          serverStoreId: auth.store.storeId, storeId: auth.store.storeId
+        }, 409, httpMode);
+      }
       const rawChanges = Array.isArray(input.changes) ? input.changes : [];
       if (rawChanges.length === 0) {
         return formatResponse({
           ok: true,
+          storeId: auth.store.storeId,
           brandRev: Number(auth.brand.dataVersion || 0),
           storeRev: Number(auth.store.dataVersion || 0),
           applied: [],
@@ -2076,6 +2213,7 @@ exports.main = async (event) => {
 
       return formatResponse({
         ok: true,
+        storeId: storeId,
         brandRev: nextBrandRev,
         storeRev: nextStoreRev,
         applied,
@@ -2285,9 +2423,8 @@ exports.main = async (event) => {
 
     // 12. 品牌总账号新建门店
     if (action === 'createStore') {
-      const permErr = requirePermission(auth, 'storeCreate', '权限不足：仅品牌总账号可新建门店');
-      if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可新建门店' }, 403, httpMode);
       }
       const name = String(input.name || input.storeName || '').trim();
       if (!name) {
@@ -2304,13 +2441,30 @@ exports.main = async (event) => {
         updatedAt: now
       };
       await db.collection('stores').add(storeDoc);
+      await writeAuditLog(auth, 'store.create', 'store', storeDoc.storeId, storeDoc.storeId, { name });
+      return formatResponse({ ok: true, store: sanitizeStore(storeDoc) }, 200, httpMode);
+    }
+
+    // 12b. 修改品牌名称（仅总账号）
+    if (action === 'renameBrand') {
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可修改品牌名称' }, 403, httpMode);
+      }
+      const name = String(input.name || input.brandName || '').trim().slice(0, 60);
+      if (!name) {
+        return formatResponse({ ok: false, error: '品牌名称不能为空' }, 400, httpMode);
+      }
+      const now = nowIso();
+      const fromName = auth.brand.name || '';
+      await db.collection('brands').doc(auth.brand._id).update({ name, updatedAt: now });
+      await writeAuditLog(auth, 'brand.rename', 'brand', auth.brand.brandId, auth.store.storeId, { from: fromName, to: name });
       return formatResponse({
         ok: true,
-        store: sanitizeStore(storeDoc)
+        brand: sanitizeBrand({ ...auth.brand, name, updatedAt: now })
       }, 200, httpMode);
     }
 
-    // 13. 修改门店名称
+    // 13. 修改门店名称（总账号任意店 / 店长本店，按目标门店算权限）
     if (action === 'updateStoreName') {
       const permErr = requirePermission(auth, 'storeManage', '权限不足：仅店长或总账号可修改门店名称');
       if (permErr) {
@@ -2321,8 +2475,7 @@ exports.main = async (event) => {
       if (!targetStore) {
         return formatResponse({ ok: false, error: '无权修改该门店或门店不存在' }, 403, httpMode);
       }
-      // 按目标门店重新算权限：在 A 店是店长、B 店是只读，不能改 B 店名
-      if (!hasPermission(auth, 'brandManage') && targetStoreId !== auth.store.storeId) {
+      if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
         const targetMem = (auth.memberships || []).find(
           (m) => m.scopeType === 'store' && m.scopeId === targetStoreId && m.active !== false
         );
@@ -2333,23 +2486,24 @@ exports.main = async (event) => {
           return formatResponse({ ok: false, error: '权限不足：无权修改该门店名称' }, 403, httpMode);
         }
       }
-      const name = String(input.name || input.storeName || '').trim();
+      const name = String(input.name || input.storeName || '').trim().slice(0, 60);
       if (!name) {
         return formatResponse({ ok: false, error: '门店名称不能为空' }, 400, httpMode);
       }
       const now = nowIso();
+      const fromName = targetStore.name || '';
       await db.collection('stores').doc(targetStore._id).update({ name, updatedAt: now });
+      await writeAuditLog(auth, 'store.rename', 'store', targetStoreId, targetStoreId, { from: fromName, to: name });
       return formatResponse({
         ok: true,
         store: sanitizeStore({ ...targetStore, name, updatedAt: now })
       }, 200, httpMode);
     }
 
-    // 14. 更新门店状态（启用 / 归档）
+    // 14. 停用 / 启用门店（与软删除区分；停用后成员不可进，多店自动落其他可用店）
     if (action === 'updateStoreStatus') {
-      const permErr = requirePermission(auth, 'brandManage', '权限不足：仅品牌总账号可停用/启用门店');
-      if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可停用/启用门店' }, 403, httpMode);
       }
       const targetStoreId = String(input.storeId || '').trim();
       const nextStatus = String(input.status || '').trim();
@@ -2358,45 +2512,204 @@ exports.main = async (event) => {
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '未找到该门店' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该门店（已删除门店请先恢复）' }, 404, httpMode);
       }
-      if (nextStatus === 'archived') {
-        const activeCount = auth.accessibleStores.filter((s) => s.status !== 'archived').length;
-        if (activeCount <= 1 && targetStore.status !== 'archived') {
-          return formatResponse({ ok: false, error: '不能归档品牌下的最后一家启用门店' }, 400, httpMode);
+      if (nextStatus === 'archived' && targetStore.status !== 'archived') {
+        const usableCount = auth.accessibleStores.filter((s) => isStoreUsable(s)).length;
+        if (usableCount <= 1) {
+          return formatResponse({ ok: false, error: '不能停用品牌下最后一家可用门店' }, 400, httpMode);
         }
       }
       const now = nowIso();
       await db.collection('stores').doc(targetStore._id).update({ status: nextStatus, updatedAt: now });
+      await writeAuditLog(auth, nextStatus === 'archived' ? 'store.disable' : 'store.enable',
+        'store', targetStoreId, targetStoreId, { name: targetStore.name, status: nextStatus });
       return formatResponse({
         ok: true,
         store: sanitizeStore({ ...targetStore, status: nextStatus, updatedAt: now })
       }, 200, httpMode);
     }
 
-    // 15. 查看成员列表（品牌主看全品牌成员；单店店长看本店成员）
+    // 14b. 软删除门店（仅总账号 + 输店名确认；数据归档保留，成员关系停用，30 天内可恢复）
+    if (action === 'deleteStore') {
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可删除门店' }, 403, httpMode);
+      }
+      const targetStoreId = String(input.storeId || '').trim();
+      const confirmName = String(input.confirmName || '').trim();
+      const allStores = await getBrandStores(auth.brand.brandId);
+      const targetStore = allStores.find((s) => s.storeId === targetStoreId);
+      if (!targetStore) {
+        return formatResponse({ ok: false, error: '未找到该门店' }, 404, httpMode);
+      }
+      if (isStoreDeleted(targetStore)) {
+        return formatResponse({ ok: false, error: '该门店已删除，可在已删除列表中恢复' }, 400, httpMode);
+      }
+      if (!confirmName || confirmName !== String(targetStore.name || '').trim()) {
+        return formatResponse({ ok: false, error: '请输入完整的门店名称以确认删除' }, 400, httpMode);
+      }
+      const undeleted = allStores.filter((s) => !isStoreDeleted(s));
+      if (undeleted.length <= 1) {
+        return formatResponse({ ok: false, error: '不能删除品牌下最后一家未删除门店' }, 400, httpMode);
+      }
+      if (isStoreUsable(targetStore) && undeleted.filter((s) => isStoreUsable(s)).length <= 1) {
+        return formatResponse({ ok: false, error: '不能删除品牌下最后一家可用门店，请先启用或新建其他门店' }, 400, httpMode);
+      }
+      const now = nowIso();
+      await db.collection('stores').doc(targetStore._id).update({
+        deletedAt: now,
+        deletedBy: auth.user.userId,
+        deletedFromStatus: targetStore.status === 'archived' ? 'archived' : 'active',
+        updatedAt: now
+      });
+      // 成员关系停用并打标，恢复时只重新启用这批（原已停用的不误恢复）
+      const memRes = await db.collection('memberships')
+        .where({ scopeType: 'store', scopeId: targetStoreId })
+        .limit(500)
+        .get();
+      let suspendedCount = 0;
+      for (const m of (memRes.data || [])) {
+        if (m.active !== false && m._id) {
+          await db.collection('memberships').doc(m._id).update({
+            active: false, suspendedByStoreDeletion: true, updatedAt: now
+          }).catch(() => {});
+          suspendedCount += 1;
+        }
+      }
+      await writeAuditLog(auth, 'store.delete', 'store', targetStoreId, targetStoreId,
+        { name: targetStore.name, suspendedMembers: suspendedCount });
+      return formatResponse({
+        ok: true,
+        store: sanitizeStore({ ...targetStore, deletedAt: now, updatedAt: now }),
+        restoreDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+      }, 200, httpMode);
+    }
+
+    // 14c. 恢复已删除门店（30 天内，仅总账号）
+    if (action === 'restoreStore') {
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可恢复门店' }, 403, httpMode);
+      }
+      const targetStoreId = String(input.storeId || '').trim();
+      const allStores = await getBrandStores(auth.brand.brandId);
+      const targetStore = allStores.find((s) => s.storeId === targetStoreId);
+      if (!targetStore || !isStoreDeleted(targetStore)) {
+        return formatResponse({ ok: false, error: '未找到已删除的该门店' }, 404, httpMode);
+      }
+      const deletedMs = Date.parse(targetStore.deletedAt);
+      if (Number.isFinite(deletedMs) && Date.now() - deletedMs > 30 * 24 * 60 * 60 * 1000) {
+        return formatResponse({ ok: false, error: '该门店删除已超过 30 天，不能恢复' }, 400, httpMode);
+      }
+      const now = nowIso();
+      const restoredStatus = targetStore.deletedFromStatus === 'archived' ? 'archived' : 'active';
+      await db.collection('stores').doc(targetStore._id).update({
+        deletedAt: '', deletedBy: '', deletedFromStatus: '', status: restoredStatus, updatedAt: now
+      });
+      const memRes = await db.collection('memberships')
+        .where({ scopeType: 'store', scopeId: targetStoreId })
+        .limit(500)
+        .get();
+      let restoredCount = 0;
+      for (const m of (memRes.data || [])) {
+        if (m.suspendedByStoreDeletion && m._id) {
+          await db.collection('memberships').doc(m._id).update({
+            active: true, suspendedByStoreDeletion: false, updatedAt: now
+          }).catch(() => {});
+          restoredCount += 1;
+        }
+      }
+      await writeAuditLog(auth, 'store.restore', 'store', targetStoreId, targetStoreId,
+        { name: targetStore.name, restoredMembers: restoredCount });
+      return formatResponse({
+        ok: true,
+        store: sanitizeStore({ ...targetStore, deletedAt: '', status: restoredStatus, updatedAt: now })
+      }, 200, httpMode);
+    }
+
+    // 14d. 已删除门店列表（仅总账号）
+    if (action === 'listDeletedStores') {
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看已删除门店' }, 403, httpMode);
+      }
+      const allStores = await getBrandStores(auth.brand.brandId);
+      const deleted = allStores.filter((s) => isStoreDeleted(s)).map((s) => ({
+        ...sanitizeStore(s),
+        restoreDeadline: Number.isFinite(Date.parse(s.deletedAt))
+          ? new Date(Date.parse(s.deletedAt) + 30 * 24 * 60 * 60 * 1000).toISOString()
+          : ''
+      }));
+      return formatResponse({ ok: true, stores: deleted }, 200, httpMode);
+    }
+
+    // 14e. 审计日志（仅总账号，分页）
+    if (action === 'listAuditLogs') {
+      if (!isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看审计日志' }, 403, httpMode);
+      }
+      const limitRaw = Number(input.limit || input.pageSize || 50);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 50;
+      const offsetRaw = Number(input.offset !== undefined ? input.offset
+        : (Number(input.page || 1) - 1) * limit);
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+      try {
+        const res = await db.collection('audit_logs')
+          .where({ brandId: auth.brand.brandId })
+          .orderBy('createdAt', 'desc')
+          .skip(offset)
+          .limit(limit + 1)
+          .get();
+        const rows = res.data || [];
+        const hasMore = rows.length > limit;
+        const logs = (hasMore ? rows.slice(0, limit) : rows).map((d) => ({
+          id: d._id || '',
+          brandId: d.brandId || '',
+          actorId: d.actorId || '',
+          actorName: d.actorName || '',
+          action: d.action || '',
+          targetType: d.targetType || '',
+          targetId: d.targetId || '',
+          storeId: d.storeId || '',
+          detail: d.detail || {},
+          createdAt: d.createdAt || ''
+        }));
+        return formatResponse({ ok: true, logs, hasMore, offset, limit }, 200, httpMode);
+      } catch (err) {
+        console.error('[teaspace-api] audit log list failed (fail-open, 请确认 audit_logs 集合与索引已创建):',
+          err && err.message ? err.message : err);
+        return formatResponse({ ok: true, logs: [], hasMore: false, offset, limit, auditUnavailable: true }, 200, httpMode);
+      }
+    }
+
+    // 15. 成员列表：带 storeId 只返回该店成员 + 总账号行；不带（旧客户端）全品牌并带 storeName
     if (action === 'listMembers' || action === 'listBrandMembers') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可查看成员列表');
       if (permErr) {
         return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
       }
-      const filterStoreId = action === 'listBrandMembers'
-        ? String(input.storeId || '').trim()
-        : (hasPermission(auth, 'brandManage') ? String(input.storeId || '').trim() : auth.store.storeId);
-
-      const brandStoreIds = new Set(auth.accessibleStores.map((s) => s.storeId));
-      const scopeIds = filterStoreId ? [filterStoreId] : Array.from(brandStoreIds);
-
-      const memEntries = [];
-      if (!filterStoreId && hasPermission(auth, 'brandManage')) {
-        const brMemRes = await db.collection('memberships')
-          .where({ scopeType: 'brand', scopeId: auth.brand.brandId })
-          .limit(50)
-          .get();
-        memEntries.push(...(brMemRes.data || []));
+      const inputStoreId = String(input.storeId || '').trim();
+      let filterStoreId = '';
+      if (isBrandOwnerAuth(auth)) {
+        filterStoreId = inputStoreId;
+      } else if (inputStoreId && inputStoreId !== auth.store.storeId) {
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能查看本店成员' }, 403, httpMode);
+      } else {
+        filterStoreId = auth.store.storeId;
       }
+      if (filterStoreId && !auth.accessibleStores.some((s) => s.storeId === filterStoreId)) {
+        return formatResponse({ ok: false, error: '目标门店不存在、已删除或无权查看' }, 404, httpMode);
+      }
+
+      const scopeIds = filterStoreId
+        ? [filterStoreId]
+        : auth.accessibleStores.map((s) => s.storeId);
+      const memEntries = [];
+      // 总账号行常驻：按店查看时也带上，标注全品牌
+      const brMemRes = await db.collection('memberships')
+        .where({ scopeType: 'brand', scopeId: auth.brand.brandId })
+        .limit(50)
+        .get();
+      memEntries.push(...(brMemRes.data || []));
       for (const sid of scopeIds) {
-        if (!brandStoreIds.has(sid)) continue;
         const stMemRes = await db.collection('memberships')
           .where({ scopeType: 'store', scopeId: sid })
           .limit(200)
@@ -2404,37 +2717,39 @@ exports.main = async (event) => {
         memEntries.push(...(stMemRes.data || []));
       }
 
-      const memberMap = new Map();
+      const userCache = new Map();
+      const members = [];
+      const seenKeys = new Set();
       for (const m of memEntries) {
-        const uRes = await db.collection('users').where({ userId: m.userId }).limit(1).get();
-        const u = (uRes.data && uRes.data[0]) || null;
+        const key = `${m.userId}:${m.scopeType}:${m.scopeId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        let u = userCache.get(m.userId);
+        if (u === undefined) {
+          const uRes = await db.collection('users').where({ userId: m.userId }).limit(1).get();
+          u = (uRes.data && uRes.data[0]) || null;
+          userCache.set(m.userId, u);
+        }
         if (!u) continue;
         const storeObj = m.scopeType === 'store'
           ? auth.accessibleStores.find((s) => s.storeId === m.scopeId)
           : null;
-        const key = `${m.userId}:${m.scopeType}:${m.scopeId}`;
-        memberMap.set(key, {
-          ...sanitizeUser(u, {
-            brandId: auth.brand.brandId,
-            storeId: m.scopeType === 'store' ? m.scopeId : auth.store.storeId,
-            role: m.role
-          }),
-          membershipId: m._id,
-          scopeType: m.scopeType,
-          scopeId: m.scopeId,
-          storeName: storeObj ? storeObj.name : auth.brand.name,
-          permissions: sanitizePermissionOverrides(m.permissions),
-          membershipActive: m.active !== false
-        });
+        members.push(memberRow(u, m, auth.brand.brandId, storeObj,
+          filterStoreId || auth.store.storeId, auth.brand.name));
       }
-
+      members.sort((a, b) => (b.isBrandOwner ? 1 : 0) - (a.isBrandOwner ? 1 : 0));
+      const filterStore = filterStoreId
+        ? auth.accessibleStores.find((s) => s.storeId === filterStoreId)
+        : null;
       return formatResponse({
         ok: true,
-        members: Array.from(memberMap.values())
+        storeId: filterStoreId || '',
+        storeName: filterStore ? filterStore.name : '',
+        members
       }, 200, httpMode);
     }
 
-    // 16. 创建成员账号并分配门店角色
+    // 16. 创建成员账号（新客户端必带 storeId；缺省宽限用会话店并标记 deprecated）
     if (action === 'createMember') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可创建成员');
       if (permErr) {
@@ -2444,15 +2759,22 @@ exports.main = async (event) => {
       const password = String(input.password || '');
       const displayName = String(input.displayName || '').trim() || username;
       const role = STORE_ROLES.has(input.role) ? input.role : 'staff';
-      const targetStoreId = hasPermission(auth, 'brandManage')
-        ? String(input.storeId || auth.store.storeId).trim()
-        : auth.store.storeId;
+      const inputStoreId = String(input.storeId || '').trim();
+      const deprecated = !inputStoreId;
+      const targetStoreId = inputStoreId || auth.store.storeId;
 
-      if (!hasPermission(auth, 'brandManage') && role === 'owner') {
+      if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能为本店创建成员' }, 403, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth) && role === 'owner') {
         return formatResponse({ ok: false, error: '权限不足：单店店长不能创建新的店长账号' }, 403, httpMode);
       }
-      if (!auth.accessibleStores.some((s) => s.storeId === targetStoreId)) {
+      const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
+      if (!targetStore) {
         return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode);
+      }
+      if (!isStoreUsable(targetStore)) {
+        return formatResponse({ ok: false, error: '目标门店已停用，不能新增成员' }, 400, httpMode);
       }
       if (!isValidUsername(username)) {
         return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode);
@@ -2460,15 +2782,16 @@ exports.main = async (event) => {
       if (password.length < MIN_PASSWORD_LENGTH) {
         return formatResponse({ ok: false, error: '初始密码长度至少 8 位' }, 400, httpMode);
       }
-
       const permCheck = validatePermissionOverridesForActor(auth, input.permissions, 'store');
       if (permCheck.error) {
         return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
       }
-
       const existRes = await db.collection('users').where({ username }).limit(1).get();
       if (existRes.data && existRes.data.length > 0) {
-        return formatResponse({ ok: false, error: '该账号已存在，请换一个账号名' }, 409, httpMode);
+        return formatResponse({
+          ok: false, code: 'USER_EXISTS',
+          error: '该账号已存在；如需加入本店请用「已有账号加店」'
+        }, 409, httpMode);
       }
 
       const now = nowIso();
@@ -2478,6 +2801,7 @@ exports.main = async (event) => {
         userId,
         brandId: auth.brand.brandId,
         storeId: targetStoreId,
+        lastStoreId: targetStoreId,
         username,
         displayName,
         role,
@@ -2497,7 +2821,6 @@ exports.main = async (event) => {
         createdAt: now,
         updatedAt: now
       };
-
       let userAddRes = null;
       try {
         userAddRes = await db.collection('users').add(userDoc);
@@ -2505,29 +2828,297 @@ exports.main = async (event) => {
       } catch (err) {
         if (userAddRes && userAddRes.id) await db.collection('users').doc(userAddRes.id).remove().catch(() => {});
         if (isDuplicateKeyError(err)) {
-          return formatResponse({ ok: false, error: '该账号已存在，请换一个账号名' }, 409, httpMode);
+          return formatResponse({ ok: false, code: 'USER_EXISTS', error: '该账号已存在，请换一个账号名' }, 409, httpMode);
         }
         throw err;
       }
-
+      await writeAuditLog(auth, 'member.create', 'user', userId, targetStoreId,
+        { username, displayName, role, storeName: targetStore.name });
       return formatResponse({
         ok: true,
-        member: {
-          ...sanitizeUser(userDoc, { brandId: auth.brand.brandId, storeId: targetStoreId, role }),
-          scopeType: 'store',
-          scopeId: targetStoreId,
-          permissions: membershipDoc.permissions
-        }
+        deprecated,
+        member: memberRow(userDoc, membershipDoc, auth.brand.brandId, targetStore, targetStoreId, auth.brand.name)
       }, 200, httpMode);
     }
 
-    // 17. 更新成员信息 / 角色 / 权限覆盖 / 启用状态 / 重置密码
+    // 16b. 已有账号加入另一家店
+    if (action === 'addMembership') {
+      const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可添加成员');
+      if (permErr) {
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      }
+      const targetStoreId = String(input.storeId || '').trim();
+      if (!targetStoreId) {
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 storeId：加店必须指定门店' }, 400, httpMode);
+      }
+      const role = STORE_ROLES.has(input.role) ? input.role : 'staff';
+      if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能把成员加到本店' }, 403, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth) && role === 'owner') {
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能把成员设为店长' }, 403, httpMode);
+      }
+      const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
+      if (!targetStore) {
+        return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode);
+      }
+      if (!isStoreUsable(targetStore)) {
+        return formatResponse({ ok: false, error: '目标门店已停用，不能添加成员' }, 400, httpMode);
+      }
+      const username = normalizeUsername(input.username);
+      const targetUserId = String(input.userId || input.targetUserId || '').trim();
+      let targetUser = null;
+      if (targetUserId) {
+        const r = await db.collection('users').where({ userId: targetUserId }).limit(1).get();
+        targetUser = (r.data && r.data[0]) || null;
+      } else if (username) {
+        const r = await db.collection('users').where({ username }).limit(1).get();
+        targetUser = (r.data && r.data[0]) || null;
+      }
+      if (!targetUser) {
+        return formatResponse({ ok: false, error: '未找到该账号，请确认账号名或先新增成员' }, 404, httpMode);
+      }
+      if (targetUser.active === false) {
+        return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号再加店' }, 400, httpMode);
+      }
+      const permCheck = validatePermissionOverridesForActor(auth, input.permissions, 'store');
+      if (permCheck.error) {
+        return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
+      }
+      const memRes = await db.collection('memberships').where({ userId: targetUser.userId }).limit(50).get();
+      const allMems = memRes.data || [];
+      if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
+        return formatResponse({ ok: false, error: '品牌总账号已可管理全部门店，无需加店' }, 400, httpMode);
+      }
+      const brandStoreIds = new Set((await getBrandStores(auth.brand.brandId)).map((s) => s.storeId));
+      const inThisBrand = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId === auth.brand.brandId)
+        || (m.scopeType === 'store' && brandStoreIds.has(m.scopeId)));
+      const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
+        || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId)));
+      if (!inThisBrand && hasOutside && !isBrandOwnerAuth(auth)) {
+        return formatResponse({ ok: false, error: '该账号属于其他品牌，跨品牌加店请联系品牌总账号' }, 403, httpMode);
+      }
+      const now = nowIso();
+      const existing = allMems.find((m) => m.scopeType === 'store' && m.scopeId === targetStoreId);
+      let membershipDoc;
+      if (existing && existing.active !== false) {
+        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在本店' }, 409, httpMode);
+      }
+      if (existing) {
+        membershipDoc = { ...existing, role, permissions: permCheck.clean, active: true, suspendedByStoreDeletion: false, updatedAt: now };
+        await db.collection('memberships').doc(existing._id).update({
+          role, permissions: permCheck.clean, active: true, suspendedByStoreDeletion: false, updatedAt: now
+        });
+      } else {
+        membershipDoc = {
+          userId: targetUser.userId,
+          scopeType: 'store',
+          scopeId: targetStoreId,
+          role,
+          permissions: permCheck.clean,
+          active: true,
+          createdAt: now,
+          updatedAt: now
+        };
+        await db.collection('memberships').add(membershipDoc);
+      }
+      if (targetUser.userId !== auth.user.userId) await revokeUserSessions(targetUser.userId);
+      await writeAuditLog(auth, 'member.addToStore', 'user', targetUser.userId, targetStoreId,
+        { username: targetUser.username, role, storeName: targetStore.name, reactivated: Boolean(existing) });
+      return formatResponse({
+        ok: true,
+        member: memberRow(targetUser, membershipDoc, auth.brand.brandId, targetStore, targetStoreId, auth.brand.name)
+      }, 200, httpMode);
+    }
+
+    // 16c. 移出本店（只断该店关系，不停用账号）
+    if (action === 'removeMemberFromStore') {
+      const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可移出成员');
+      if (permErr) {
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      }
+      const targetUserId = String(input.userId || input.targetUserId || '').trim();
+      const targetStoreId = String(input.storeId || '').trim();
+      if (!targetUserId || !targetStoreId) {
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId 或 storeId' }, 400, httpMode);
+      }
+      if (targetUserId === auth.user.userId) {
+        return formatResponse({ ok: false, error: '不能把自己移出门店' }, 400, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能移出本店成员' }, 403, httpMode);
+      }
+      const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
+      const allMems = memRes.data || [];
+      if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
+        return formatResponse({ ok: false, error: '不能移出品牌总账号' }, 400, httpMode);
+      }
+      const targetMem = allMems.find((m) => m.scopeType === 'store' && m.scopeId === targetStoreId);
+      if (!targetMem) {
+        return formatResponse({ ok: false, error: '该成员不在此门店' }, 404, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth) && targetMem.role === 'owner') {
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能移出同级店长，请联系品牌总账号' }, 403, httpMode);
+      }
+      const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
+      await db.collection('memberships').doc(targetMem._id).remove();
+      await revokeUserSessions(targetUserId);
+      await writeAuditLog(auth, 'member.removeFromStore', 'user', targetUserId, targetStoreId,
+        { role: targetMem.role, storeName: targetStore ? targetStore.name : '' });
+      return formatResponse({ ok: true, userId: targetUserId, storeId: targetStoreId }, 200, httpMode);
+    }
+
+    // 16d. 调店（从一家店调到另一家店）
+    if (action === 'transferMemberStore') {
+      const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可调店');
+      if (permErr) {
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      }
+      const targetUserId = String(input.userId || input.targetUserId || '').trim();
+      const fromStoreId = String(input.fromStoreId || '').trim();
+      const toStoreId = String(input.toStoreId || '').trim();
+      if (!targetUserId || !fromStoreId || !toStoreId) {
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId / fromStoreId / toStoreId' }, 400, httpMode);
+      }
+      if (fromStoreId === toStoreId) {
+        return formatResponse({ ok: false, error: '调出与调入门店不能相同' }, 400, httpMode);
+      }
+      if (targetUserId === auth.user.userId) {
+        return formatResponse({ ok: false, error: '不能把自己调店' }, 400, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth)) {
+        const ownsBoth = [fromStoreId, toStoreId].every((sid) => (auth.memberships || []).some(
+          (m) => m.scopeType === 'store' && m.scopeId === sid && m.role === 'owner' && m.active !== false
+        ));
+        if (!ownsBoth) {
+          return formatResponse({ ok: false, error: '权限不足：跨店调动请联系品牌总账号' }, 403, httpMode);
+        }
+      }
+      const toStore = auth.accessibleStores.find((s) => s.storeId === toStoreId);
+      if (!toStore || !isStoreUsable(toStore)) {
+        return formatResponse({ ok: false, error: '调入门店不存在、已停用或无权操作' }, 400, httpMode);
+      }
+      const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
+      const allMems = memRes.data || [];
+      if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
+        return formatResponse({ ok: false, error: '品牌总账号无需调店' }, 400, httpMode);
+      }
+      const fromMem = allMems.find((m) => m.scopeType === 'store' && m.scopeId === fromStoreId);
+      if (!fromMem) {
+        return formatResponse({ ok: false, error: '该成员不在调出门店' }, 404, httpMode);
+      }
+      const role = STORE_ROLES.has(input.role) ? input.role : fromMem.role;
+      if (!isBrandOwnerAuth(auth) && (role === 'owner' || fromMem.role === 'owner')) {
+        return formatResponse({ ok: false, error: '权限不足：店长调动请联系品牌总账号' }, 403, httpMode);
+      }
+      const permissions = input.permissions !== undefined
+        ? validatePermissionOverridesForActor(auth, input.permissions, 'store')
+        : { ok: true, clean: sanitizePermissionOverrides(fromMem.permissions) };
+      if (permissions.error) {
+        return formatResponse({ ok: false, error: permissions.error }, permissions.statusCode || 403, httpMode);
+      }
+      const now = nowIso();
+      const existingTo = allMems.find((m) => m.scopeType === 'store' && m.scopeId === toStoreId);
+      if (existingTo && existingTo.active !== false) {
+        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在调入门店，请改用「移出本店」' }, 409, httpMode);
+      }
+      let toMem;
+      if (existingTo) {
+        toMem = { ...existingTo, role, permissions: permissions.clean, active: true, suspendedByStoreDeletion: false, updatedAt: now };
+        await db.collection('memberships').doc(existingTo._id).update({
+          role, permissions: permissions.clean, active: true, suspendedByStoreDeletion: false, updatedAt: now
+        });
+      } else {
+        toMem = {
+          userId: targetUserId,
+          scopeType: 'store',
+          scopeId: toStoreId,
+          role,
+          permissions: permissions.clean,
+          active: true,
+          createdAt: now,
+          updatedAt: now
+        };
+        await db.collection('memberships').add(toMem);
+      }
+      await db.collection('memberships').doc(fromMem._id).remove();
+      const uRes = await db.collection('users').where({ userId: targetUserId }).limit(1).get();
+      const targetUser = (uRes.data && uRes.data[0]) || null;
+      if (targetUser && (targetUser.lastStoreId === fromStoreId || targetUser.storeId === fromStoreId)) {
+        await rememberLastStore(targetUser, toStoreId);
+      }
+      await revokeUserSessions(targetUserId);
+      const fromStore = auth.accessibleStores.find((s) => s.storeId === fromStoreId);
+      await writeAuditLog(auth, 'member.transferStore', 'user', targetUserId, toStoreId, {
+        fromStoreId, toStoreId, role,
+        fromStoreName: fromStore ? fromStore.name : '',
+        toStoreName: toStore.name
+      });
+      return formatResponse({
+        ok: true,
+        member: targetUser
+          ? memberRow(targetUser, toMem, auth.brand.brandId, toStore, toStoreId, auth.brand.name)
+          : { userId: targetUserId, storeId: toStoreId, role }
+      }, 200, httpMode);
+    }
+
+    // 16e. 全局停用 / 启用账号（与按店停用分开）
+    if (action === 'disableAccount') {
+      const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可停用账号');
+      if (permErr) {
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      }
+      const targetUserId = String(input.userId || input.targetUserId || '').trim();
+      if (!targetUserId || input.active === undefined) {
+        return formatResponse({ ok: false, error: '缺少 userId 或 active' }, 400, httpMode);
+      }
+      const nextActive = Boolean(input.active);
+      if (targetUserId === auth.user.userId && !nextActive) {
+        return formatResponse({ ok: false, error: '不能停用自己的账号' }, 400, httpMode);
+      }
+      const uRes = await db.collection('users').where({ userId: targetUserId }).limit(1).get();
+      const targetUser = (uRes.data && uRes.data[0]) || null;
+      if (!targetUser) {
+        return formatResponse({ ok: false, error: '未找到该账号' }, 404, httpMode);
+      }
+      const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
+      const allMems = memRes.data || [];
+      if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
+        return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让总账号' }, 400, httpMode);
+      }
+      const brandStoreIds = new Set((await getBrandStores(auth.brand.brandId)).map((s) => s.storeId));
+      const inThisBrand = allMems.some((m) => m.scopeType === 'store' && brandStoreIds.has(m.scopeId));
+      if (!inThisBrand) {
+        return formatResponse({ ok: false, error: '该账号不属于当前品牌' }, 403, httpMode);
+      }
+      if (!isBrandOwnerAuth(auth)) {
+        const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
+          || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId)));
+        const inOtherStore = allMems.some((m) => m.scopeType === 'store'
+          && m.scopeId !== auth.store.storeId && brandStoreIds.has(m.scopeId));
+        const peerOwner = allMems.some((m) => m.scopeType === 'store'
+          && m.scopeId === auth.store.storeId && m.role === 'owner');
+        if (hasOutside || inOtherStore || peerOwner) {
+          return formatResponse({ ok: false, error: '权限不足：该账号涉及其他门店/品牌或为同级店长，停用账号请联系品牌总账号' }, 403, httpMode);
+        }
+      }
+      await db.collection('users').doc(targetUser._id).update({ active: nextActive, updatedAt: nowIso() });
+      if (!nextActive) await revokeUserSessions(targetUserId);
+      await writeAuditLog(auth, nextActive ? 'member.enableAccount' : 'member.disableAccount',
+        'user', targetUserId, auth.store.storeId, { username: targetUser.username });
+      return formatResponse({
+        ok: true,
+        user: sanitizeUser({ ...targetUser, active: nextActive }, { brandId: auth.brand.brandId })
+      }, 200, httpMode);
+    }
+
+    // 17. 更新成员（改角色/权限/按店停用/改密；必带 targetUserId+storeId）
     if (action === 'updateMember' || action === 'updateMembership') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可管理成员');
       if (permErr) {
         return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
       }
-      const targetUserId = String(input.userId || '').trim();
+      const targetUserId = String(input.targetUserId || input.userId || '').trim();
       if (!targetUserId) {
         return formatResponse({ ok: false, error: '缺少 userId' }, 400, httpMode);
       }
@@ -2536,109 +3127,159 @@ exports.main = async (event) => {
       if (!targetUser) {
         return formatResponse({ ok: false, error: '未找到该成员' }, 404, httpMode);
       }
-
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allTargetMems = memRes.data || [];
+      const brandStoreIds = new Set((await getBrandStores(auth.brand.brandId)).map((s) => s.storeId));
       const brandMem = allTargetMems.find((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId);
-      const targetStoreId = String(input.storeId || auth.store.storeId).trim();
-      const storeMem = allTargetMems.find((m) => m.scopeType === 'store' && m.scopeId === targetStoreId)
-        || allTargetMems.find((m) => m.scopeType === 'store' && auth.accessibleStores.some((s) => s.storeId === m.scopeId));
-      const targetMem = brandMem || storeMem;
-
-      if (!targetMem) {
-        return formatResponse({ ok: false, error: '该成员不属于当前品牌/门店' }, 404, httpMode);
+      const brandStoreMems = allTargetMems.filter((m) => m.scopeType === 'store' && brandStoreIds.has(m.scopeId));
+      const inputStoreId = String(input.storeId || '').trim();
+      const deprecated = !inputStoreId;
+      let targetMem = null;
+      if (inputStoreId) {
+        targetMem = brandStoreMems.find((m) => m.scopeId === inputStoreId) || null;
+        // 总账号行带当前店 storeId 时允许改名/改密，角色/权限/停用在下方拦截
+        if (!targetMem && brandMem) targetMem = brandMem;
+        if (!targetMem) {
+          return formatResponse({ ok: false, error: '该成员不在指定门店' }, 404, httpMode);
+        }
+      } else {
+        const candidates = [...(brandMem ? [brandMem] : []), ...brandStoreMems];
+        if (candidates.length === 0) {
+          return formatResponse({ ok: false, error: '该成员不属于当前品牌/门店' }, 404, httpMode);
+        }
+        if (candidates.length > 1) {
+          return formatResponse({
+            ok: false, code: 'STORE_REQUIRED',
+            error: '该成员属于多家门店，修改必须指定 storeId'
+          }, 400, httpMode);
+        }
+        targetMem = candidates[0];
       }
-      if (!hasPermission(auth, 'brandManage') && (targetMem.scopeType === 'brand' || targetMem.scopeId !== auth.store.storeId)) {
+      if (!isBrandOwnerAuth(auth) && (targetMem.scopeType === 'brand' || targetMem.scopeId !== auth.store.storeId)) {
         return formatResponse({ ok: false, error: '权限不足：无权修改跨门店或总账号成员' }, 403, httpMode);
       }
-      // 单店店长不能动同级店长（改密/停用/降级/改名一律禁止）
-      if (!hasPermission(auth, 'brandManage') && targetMem.role === 'owner' && targetUserId !== auth.user.userId) {
+      if (!isBrandOwnerAuth(auth) && targetMem.role === 'owner' && targetUserId !== auth.user.userId) {
         return formatResponse({ ok: false, error: '权限不足：单店店长不能修改同级店长，请联系品牌总账号' }, 403, httpMode);
       }
-      // 密码/active 是全局字段：目标在当前品牌之外还有成员关系时，
-      // 本品牌管理员无权连带影响其在其他品牌的登录
-      const brandStoreIdSet = new Set(auth.accessibleStores.map((st) => st.storeId));
+      const isSelf = targetUserId === auth.user.userId;
       const hasOutsideMembership = allTargetMems.some((m) => (
         (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
-        || (m.scopeType === 'store' && !brandStoreIdSet.has(m.scopeId))
+        || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId))
       ));
-      if (hasOutsideMembership && (input.password !== undefined && String(input.password) !== '' || input.active !== undefined)) {
-        return formatResponse({ ok: false, error: '该成员在其他品牌也有账号，不能在此重置密码或停用，请由本人或对应品牌管理员处理' }, 403, httpMode);
+      const wantsPassword = input.password !== undefined && String(input.password) !== '';
+      if (hasOutsideMembership && wantsPassword && !isSelf) {
+        return formatResponse({ ok: false, error: '该成员在其他品牌也有账号，不能在此重置密码，请由本人或对应品牌管理员处理' }, 403, httpMode);
       }
-      // 单店店长改密/停用会连带影响目标在本品牌其他门店的登录，同样禁止
-      if (!hasPermission(auth, 'brandManage')
-        && (input.password !== undefined && String(input.password) !== '' || input.active !== undefined)
-        && allTargetMems.some((m) => m.scopeType === 'store' && m.scopeId !== auth.store.storeId && brandStoreIdSet.has(m.scopeId))) {
-        return formatResponse({ ok: false, error: '该成员同时属于本品牌其他门店，重置密码或停用请联系品牌总账号' }, 403, httpMode);
+      if (!isBrandOwnerAuth(auth) && wantsPassword && !isSelf
+        && brandStoreMems.some((m) => m.scopeId !== auth.store.storeId)) {
+        return formatResponse({ ok: false, error: '该成员同时属于本品牌其他门店，重置密码请联系品牌总账号' }, 403, httpMode);
       }
 
       const userPatch = { updatedAt: nowIso() };
       const memPatch = { updatedAt: nowIso() };
+      const auditEvents = [];
 
       if (input.displayName !== undefined) {
         userPatch.displayName = String(input.displayName).trim().slice(0, 40) || targetUser.username;
       }
-      if (input.role !== undefined) {
+      if (input.role !== undefined && input.role !== targetMem.role) {
         if (targetMem.scopeType === 'brand') {
           return formatResponse({ ok: false, error: '品牌总账号角色不可直接修改，请使用「转让总账号」' }, 400, httpMode);
         }
         if (!STORE_ROLES.has(input.role)) {
           return formatResponse({ ok: false, error: '门店角色仅支持 owner / manager / staff / viewer' }, 400, httpMode);
         }
-        if (!hasPermission(auth, 'brandManage') && input.role === 'owner') {
+        if (isSelf) {
+          return formatResponse({ ok: false, error: '不能修改/降级自己的角色' }, 400, httpMode);
+        }
+        if (!isBrandOwnerAuth(auth) && input.role === 'owner') {
           return formatResponse({ ok: false, error: '权限不足：单店店长不能将成员设为店长' }, 403, httpMode);
         }
         memPatch.role = input.role;
-        userPatch.role = input.role;
+        // legacy user.role 仅在单店或目标店为其上次门店时同步，避免多店串角色
+        if (brandStoreMems.length <= 1 || targetMem.scopeId === (targetUser.lastStoreId || targetUser.storeId)) {
+          userPatch.role = input.role;
+        }
+        auditEvents.push(['member.roleChange', { from: targetMem.role, to: input.role }]);
       }
       if (input.permissions !== undefined) {
         const permCheck = validatePermissionOverridesForActor(auth, input.permissions, targetMem.scopeType);
         if (permCheck.error) {
           return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
         }
+        if (isSelf && permCheck.clean.memberManage === false) {
+          return formatResponse({ ok: false, error: '不能取消自己的成员管理权限' }, 400, httpMode);
+        }
         memPatch.permissions = permCheck.clean;
+        auditEvents.push(['member.permissionsChange', { permissions: permCheck.clean }]);
       }
       if (input.active !== undefined) {
-        if (targetMem.role === 'brand_owner' && !Boolean(input.active)) {
+        // 按店停用：只停该店 membership，不动账号全局 active（全局走 disableAccount）
+        if (targetMem.scopeType === 'brand') {
           return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让或使用注销解散品牌' }, 400, httpMode);
         }
+        if (isSelf && !Boolean(input.active)) {
+          return formatResponse({ ok: false, error: '不能停用自己在本店的成员资格' }, 400, httpMode);
+        }
+        if (Boolean(input.active)) {
+          const st = auth.accessibleStores.find((s) => s.storeId === targetMem.scopeId);
+          if (!st || !isStoreUsable(st)) {
+            return formatResponse({ ok: false, error: '该门店已停用或删除，不能启用成员' }, 400, httpMode);
+          }
+          if (targetUser.active === false) {
+            return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号' }, 400, httpMode);
+          }
+        }
         memPatch.active = Boolean(input.active);
-        userPatch.active = Boolean(input.active);
+        if (Boolean(input.active)) memPatch.suspendedByStoreDeletion = false;
+        auditEvents.push([Boolean(input.active) ? 'member.enableInStore' : 'member.disableInStore', {}]);
       }
-      if (input.password !== undefined && String(input.password) !== '') {
+      if (wantsPassword) {
         if (String(input.password).length < MIN_PASSWORD_LENGTH) {
           return formatResponse({ ok: false, error: '密码长度至少 8 位' }, 400, httpMode);
         }
         const { salt, hash } = hashPassword(input.password);
         userPatch.passwordSalt = salt;
         userPatch.passwordHash = hash;
+        auditEvents.push(['member.passwordReset', {}]);
       }
 
       await db.collection('users').doc(targetUser._id).update(userPatch);
       await db.collection('memberships').doc(targetMem._id).update(memPatch);
 
-      if (userPatch.active === false || userPatch.passwordHash || memPatch.role !== undefined) {
-        await db.collection('sessions').where({ userId: targetUserId }).remove().catch(() => {});
+      // 角色/权限/停用/改密变更吊销目标会话；自己操作自己保留当前会话（仅吊销其他会话）
+      const accessChanged = memPatch.role !== undefined || memPatch.permissions !== undefined
+        || memPatch.active !== undefined || Boolean(userPatch.passwordHash);
+      let sessionRevoked = false;
+      if (accessChanged) {
+        await revokeUserSessions(targetUserId, isSelf ? auth.session.tokenHash : '');
+        sessionRevoked = !isSelf;
       }
-
+      const auditStoreId = targetMem.scopeType === 'store' ? targetMem.scopeId : auth.store.storeId;
+      for (const [evt, detail] of auditEvents) {
+        await writeAuditLog(auth, evt, 'user', targetUserId, auditStoreId,
+          { username: targetUser.username, ...detail });
+      }
+      const targetStore = targetMem.scopeType === 'store'
+        ? auth.accessibleStores.find((s) => s.storeId === targetMem.scopeId)
+        : null;
       return formatResponse({
         ok: true,
-        member: {
-          ...sanitizeUser({ ...targetUser, ...userPatch }, {
-            brandId: auth.brand.brandId,
-            storeId: targetMem.scopeType === 'store' ? targetMem.scopeId : auth.store.storeId,
-            role: memPatch.role || targetMem.role
-          }),
-          scopeType: targetMem.scopeType,
-          scopeId: targetMem.scopeId,
-          permissions: memPatch.permissions !== undefined ? memPatch.permissions : sanitizePermissionOverrides(targetMem.permissions)
-        }
+        deprecated,
+        sessionRevoked,
+        member: memberRow(
+          { ...targetUser, ...userPatch },
+          { ...targetMem, ...memPatch },
+          auth.brand.brandId, targetStore,
+          targetMem.scopeType === 'store' ? targetMem.scopeId : auth.store.storeId,
+          auth.brand.name
+        )
       }, 200, httpMode);
     }
 
     // 18. 转让品牌总账号
     if (action === 'transferBrandOwner') {
-      const permErr = requirePermission(auth, 'brandManage', '权限不足：仅品牌总账号可转让所有权');
+      const permErr = isBrandOwnerAuth(auth) ? null : { error: '权限不足：仅品牌总账号可转让所有权', statusCode: 403 };
       if (permErr) {
         return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
       }
@@ -2678,7 +3319,7 @@ exports.main = async (event) => {
         updatedAt: now
       });
       await db.collection('brands').doc(auth.brand._id).update({ ownerUserId: toUserId, updatedAt: now });
-      await db.collection('users').doc(toUser._id).update({ role: 'brand_owner', brandId: auth.brand.brandId, updatedAt: now });
+      await db.collection('users').doc(toUser._id).update({ role: 'brand_owner', brandId: auth.brand.brandId, lastStoreId: auth.store.storeId, storeId: auth.store.storeId, updatedAt: now });
       // 原总账号降为当前门店 owner：先加 store 关系再删 brand 关系
       await db.collection('memberships').add({
         userId: auth.user.userId,
@@ -2694,7 +3335,7 @@ exports.main = async (event) => {
         await db.collection('memberships').doc(auth.membership._id).remove()
           .catch(() => cleanupErrors.push('old-owner-brand-membership'));
       }
-      await db.collection('users').doc(auth.user._id).update({ role: 'owner', storeId: auth.store.storeId, updatedAt: now });
+      await db.collection('users').doc(auth.user._id).update({ role: 'owner', storeId: auth.store.storeId, lastStoreId: auth.store.storeId, updatedAt: now });
       // 清理新总账号同品牌下冗余的 store membership
       for (const m of (toMemRes.data || [])) {
         if (m.scopeType === 'store' && brandStoreIds.has(m.scopeId)) {
@@ -2702,6 +3343,8 @@ exports.main = async (event) => {
             .catch(() => cleanupErrors.push('new-owner-store-membership'));
         }
       }
+      await writeAuditLog(auth, 'brand.transferOwner', 'user', toUserId, auth.store.storeId,
+        { fromUserId: auth.user.userId, toUsername: toUser.username });
       // 让双方旧会话失效，重新登录刷新权限
       await db.collection('sessions').where({ userId: auth.user.userId }).remove().catch(() => {});
       await db.collection('sessions').where({ userId: toUserId }).remove().catch(() => {});

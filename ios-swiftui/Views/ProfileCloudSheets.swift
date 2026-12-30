@@ -437,12 +437,30 @@ struct CloudCreateMemberSheet: View {
     @State private var displayName = ""
     @State private var password = ""
     @State private var role = "staff"
+    @State private var selectedStoreId = ""
     @State private var errorMsg = ""
     @State private var isBusy = false
+
+    private var targetStoreId: String {
+        selectedStoreId.isEmpty ? store.currentCloudStoreId : selectedStoreId
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("所属门店") {
+                    if store.isCloudBrandOwner && store.cloudStores.count > 1 {
+                        Picker("门店", selection: $selectedStoreId) {
+                            ForEach(store.cloudStores.filter { $0.isActive && !$0.isDeleted }) { s in
+                                Text(s.name).tag(s.storeId)
+                            }
+                        }
+                    } else {
+                        LabeledContent("门店", value: store.currentCloudStoreName)
+                    }
+                }
+                .glassSheetRowBackground()
+
                 Section("成员账号信息") {
                     TextField("用户名（英文字母/数字）", text: $username)
                         .textInputAutocapitalization(.never)
@@ -485,7 +503,8 @@ struct CloudCreateMemberSheet: View {
                                 username: username,
                                 password: password,
                                 displayName: displayName.isEmpty ? username : displayName,
-                                role: role
+                                role: role,
+                                storeId: targetStoreId
                             )
                             isBusy = false
                             if r.ok {
@@ -497,7 +516,12 @@ struct CloudCreateMemberSheet: View {
                             }
                         }
                     }
-                    .disabled(isBusy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 8)
+                    .disabled(isBusy || targetStoreId.isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 8)
+                }
+            }
+            .onAppear {
+                if selectedStoreId.isEmpty {
+                    selectedStoreId = store.currentCloudStoreId
                 }
             }
         }
@@ -519,8 +543,9 @@ struct CloudMemberPermissionsSheet: View {
     }
 
     private var availablePerms: [(key: String, label: String, scope: String)] {
+        // 品牌级权限只随总账号角色存在，不可覆盖授予单店成员
         if store.isCloudBrandOwner {
-            return ShopStore.permissionMeta
+            return ShopStore.permissionMeta.filter { $0.scope == "store" }
         }
         return ShopStore.permissionMeta.filter { item in
             !ShopStore.brandScopedPermissions.contains(item.key) && store.hasCloudPermission(item.key)
@@ -542,15 +567,17 @@ struct CloudMemberPermissionsSheet: View {
                     Text("默认继承角色模板，下方开关仅保存与角色默认不同的个人覆盖项。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Text("生效门店：\(member.storeName ?? store.currentCloudStoreName)（权限按店生效）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .glassSheetRowBackground()
 
-                let brandItems = availablePerms.filter { $0.scope == "brand" }
-                if !brandItems.isEmpty {
-                    Section("品牌级权限（仅总账号可授）") {
-                        ForEach(brandItems, id: \.key) { item in
-                            Toggle(item.label, isOn: binding(for: item.key))
-                        }
+                if store.isCloudBrandOwner {
+                    Section {
+                        Text("品牌级权限（总部配方/SOP、物料库、新建/停用门店、品牌管理）仅品牌总账号角色拥有，不可通过个人覆盖授予单店成员。如需移交品牌管理，请使用「转移品牌总账号」。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     .glassSheetRowBackground()
                 }
@@ -615,7 +642,11 @@ struct CloudMemberPermissionsSheet: View {
         isBusy = true
         errorMsg = ""
         Task {
-            let r = await store.cloudUpdateMember(userId: member.userId, permissionOverrides: overrides)
+            let r = await store.cloudUpdateMember(
+                userId: member.userId,
+                storeId: member.storeId ?? store.currentCloudStoreId,
+                permissionOverrides: overrides
+            )
             isBusy = false
             if r.ok {
                 store.showToast("已更新「\(member.displayName)」权限")
@@ -770,7 +801,12 @@ struct CloudTransferBrandOwnerSheet: View {
                 isLoading = false
                 if res.ok {
                     let myId = store.cloudUser?.userId ?? ""
-                    candidates = res.members.filter { $0.userId != myId && $0.active }
+                    var seen = Set<String>()
+                    candidates = res.members.filter { m in
+                        guard m.userId != myId, m.active, !seen.contains(m.userId) else { return false }
+                        seen.insert(m.userId)
+                        return true
+                    }
                     if selectedUserId.isEmpty, let first = candidates.first {
                         selectedUserId = first.userId
                     }
@@ -1028,6 +1064,314 @@ struct CloudBindEmailSheet: View {
             } else {
                 errorMsg = res.message
             }
+        }
+    }
+}
+
+// MARK: - 已有账号加店 / 已删除门店 / 审计日志（门店隔离定版）
+
+struct CloudAddMembershipSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+    let onAdded: () -> Void
+
+    @State private var username = ""
+    @State private var role = "staff"
+    @State private var selectedStoreId = ""
+    @State private var errorMsg = ""
+    @State private var isBusy = false
+
+    private var targetStoreId: String {
+        selectedStoreId.isEmpty ? store.currentCloudStoreId : selectedStoreId
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("已有账号用户名", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if store.isCloudBrandOwner && store.cloudStores.count > 1 {
+                        Picker("加入门店", selection: $selectedStoreId) {
+                            ForEach(store.cloudStores.filter { $0.isActive && !$0.isDeleted }) { s in
+                                Text(s.name).tag(s.storeId)
+                            }
+                        }
+                    } else {
+                        LabeledContent("加入门店", value: store.currentCloudStoreName)
+                    }
+                    Picker("在本店的角色", selection: $role) {
+                        Text("店员").tag("staff")
+                        Text("主管").tag("manager")
+                        Text("只读成员").tag("viewer")
+                        Text("店长").tag("owner")
+                    }
+                } header: {
+                    Text("已有账号加店")
+                } footer: {
+                    Text("同一账号可在不同门店担任不同角色，权限按店生效，不影响其在其他门店的角色。")
+                }
+                .glassSheetRowBackground()
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("已有账号加店")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("加入") {
+                        isBusy = true
+                        errorMsg = ""
+                        Task {
+                            let r = await store.cloudAddMembership(
+                                username: username,
+                                storeId: targetStoreId,
+                                role: role
+                            )
+                            isBusy = false
+                            if r.ok {
+                                store.showToast(r.message)
+                                onAdded()
+                                dismiss()
+                            } else {
+                                errorMsg = r.message
+                            }
+                        }
+                    }
+                    .disabled(isBusy || targetStoreId.isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                if selectedStoreId.isEmpty {
+                    selectedStoreId = store.currentCloudStoreId
+                }
+            }
+        }
+    }
+}
+
+struct CloudDeletedStoresSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var deletedStores: [CloudStoreInfo] = []
+    @State private var isLoading = false
+    @State private var errorMsg = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if isLoading {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在加载已删除门店…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .glassSheetRowBackground()
+                } else if deletedStores.isEmpty {
+                    Section {
+                        Text(errorMsg.isEmpty ? "暂无已删除门店。" : errorMsg)
+                            .font(.subheadline)
+                            .foregroundStyle(errorMsg.isEmpty ? Color.secondary : Color.red)
+                    }
+                    .glassSheetRowBackground()
+                } else {
+                    Section {
+                        ForEach(deletedStores) { s in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(s.name)
+                                    if let deletedAt = s.deletedAt, !deletedAt.isEmpty {
+                                        Text("删除于 \(deletedAt)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Button("恢复") {
+                                    Task {
+                                        let r = await store.cloudRestoreStore(storeId: s.storeId)
+                                        if r.ok {
+                                            await load()
+                                        } else {
+                                            errorMsg = r.message
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("已删除门店")
+                    } footer: {
+                        Text("软删除门店在保留期内可恢复，恢复后成员关系与门店数据按服务端状态还原。")
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("已删除门店")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新已删除门店")
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        let res = await store.cloudListDeletedStores()
+        isLoading = false
+        if res.ok {
+            deletedStores = res.stores
+            errorMsg = ""
+        } else {
+            errorMsg = res.message
+        }
+    }
+}
+
+struct CloudAuditLogsSheet: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var logs: [CloudAuditLog] = []
+    @State private var isLoading = false
+    @State private var hasMore = false
+    @State private var errorMsg = ""
+    private let pageSize = 50
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if logs.isEmpty && !isLoading {
+                    Section {
+                        Text(errorMsg.isEmpty ? "暂无审计日志。" : errorMsg)
+                            .font(.subheadline)
+                            .foregroundStyle(errorMsg.isEmpty ? Color.secondary : Color.red)
+                    }
+                    .glassSheetRowBackground()
+                } else {
+                    Section("审计日志") {
+                        ForEach(logs) { log in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(log.actorName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(log.action)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if let createdAt = log.createdAt, !createdAt.isEmpty {
+                                        Text(createdAt)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                let meta = [log.target ?? "", log.storeName ?? log.storeId ?? ""]
+                                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                                if !meta.isEmpty {
+                                    Text(meta)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let detail = log.detail, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        if hasMore {
+                            Button(isLoading ? "加载中…" : "加载更多") {
+                                Task { await loadMore() }
+                            }
+                            .disabled(isLoading)
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+                if isLoading && logs.isEmpty {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在加载审计日志…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .glassSheetRowBackground()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("审计日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await reload() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新审计日志")
+                }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        let res = await store.cloudListAuditLogs(limit: pageSize, offset: 0)
+        isLoading = false
+        if res.ok {
+            logs = res.logs
+            hasMore = res.hasMore
+            errorMsg = ""
+        } else {
+            errorMsg = res.message
+        }
+    }
+
+    private func loadMore() async {
+        isLoading = true
+        let res = await store.cloudListAuditLogs(limit: pageSize, offset: logs.count)
+        isLoading = false
+        if res.ok {
+            logs.append(contentsOf: res.logs)
+            hasMore = res.hasMore
+        } else {
+            errorMsg = res.message
         }
     }
 }

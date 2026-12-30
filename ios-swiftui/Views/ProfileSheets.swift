@@ -183,6 +183,14 @@ struct CategoryManagerSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if store.isCloudSignedIn {
+                    Section {
+                        Label(store.brandDataEditNotice, systemImage: "building.2")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .glassSheetRowBackground()
+                }
                 Section("新增分类") {
                     HStack {
                         TextField("输入新分类名称...", text: $newName)
@@ -281,6 +289,17 @@ struct AccountEditorSheet: View {
     @State private var resetPwdMember: CloudMember? = nil
     @State private var resetPwdText = ""
     @State private var memberStatusMsg: (ok: Bool, text: String)? = nil
+    @State private var showAddMembershipSheet = false
+    @State private var showDeletedStoresSheet = false
+    @State private var showAuditLogsSheet = false
+    @State private var showRenameBrandAlert = false
+    @State private var renameBrandText = ""
+    @State private var renameStoreTarget: CloudStoreInfo? = nil
+    @State private var renameStoreText = ""
+    @State private var deleteStoreTarget: CloudStoreInfo? = nil
+    @State private var deleteStoreConfirmText = ""
+    @State private var removeMemberTarget: CloudMember? = nil
+    @State private var disableAccountTarget: CloudMember? = nil
 
     private var displayName: String {
         let trimmed = account.userName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -398,41 +417,7 @@ struct AccountEditorSheet: View {
                 .glassSheetRowBackground()
 
                 if store.isCloudSignedIn {
-                    Section("账号安全") {
-                        LabeledContent {
-                            if let email = store.cloudUser?.email, !email.isEmpty, store.cloudUser?.emailVerified == true {
-                                Text(email)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("未绑定邮箱")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            Label("绑定邮箱", systemImage: "envelope")
-                        }
-                        Button {
-                            showBindEmailSheet = true
-                        } label: {
-                            Label((store.cloudUser?.emailVerified == true && !(store.cloudUser?.email ?? "").isEmpty) ? "更换绑定邮箱" : "绑定验证邮箱", systemImage: "envelope.badge")
-                        }
-                        Button {
-                            showChangePwdSheet = true
-                        } label: {
-                            Label("修改登录密码", systemImage: "key")
-                        }
-                        Button(role: .destructive) {
-                            showDeleteAccountSheet = true
-                        } label: {
-                            Label("注销账号", systemImage: "person.crop.circle.badge.xmark")
-                        }
-                    }
-                    .glassSheetRowBackground()
-                }
-
-                if store.isCloudSignedIn && (store.cloudStores.count > 1 || store.hasCloudPermission("storeCreate")) {
-                    Section("多门店管理") {
+                    Section {
                         if let brandName = store.cloudBrand?.name ?? store.cloudConfig.brandName, !brandName.isEmpty {
                             LabeledContent {
                                 Text(brandName)
@@ -440,16 +425,25 @@ struct AccountEditorSheet: View {
                             } label: {
                                 Label("所属品牌", systemImage: "building.2")
                             }
+                            if store.isCloudBrandOwner {
+                                Button {
+                                    renameBrandText = brandName
+                                    showRenameBrandAlert = true
+                                } label: {
+                                    Label("修改品牌名称", systemImage: "pencil")
+                                }
+                            }
                         }
                         ForEach(store.cloudStores) { s in
                             let isCurrent = s.storeId == store.cloudStore?.storeId
                             HStack(spacing: 12) {
                                 Button {
-                                    guard !isCurrent else { return }
+                                    guard !isCurrent, s.isActive, !s.isDeleted else { return }
                                     Task {
                                         let r = await store.cloudSwitchStore(storeId: s.storeId)
                                         if r.ok {
                                             account.storeName = store.cloudStore?.name ?? account.storeName
+                                            await refreshMembers()
                                         }
                                     }
                                 } label: {
@@ -459,10 +453,17 @@ struct AccountEditorSheet: View {
                                             .foregroundStyle(isCurrent ? AppTheme.brand(for: scheme) : .secondary)
                                             .frame(width: 24)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(s.name)
-                                                .foregroundStyle(s.isActive ? .primary : .secondary)
+                                            HStack(spacing: 6) {
+                                                Text(s.name)
+                                                    .foregroundStyle(s.isActive ? .primary : .secondary)
+                                                if isCurrent {
+                                                    Text("当前门店")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(AppTheme.brand(for: scheme))
+                                                }
+                                            }
                                             if !s.isActive {
-                                                Text("已停用")
+                                                Text(s.statusLabel)
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
                                             }
@@ -478,16 +479,36 @@ struct AccountEditorSheet: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                if store.hasCloudPermission("brandManage") && !isCurrent {
+                                if store.isCloudBrandOwner || (isCurrent && store.hasCloudPermission("storeManage")) {
                                     Menu {
-                                        Button(role: s.isActive ? .destructive : nil) {
-                                            let nextStatus = s.isActive ? "archived" : "active"
-                                            Task { _ = await store.cloudUpdateStoreStatus(storeId: s.storeId, status: nextStatus) }
-                                        } label: {
-                                            Label(
-                                                s.isActive ? "停用门店" : "恢复门店",
-                                                systemImage: s.isActive ? "pause.circle" : "checkmark.circle"
-                                            )
+                                        if store.isCloudBrandOwner || isCurrent {
+                                            Button {
+                                                renameStoreTarget = s
+                                                renameStoreText = s.name
+                                            } label: {
+                                                Label("修改门店名称", systemImage: "pencil")
+                                            }
+                                        }
+                                        if store.isCloudBrandOwner {
+                                            Button(role: s.isActive ? .destructive : nil) {
+                                                let nextStatus = s.isActive ? "archived" : "active"
+                                                Task {
+                                                    _ = await store.cloudUpdateStoreStatus(storeId: s.storeId, status: nextStatus)
+                                                    account.storeName = store.cloudStore?.name ?? account.storeName
+                                                    await refreshMembers()
+                                                }
+                                            } label: {
+                                                Label(
+                                                    s.isActive ? "停用门店" : "启用门店",
+                                                    systemImage: s.isActive ? "pause.circle" : "checkmark.circle"
+                                                )
+                                            }
+                                            Button(role: .destructive) {
+                                                deleteStoreTarget = s
+                                                deleteStoreConfirmText = ""
+                                            } label: {
+                                                Label("删除门店（可恢复）", systemImage: "trash")
+                                            }
                                         }
                                     } label: {
                                         Image(systemName: "ellipsis.circle")
@@ -510,6 +531,22 @@ struct AccountEditorSheet: View {
                                 Label("新建门店", systemImage: "plus.circle")
                             }
                         }
+                        if store.isCloudBrandOwner {
+                            Button {
+                                showDeletedStoresSheet = true
+                            } label: {
+                                Label("已删除门店（恢复）", systemImage: "arrow.uturn.backward.circle")
+                            }
+                            Button {
+                                showAuditLogsSheet = true
+                            } label: {
+                                Label("审计日志", systemImage: "list.clipboard")
+                            }
+                        }
+                    } header: {
+                        Text("多门店管理")
+                    } footer: {
+                        Text("点击门店可切换当前门店；停用/删除当前门店后将自动落到其他可用门店。\(store.brandDataEditNotice)")
                     }
                     .glassSheetRowBackground()
                 }
@@ -539,7 +576,7 @@ struct AccountEditorSheet: View {
                                                 .font(.body)
                                                 .foregroundStyle(m.active ? .primary : .secondary)
                                                 .lineLimit(1)
-                                            Text(m.roleLabel)
+                                            Text(m.isBrandOwner ? "总账号 · 全店" : m.roleLabel)
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(m.isOwner ? AppTheme.brand(for: scheme) : .secondary)
                                                 .padding(.horizontal, 6)
@@ -556,8 +593,12 @@ struct AccountEditorSheet: View {
                                                     .padding(.vertical, 2)
                                                     .background(AppTheme.brand(for: scheme).opacity(0.12), in: Capsule())
                                             }
-                                            if !m.active {
-                                                Text("已停用")
+                                            if m.accountActive == false {
+                                                Text("账号已停用")
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(.red)
+                                            } else if !m.active {
+                                                Text("本店已停用")
                                                     .font(.caption2.weight(.medium))
                                                     .foregroundStyle(.red)
                                             }
@@ -574,7 +615,11 @@ struct AccountEditorSheet: View {
                                                 ForEach(["owner", "manager", "staff", "viewer"], id: \.self) { roleKey in
                                                     Button {
                                                         Task {
-                                                            let r = await store.cloudUpdateMember(userId: m.userId, role: roleKey)
+                                                            let r = await store.cloudUpdateMember(
+                                                                userId: m.userId,
+                                                                role: roleKey,
+                                                                storeId: m.storeId ?? store.currentCloudStoreId
+                                                            )
                                                             memberStatusMsg = (r.ok, r.message)
                                                             if r.ok { await refreshMembers() }
                                                         }
@@ -587,13 +632,13 @@ struct AccountEditorSheet: View {
                                                     }
                                                 }
                                             } label: {
-                                                Label("调整角色", systemImage: "person.badge.key")
+                                                Label("调整本店角色", systemImage: "person.badge.key")
                                             }
 
                                             Button {
                                                 permEditMember = m
                                             } label: {
-                                                Label("权限设置", systemImage: "lock.shield")
+                                                Label("本店权限设置", systemImage: "lock.shield")
                                             }
 
                                             Button {
@@ -603,19 +648,61 @@ struct AccountEditorSheet: View {
                                                 Label("重设密码", systemImage: "key")
                                             }
 
+                                            if store.cloudStores.count > 1 {
+                                                Menu {
+                                                    ForEach(store.cloudStores.filter { $0.isActive && !$0.isDeleted && $0.storeId != store.currentCloudStoreId }) { target in
+                                                        Button(target.name) {
+                                                            Task {
+                                                                let r = await store.cloudTransferMemberStore(
+                                                                    userId: m.userId,
+                                                                    fromStoreId: m.storeId ?? store.currentCloudStoreId,
+                                                                    toStoreId: target.storeId,
+                                                                    role: m.role
+                                                                )
+                                                                memberStatusMsg = (r.ok, r.message)
+                                                                if r.ok { await refreshMembers() }
+                                                            }
+                                                        }
+                                                    }
+                                                } label: {
+                                                    Label("调到其他门店", systemImage: "arrow.left.arrow.right")
+                                                }
+                                            }
+
                                             Divider()
 
                                             Button(role: m.active ? .destructive : nil) {
                                                 Task {
-                                                    let r = await store.cloudUpdateMember(userId: m.userId, active: !m.active)
+                                                    let r = await store.cloudUpdateMember(
+                                                        userId: m.userId,
+                                                        active: !m.active,
+                                                        storeId: m.storeId ?? store.currentCloudStoreId
+                                                    )
                                                     memberStatusMsg = (r.ok, r.message)
                                                     if r.ok { await refreshMembers() }
                                                 }
                                             } label: {
                                                 Label(
-                                                    m.active ? "停用账号" : "启用账号",
+                                                    m.active ? "在本店停用" : "在本店启用",
                                                     systemImage: m.active ? "person.slash" : "person.badge.shield.checkmark"
                                                 )
+                                            }
+
+                                            Button(role: .destructive) {
+                                                removeMemberTarget = m
+                                            } label: {
+                                                Label("移出本店", systemImage: "person.badge.minus")
+                                            }
+
+                                            if store.isCloudBrandOwner {
+                                                Button(role: m.accountActive == false ? nil : .destructive) {
+                                                    disableAccountTarget = m
+                                                } label: {
+                                                    Label(
+                                                        m.accountActive == false ? "启用账号（全局）" : "停用账号（全局）",
+                                                        systemImage: "person.crop.circle.badge.xmark"
+                                                    )
+                                                }
                                             }
                                         } label: {
                                             Image(systemName: "ellipsis.circle")
@@ -635,7 +722,7 @@ struct AccountEditorSheet: View {
                         }
                     } header: {
                         HStack {
-                            Text("成员与角色管理")
+                            Text("成员与角色管理 · \(store.currentCloudStoreName)")
                             Spacer()
                             Button {
                                 Task { await refreshMembers() }
@@ -647,7 +734,7 @@ struct AccountEditorSheet: View {
                             .accessibilityLabel("刷新成员列表")
                         }
                     } footer: {
-                        Text("点击成员右侧「⋯」可调整角色、权限、重设密码或停用账号。")
+                        Text("仅显示当前门店成员与总账号行；角色/权限按店生效。「在本店停用」只影响本店，「移出本店」解除本店关系，「停用账号」为全局停用。")
                     }
                     .glassSheetRowBackground()
 
@@ -656,6 +743,12 @@ struct AccountEditorSheet: View {
                             showCreateMemberSheet = true
                         } label: {
                             Label("新增成员 / 角色账号", systemImage: "person.badge.plus")
+                        }
+
+                        Button {
+                            showAddMembershipSheet = true
+                        } label: {
+                            Label("已有账号加店", systemImage: "person.badge.plus.fill")
                         }
 
                         if store.isCloudBrandOwner {
@@ -670,12 +763,47 @@ struct AccountEditorSheet: View {
                 }
 
                 Section {
+                    if store.isCloudSignedIn {
+                        LabeledContent {
+                            if let email = store.cloudUser?.email, !email.isEmpty, store.cloudUser?.emailVerified == true {
+                                Text(email)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("未绑定邮箱")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            Label("绑定邮箱", systemImage: "envelope")
+                        }
+                        Button {
+                            showBindEmailSheet = true
+                        } label: {
+                            Label((store.cloudUser?.emailVerified == true && !(store.cloudUser?.email ?? "").isEmpty) ? "更换绑定邮箱" : "绑定验证邮箱", systemImage: "envelope.badge")
+                        }
+                        Button {
+                            showChangePwdSheet = true
+                        } label: {
+                            Label("修改登录密码", systemImage: "key")
+                        }
+                        Button(role: .destructive) {
+                            showDeleteAccountSheet = true
+                        } label: {
+                            Label("注销账号", systemImage: "person.crop.circle.badge.xmark")
+                        }
+                    }
+
                     Button(role: .destructive) {
                         showLogoutConfirm = true
                     } label: {
                         Text("切换门店 / 退出登录")
                             .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                } header: {
+                    if store.isCloudSignedIn {
+                        Text("账号安全")
                     }
                 }
                 .glassSheetRowBackground()
@@ -699,7 +827,7 @@ struct AccountEditorSheet: View {
                         }
                         if store.isCloudSignedIn && store.hasCloudPermission("storeManage") && !nextStoreName.isEmpty && nextStoreName != oldCloudStoreName {
                             Task {
-                                _ = await store.cloudUpdateStoreName(nextStoreName)
+                                _ = await store.cloudUpdateStoreName(nextStoreName, storeId: store.currentCloudStoreId)
                             }
                         }
                         dismiss()
@@ -712,6 +840,12 @@ struct AccountEditorSheet: View {
                     if store.hasCloudPermission("memberManage") {
                         Task { await refreshMembers() }
                     }
+                }
+            }
+            .onChange(of: store.cloudStore?.storeId) { _, _ in
+                account.storeName = store.cloudStore?.name ?? account.storeName
+                if store.isCloudSignedIn && store.hasCloudPermission("memberManage") {
+                    Task { await refreshMembers() }
                 }
             }
             .onChange(of: pickedAvatar) { _, item in
@@ -768,6 +902,126 @@ struct AccountEditorSheet: View {
                     .glassSheetStyle()
                     .tint(AppTheme.brand(for: scheme))
             }
+            .sheet(isPresented: $showAddMembershipSheet) {
+                CloudAddMembershipSheet {
+                    Task { await refreshMembers() }
+                }
+                .glassSheetStyle()
+                .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showDeletedStoresSheet) {
+                CloudDeletedStoresSheet()
+                    .glassSheetStyle()
+                    .tint(AppTheme.brand(for: scheme))
+            }
+            .sheet(isPresented: $showAuditLogsSheet) {
+                CloudAuditLogsSheet()
+                    .glassSheetStyle()
+                    .tint(AppTheme.brand(for: scheme))
+            }
+            .alert("修改品牌名称", isPresented: $showRenameBrandAlert) {
+                TextField("品牌名称", text: $renameBrandText)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let name = renameBrandText
+                    Task { _ = await store.cloudRenameBrand(name: name) }
+                }
+            } message: {
+                Text("品牌名称将对全店生效。")
+            }
+            .alert("修改门店名称", isPresented: Binding(
+                get: { renameStoreTarget != nil },
+                set: { if !$0 { renameStoreTarget = nil } }
+            )) {
+                TextField("门店名称", text: $renameStoreText)
+                Button("取消", role: .cancel) { renameStoreTarget = nil }
+                Button("保存") {
+                    guard let target = renameStoreTarget else { return }
+                    let name = renameStoreText
+                    renameStoreTarget = nil
+                    Task {
+                        let r = await store.cloudUpdateStoreName(name, storeId: target.storeId)
+                        if r.ok && target.storeId == store.currentCloudStoreId {
+                            account.storeName = store.cloudStore?.name ?? name
+                        }
+                        memberStatusMsg = (r.ok, r.message)
+                    }
+                }
+            } message: {
+                Text("将修改「\(renameStoreTarget?.name ?? "")」的名称。")
+            }
+            .alert("删除门店", isPresented: Binding(
+                get: { deleteStoreTarget != nil },
+                set: { if !$0 { deleteStoreTarget = nil; deleteStoreConfirmText = "" } }
+            )) {
+                TextField("输入门店名称确认", text: $deleteStoreConfirmText)
+                Button("取消", role: .cancel) {
+                    deleteStoreTarget = nil
+                    deleteStoreConfirmText = ""
+                }
+                Button("确认删除", role: .destructive) {
+                    guard let target = deleteStoreTarget else { return }
+                    let confirm = deleteStoreConfirmText
+                    deleteStoreTarget = nil
+                    deleteStoreConfirmText = ""
+                    Task {
+                        let r = await store.cloudDeleteStore(storeId: target.storeId, confirmName: confirm)
+                        memberStatusMsg = (r.ok, r.message)
+                        if r.ok {
+                            account.storeName = store.cloudStore?.name ?? account.storeName
+                            await refreshMembers()
+                        }
+                    }
+                }
+            } message: {
+                Text("软删除「\(deleteStoreTarget?.name ?? "")」后可在「已删除门店」中恢复。请输入完整门店名称确认。")
+            }
+            .confirmationDialog(
+                "移出本店？",
+                isPresented: Binding(
+                    get: { removeMemberTarget != nil },
+                    set: { if !$0 { removeMemberTarget = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("移出本店", role: .destructive) {
+                    guard let target = removeMemberTarget else { return }
+                    removeMemberTarget = nil
+                    Task {
+                        let r = await store.cloudRemoveMemberFromStore(
+                            userId: target.userId,
+                            storeId: target.storeId ?? store.currentCloudStoreId
+                        )
+                        memberStatusMsg = (r.ok, r.message)
+                        if r.ok { await refreshMembers() }
+                    }
+                }
+                Button("取消", role: .cancel) { removeMemberTarget = nil }
+            } message: {
+                Text("将「\(removeMemberTarget?.displayName ?? "")」移出「\(store.currentCloudStoreName)」，不影响其账号及其他门店关系。")
+            }
+            .confirmationDialog(
+                disableAccountTarget?.accountActive == false ? "启用账号？" : "停用账号？",
+                isPresented: Binding(
+                    get: { disableAccountTarget != nil },
+                    set: { if !$0 { disableAccountTarget = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(disableAccountTarget?.accountActive == false ? "启用账号" : "停用账号", role: .destructive) {
+                    guard let target = disableAccountTarget else { return }
+                    let nextActive = target.accountActive == false
+                    disableAccountTarget = nil
+                    Task {
+                        let r = await store.cloudDisableAccount(userId: target.userId, active: nextActive)
+                        memberStatusMsg = (r.ok, r.message)
+                        if r.ok { await refreshMembers() }
+                    }
+                }
+                Button("取消", role: .cancel) { disableAccountTarget = nil }
+            } message: {
+                Text("这是全局操作：「\(disableAccountTarget?.displayName ?? "")」在所有门店都将\(disableAccountTarget?.accountActive == false ? "恢复登录" : "无法登录")。如只想限制本店，请用「在本店停用」或「移出本店」。")
+            }
             .alert("重设成员密码", isPresented: Binding(
                 get: { resetPwdMember != nil },
                 set: { if !$0 { resetPwdMember = nil; resetPwdText = "" } }
@@ -783,7 +1037,7 @@ struct AccountEditorSheet: View {
                     resetPwdMember = nil
                     resetPwdText = ""
                     Task {
-                        let r = await store.cloudUpdateMember(userId: member.userId, password: pwd)
+                        let r = await store.cloudUpdateMember(userId: member.userId, password: pwd, storeId: member.storeId ?? store.currentCloudStoreId)
                         memberStatusMsg = (r.ok, r.message)
                         if r.ok { store.showToast("已重设「\(member.displayName)」密码") }
                     }
@@ -806,7 +1060,7 @@ struct AccountEditorSheet: View {
     }
 
     private func refreshMembers() async {
-        let res = await store.cloudListMembers()
+        let res = await store.cloudListMembers(storeId: store.currentCloudStoreId)
         if res.ok {
             members = res.members
             if let current = memberStatusMsg, !current.ok {

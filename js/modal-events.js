@@ -16,9 +16,10 @@
       const sel = e.target && e.target.closest ? e.target.closest('select[data-action="cloud-change-member-role"]') : null;
       if (!sel) return;
       const userId = sel.dataset.userId;
+      const storeId = sel.dataset.storeId || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : '');
       const nextRole = sel.value || 'viewer';
       if (!userId) return;
-      cloudUpdateMember({ userId, role: nextRole }).then((res) => {
+      cloudUpdateMember({ userId, storeId, role: nextRole }).then((res) => {
         if (res.ok) {
           showToast(`已设为${typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(nextRole) : nextRole}`);
           openAccountModal('edit');
@@ -401,9 +402,7 @@
       } else if (action === 'cloud-refresh-members') {
         const box = document.getElementById('cloud-members-list');
         if (box) box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--muted);">正在刷新成员…</p>`;
-        const listReq = (typeof isCloudBrandOwner === 'function' && isCloudBrandOwner() && typeof cloudListBrandMembers === 'function')
-          ? cloudListBrandMembers()
-          : cloudListMembers();
+        const listReq = cloudListMembers(typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : undefined);
         listReq.then((res) => {
           const cfg = loadCloudConfig();
           if (box && res.ok) {
@@ -414,6 +413,107 @@
         });
       } else if (action === 'cloud-open-create-member') {
         if (typeof openCloudCreateMemberModal === 'function') openCloudCreateMemberModal();
+      } else if (action === 'cloud-open-add-membership') {
+        if (typeof openCloudAddMembershipModal === 'function') openCloudAddMembershipModal();
+      } else if (action === 'cloud-open-transfer-member') {
+        if (typeof openCloudTransferMemberModal === 'function') openCloudTransferMemberModal(btn.dataset.userId || '', btn.dataset.storeId || '');
+      } else if (action === 'cloud-open-rename-brand') {
+        if (typeof openCloudRenameBrandModal === 'function') openCloudRenameBrandModal();
+      } else if (action === 'cloud-open-rename-store') {
+        if (typeof openCloudRenameStoreModal === 'function') openCloudRenameStoreModal(btn.dataset.storeId || '', btn.dataset.storeName || '');
+      } else if (action === 'cloud-open-deleted-stores') {
+        if (typeof openCloudDeletedStoresModal === 'function') openCloudDeletedStoresModal();
+      } else if (action === 'cloud-open-audit-logs') {
+        if (typeof openCloudAuditLogsModal === 'function') openCloudAuditLogsModal(0);
+      } else if (action === 'cloud-audit-more') {
+        if (typeof openCloudAuditLogsModal === 'function') openCloudAuditLogsModal(Number(btn.dataset.offset) || 0);
+      } else if (action === 'cloud-restore-store') {
+        const targetStoreId = btn.dataset.storeId || '';
+        if (!targetStoreId) return;
+        cloudRestoreStore(targetStoreId).then((res) => {
+          if (res.ok) {
+            showToast('门店已恢复');
+            cloudListMyStores().then(() => openAccountModal('edit'));
+          } else {
+            showToast(res.error || '恢复失败', true);
+          }
+        });
+      } else if (action === 'cloud-delete-store') {
+        const targetStoreId = btn.dataset.storeId || '';
+        const targetStoreName = btn.dataset.storeName || '';
+        if (!targetStoreId) return;
+        openConfirmDialog({
+          title: '删除门店',
+          message: `软删除「${targetStoreName}」：成员将不能进入该店，数据归档保留，30 天内可在「已删除门店」恢复。请输入门店名称确认。`,
+          confirmText: '删除门店',
+          icon: 'trash-2',
+          danger: true,
+          input: { value: '', placeholder: `请输入「${targetStoreName}」`, maxLength: 60 },
+          onConfirm: (rawInput) => {
+            const confirmName = String(rawInput || '').trim();
+            if (confirmName !== targetStoreName) {
+              showToast('门店名称不一致，已取消删除', true);
+              return;
+            }
+            const wasCurrent = typeof getCurrentCloudStoreId === 'function' && getCurrentCloudStoreId() === targetStoreId;
+            cloudDeleteStore(targetStoreId, confirmName).then((res) => {
+              if (!res.ok) {
+                showToast(res.error || '删除失败', true);
+                return;
+              }
+              showToast('门店已删除（30 天内可恢复）');
+              if (wasCurrent && typeof cloudRefreshSession === 'function') {
+                cloudRefreshSession().then(() => { closeModal(); render(); });
+              } else {
+                cloudListMyStores().then(() => openAccountModal('edit'));
+              }
+            });
+          }
+        });
+      } else if (action === 'cloud-remove-member-from-store') {
+        const userId = btn.dataset.userId || '';
+        const storeId = btn.dataset.storeId || '';
+        const uname = btn.dataset.username || '';
+        openConfirmDialog({
+          title: '移出本店',
+          message: `把账号「${uname}」移出本店？只断开本店关系，账号本身和其他门店资格不受影响。`,
+          confirmText: '移出',
+          icon: 'user-minus',
+          danger: true,
+          onConfirm: () => {
+            cloudRemoveMemberFromStore(userId, storeId).then((res) => {
+              if (res.ok) {
+                showToast('已移出本店');
+                openAccountModal('edit');
+              } else {
+                showToast(res.error || '移出失败', true);
+              }
+            });
+          }
+        });
+      } else if (action === 'cloud-toggle-account-active') {
+        const userId = btn.dataset.userId || '';
+        const uname = btn.dataset.username || '';
+        const nextActive = btn.dataset.nextActive === '1';
+        openConfirmDialog({
+          title: nextActive ? '启用账号' : '停用账号',
+          message: nextActive
+            ? `启用账号「${uname}」？启用后可按各门店角色登录。`
+            : `全局停用账号「${uname}」？该账号将不能登录任何门店（与「本店停用」不同）。`,
+          confirmText: nextActive ? '启用' : '停用账号',
+          icon: nextActive ? 'play-circle' : 'pause-circle',
+          danger: !nextActive,
+          onConfirm: () => {
+            cloudDisableAccount(userId, nextActive).then((res) => {
+              if (res.ok) {
+                showToast(nextActive ? '账号已启用' : '账号已停用');
+                openAccountModal('edit');
+              } else {
+                showToast(res.error || '操作失败', true);
+              }
+            });
+          }
+        });
       } else if (action === 'cloud-open-create-store') {
         if (typeof openCloudCreateStoreModal === 'function') openCloudCreateStoreModal();
       } else if (action === 'cloud-open-transfer-owner') {
@@ -438,18 +538,21 @@
         const nextStatus = btn.dataset.nextStatus === 'archived' ? 'archived' : 'active';
         if (!targetStoreId) return;
         openConfirmDialog({
-          title: nextStatus === 'archived' ? '停用门店' : '恢复门店',
-          message: nextStatus === 'archived' ? '停用后员工将无法切换到该门店，数据会完整保留。确定继续吗？' : '确定恢复该门店的正常使用吗？',
-          confirmText: nextStatus === 'archived' ? '停用' : '恢复',
+          title: nextStatus === 'archived' ? '停用门店' : '启用门店',
+          message: nextStatus === 'archived' ? '停用后成员将无法进入该门店（多店成员自动落其他可用店），数据完整保留。与删除不同，可随时启用。确定继续吗？' : '确定启用该门店的正常使用吗？',
+          confirmText: nextStatus === 'archived' ? '停用' : '启用',
           icon: nextStatus === 'archived' ? 'pause-circle' : 'play-circle',
           danger: nextStatus === 'archived',
           onConfirm: () => {
+            const wasCurrent = typeof getCurrentCloudStoreId === 'function' && getCurrentCloudStoreId() === targetStoreId;
             cloudUpdateStoreStatus(targetStoreId, nextStatus).then((res) => {
               if (res.ok) {
-                cloudListMyStores().then(() => {
-                  showToast(nextStatus === 'archived' ? '门店已停用' : '门店已恢复');
-                  openAccountModal('edit');
-                });
+                showToast(nextStatus === 'archived' ? '门店已停用' : '门店已启用');
+                if (wasCurrent && nextStatus === 'archived' && typeof cloudRefreshSession === 'function') {
+                  cloudRefreshSession().then(() => { closeModal(); render(); });
+                } else {
+                  cloudListMyStores().then(() => openAccountModal('edit'));
+                }
               } else {
                 showToast(res.error || '操作失败', true);
               }
@@ -508,8 +611,9 @@
         showToast('已恢复全部已隐藏条目');
       } else if (action === 'cloud-toggle-member-role') {
         const userId = btn.dataset.userId;
+        const storeId = btn.dataset.storeId || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : '');
         const nextRole = btn.dataset.nextRole || 'viewer';
-        cloudUpdateMember({ userId, role: nextRole }).then((res) => {
+        cloudUpdateMember({ userId, storeId, role: nextRole }).then((res) => {
           if (res.ok) {
             showToast(`已设为${typeof getCloudRoleLabel === 'function' ? getCloudRoleLabel(nextRole) : nextRole}`);
             openAccountModal('edit');
@@ -519,10 +623,11 @@
         });
       } else if (action === 'cloud-toggle-member-active') {
         const userId = btn.dataset.userId;
+        const storeId = btn.dataset.storeId || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : '');
         const nextActive = btn.dataset.nextActive === '1';
-        cloudUpdateMember({ userId, active: nextActive }).then((res) => {
+        cloudUpdateMember({ userId, storeId, active: nextActive }).then((res) => {
           if (res.ok) {
-            showToast(nextActive ? '已启用账号' : '已停用账号');
+            showToast(nextActive ? '已在本店启用' : '已在本店停用');
             openAccountModal('edit');
           } else {
             showToast(res.error || '更新状态失败', true);
@@ -545,7 +650,7 @@
               showToast('密码长度至少 8 位', true);
               return;
             }
-            cloudUpdateMember({ userId, password: clean }).then((res) => {
+            cloudUpdateMember({ userId, storeId: btn.dataset.storeId || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : ''), password: clean }).then((res) => {
               if (res.ok) showToast(`已重置「${uname}」密码`);
               else showToast(res.error || '重置失败', true);
             });
@@ -1872,7 +1977,7 @@
           cloudUpdateProfile({ displayName: nextUserName, phone: nextPhone, avatar: nextAvatar }).catch(() => {});
         }
         if (cloudSigned && typeof hasCloudPermission === 'function' && hasCloudPermission('storeManage') && nextStoreName !== prevCloudStoreName && typeof cloudUpdateStoreName === 'function') {
-          cloudUpdateStoreName(nextStoreName).then(() => render()).catch(() => {});
+          cloudUpdateStoreName(nextStoreName, typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : undefined).then(() => render()).catch(() => {});
         }
         return;
       }
@@ -2000,7 +2105,8 @@
           displayName: String(fd.get('displayName') || '').trim(),
           username: String(fd.get('username') || '').trim(),
           password: String(fd.get('password') || ''),
-          role: String(fd.get('role') || 'viewer')
+          role: String(fd.get('role') || 'viewer'),
+          storeId: String(fd.get('storeId') || '').trim() || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : '')
         };
         cloudCreateMember(payload).then((res) => {
           if (!res.ok) {
@@ -2015,6 +2121,56 @@
           showToast(`已创建账号「${payload.displayName || payload.username}」`);
           openAccountModal('edit');
         });
+        return;
+      }
+
+      if (mode === 'cloud-add-membership' || mode === 'cloud-transfer-member'
+        || mode === 'cloud-rename-brand' || mode === 'cloud-rename-store') {
+        const box = document.getElementById('cloud-status-box');
+        const showBoxErr = (msg) => {
+          if (box) {
+            box.classList.remove('hidden');
+            box.style.color = '#C81E1E';
+            box.textContent = msg;
+          }
+          showToast(msg, true);
+        };
+        let req;
+        let successMsg;
+        if (mode === 'cloud-add-membership') {
+          req = cloudAddMembership({
+            username: String(fd.get('username') || '').trim(),
+            storeId: String(fd.get('storeId') || '').trim(),
+            role: String(fd.get('role') || 'staff')
+          });
+          successMsg = '已加入门店';
+        } else if (mode === 'cloud-transfer-member') {
+          req = cloudTransferMemberStore({
+            userId: e.target.dataset.editId || '',
+            fromStoreId: e.target.dataset.storeId || '',
+            toStoreId: String(fd.get('toStoreId') || '').trim(),
+            role: String(fd.get('role') || 'staff')
+          });
+          successMsg = '已调店';
+        } else if (mode === 'cloud-rename-brand') {
+          req = cloudRenameBrand(String(fd.get('name') || '').trim());
+          successMsg = '品牌名称已更新';
+        } else {
+          req = cloudUpdateStoreName(
+            String(fd.get('name') || '').trim(),
+            e.target.dataset.storeId || (typeof getCurrentCloudStoreId === 'function' ? getCurrentCloudStoreId() : undefined)
+          );
+          successMsg = '门店名称已更新';
+        }
+        req.then((res) => {
+          if (!res.ok) {
+            showBoxErr(res.error || '操作失败');
+            return;
+          }
+          showToast(successMsg);
+          if (mode === 'cloud-rename-brand' || mode === 'cloud-rename-store') render();
+          openAccountModal('edit');
+        }).catch(() => showBoxErr('网络请求失败，请稍后重试'));
         return;
       }
 
@@ -2148,6 +2304,8 @@
           if (!pk) return;
           const checked = Boolean(cb.checked);
           const defaultOn = baseSet.has(pk);
+          // 品牌级权限不可覆盖授予，保存时一律剔除（防旧弹窗/缓存残留）
+          if (typeof CLOUD_BRAND_SCOPED_PERMS !== 'undefined' && CLOUD_BRAND_SCOPED_PERMS.has(pk)) return;
           if (checked !== defaultOn) {
             overrides[pk] = checked;
           }

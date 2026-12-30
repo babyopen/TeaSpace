@@ -360,8 +360,15 @@
         delete form.dataset.editId;
       }
       title.textContent = isEdit ? '编辑备料' : '新建备料';
+      const kbIsBrandScope = isEdit
+        ? doc.origin !== 'store'
+        : !(typeof isCloudSignedIn === 'function' && isCloudSignedIn()
+          && !(typeof hasCloudPermission === 'function' && hasCloudPermission('sopWrite')));
       form.innerHTML = `
         ${!isEdit && typeof renderFormulaCreateSwitcher === 'function' ? renderFormulaCreateSwitcher('kb') : ''}
+        ${typeof renderBrandScopeHintHtml === 'function'
+          ? (kbIsBrandScope ? renderBrandScopeHintHtml('备料/SOP') : renderStoreScopeHintHtml('备料/SOP'))
+          : ''}
         <div>
           <label class="field-label">备料名称 *</label>
           <input name="title" required value="${isEdit ? escapeHtml(doc.title) : ''}" placeholder="例如：摇美味奶茶 / 黄金珍珠" class="glass-input w-full" />

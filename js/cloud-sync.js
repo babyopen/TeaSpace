@@ -308,7 +308,13 @@ function switchToStoreSandbox(nextStoreId, initializeEmpty = false) {
     clearTimeout(__userAiPushTimer);
     __userAiPushTimer = null;
   }
-  const prevSid = typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest';
+  if (__cloudAutoPushTimer !== null) {
+    clearTimeout(__cloudAutoPushTimer);
+    __cloudAutoPushTimer = null;
+  }
+  // 本标签内存状态绑定的沙盒（双标签时 localStorage active 已被另一标签改掉，
+  // 不能把本标签旧状态写进另一标签的门店沙盒）
+  const prevSid = typeof getBoundStoreId === 'function' ? getBoundStoreId() : 'guest';
   const nextSid = typeof sanitizeStoreIdForKey === 'function' ? sanitizeStoreIdForKey(nextStoreId) : 'guest';
   if (prevSid && prevSid !== nextSid) {
     persistCurrentCloudMeta(prevSid);
@@ -379,12 +385,184 @@ function hasCloudPermission(permKey) {
 
 function isCloudBrandOwner() {
   const cfg = loadCloudConfig();
-  return Boolean(isCloudSignedIn() && (cfg.role === 'brand_owner' || (cfg.user && cfg.user.role === 'brand_owner') || hasCloudPermission('brandManage')));
+  // 品牌级权限不可覆盖授予单店成员，总账号身份只认 role，不认 brandManage 覆盖
+  return Boolean(isCloudSignedIn() && (cfg.role === 'brand_owner' || (cfg.user && cfg.user.role === 'brand_owner')));
 }
 
 function isCloudOwner() {
   if (!isCloudSignedIn()) return false;
-  return hasCloudPermission('storeManage') || hasCloudPermission('brandManage');
+  return hasCloudPermission('storeManage') || isCloudBrandOwner();
+}
+
+function getCurrentCloudStoreId() {
+  const cfg = loadCloudConfig();
+  return String((cfg.store && cfg.store.storeId) || '').trim();
+}
+
+function getBoundSandboxStoreId() {
+  return typeof getBoundStoreId === 'function' ? getBoundStoreId() : 'guest';
+}
+
+// 保存/推送前归属校验：本标签沙盒与云端会话门店不一致时拒绝，提示刷新
+function assertCloudSandboxOwnership(silent) {
+  if (!isCloudSignedIn()) return true;
+  const cloudSid = getCurrentCloudStoreId();
+  const boundSid = getBoundSandboxStoreId();
+  if (cloudSid && boundSid && cloudSid !== boundSid) {
+    if (!silent && typeof showToast === 'function') {
+      showToast('检测到门店已在其他窗口切换，本窗口数据归属不一致，请刷新页面后再操作', true);
+    }
+    return false;
+  }
+  return true;
+}
+
+// STORE_MISMATCH 对齐：把服务端会话切回本标签沙盒门店（本地数据归属不变）
+async function alignCloudSessionToLocalStore(localStoreId) {
+  const res = await cloudCall('switchStore', { storeId: localStoreId });
+  if (!res.ok) return res;
+  const cfg = loadCloudConfig();
+  saveCloudConfig({
+    brand: res.brand || cfg.brand,
+    store: res.store,
+    stores: Array.isArray(res.stores) ? res.stores : cfg.stores,
+    role: res.role || cfg.role,
+    permissions: Array.isArray(res.permissions) ? res.permissions : cfg.permissions,
+    lastStoreId: localStoreId
+  });
+  return res;
+}
+
+// 对齐到服务端门店：完整切沙盒（不拉取，调用方决定）
+async function alignCloudSandboxToServerStore(serverStoreId) {
+  const res = await cloudCall('switchStore', { storeId: serverStoreId });
+  if (!res.ok) return res;
+  const newStoreId = String((res.store && res.store.storeId) || serverStoreId).trim();
+  switchToStoreSandbox(newStoreId, false);
+  const meta = restoreCloudMeta(newStoreId);
+  saveCloudConfig({
+    ...meta,
+    brand: res.brand || loadCloudConfig().brand,
+    store: res.store,
+    stores: Array.isArray(res.stores) ? res.stores : loadCloudConfig().stores,
+    role: res.role || loadCloudConfig().role,
+    permissions: Array.isArray(res.permissions) ? res.permissions : loadCloudConfig().permissions,
+    lastStoreId: newStoreId
+  });
+  if (typeof state !== 'undefined' && state && state.account) {
+    state.account.storeName = (res.store && res.store.name) || state.account.storeName;
+    state.account.role = getCloudRoleLabel(res.role);
+    __skipCloudAutoPush = true;
+    if (typeof saveState === 'function') saveState(newStoreId);
+    __skipCloudAutoPush = false;
+  }
+  return res;
+}
+
+// ---- guest 离线数据登录后提示导入到当前店（不自动合并）----
+let __pendingGuestImportPrompt = false;
+function readGuestSandboxCounts() {
+  try {
+    const raw = localStorage.getItem('teaspace_store_guest_state_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const defIds = {};
+    ['recipes', 'inventory', 'batches', 'sopDocs', 'materialCatalog', 'stocktakeLogs'].forEach((k) => {
+      defIds[k] = new Set(((typeof DEFAULT_STATE !== 'undefined' && DEFAULT_STATE[k]) || []).map((x) => x && x.id));
+    });
+    const counts = {};
+    let total = 0;
+    Object.keys(defIds).forEach((k) => {
+      const arr = Array.isArray(parsed[k]) ? parsed[k] : [];
+      // 只算用户自建（非内置示例 id），避免每次登录都弹示例数据
+      counts[k] = arr.filter((x) => x && !defIds[k].has(x.id)).length;
+      total += counts[k];
+    });
+    return total > 0 ? { parsed, counts, total } : null;
+  } catch (e) {
+    return null;
+  }
+}
+function maybePromptGuestImport() {
+  if (!__pendingGuestImportPrompt || !isCloudSignedIn()) return;
+  __pendingGuestImportPrompt = false;
+  const guest = readGuestSandboxCounts();
+  if (!guest) return;
+  const cfg = loadCloudConfig();
+  const promptKey = `teaspace_guest_import_prompted_${(cfg.user && cfg.user.userId) || ''}_${getCurrentCloudStoreId()}`;
+  try {
+    if (localStorage.getItem(promptKey)) return;
+    localStorage.setItem(promptKey, '1');
+  } catch (e) {}
+  const storeName = (cfg.store && cfg.store.name) || '当前门店';
+  const parts = [];
+  if (guest.counts.recipes) parts.push(`配方 ${guest.counts.recipes} 条`);
+  if (guest.counts.sopDocs) parts.push(`备料 ${guest.counts.sopDocs} 条`);
+  if (guest.counts.inventory) parts.push(`原料 ${guest.counts.inventory} 条`);
+  if (guest.counts.batches) parts.push(`效期批次 ${guest.counts.batches} 条`);
+  if (guest.counts.stocktakeLogs) parts.push(`盘点记录 ${guest.counts.stocktakeLogs} 条`);
+  if (guest.counts.materialCatalog) parts.push(`物料 ${guest.counts.materialCatalog} 条`);
+  if (typeof openConfirmDialog !== 'function') return;
+  openConfirmDialog({
+    title: '导入离线数据？',
+    message: `检测到离线模式下有自建数据（${parts.join('、')}）。是否导入到当前门店「${storeName}」？配方/备料将作为本店条目导入，不会自动合并，取消则保留在离线沙盒。`,
+    confirmText: '导入到本店',
+    cancelText: '暂不导入',
+    icon: 'download',
+    onConfirm: () => {
+      const defIds = {};
+      ['recipes', 'inventory', 'batches', 'sopDocs', 'materialCatalog', 'stocktakeLogs'].forEach((k) => {
+        defIds[k] = new Set(((typeof DEFAULT_STATE !== 'undefined' && DEFAULT_STATE[k]) || []).map((x) => x && x.id));
+      });
+      let imported = 0;
+      ['recipes', 'sopDocs', 'inventory', 'batches', 'stocktakeLogs'].forEach((k) => {
+        if (!Array.isArray(state[k])) state[k] = [];
+        const existIds = new Set(state[k].map((x) => x && x.id));
+        (Array.isArray(guest.parsed[k]) ? guest.parsed[k] : []).forEach((item) => {
+          if (!item || defIds[k].has(item.id) || existIds.has(item.id)) return;
+          const copy = JSON.parse(JSON.stringify(item));
+          if (k === 'recipes' || k === 'sopDocs') copy.origin = 'store';
+          state[k].unshift(copy);
+          imported += 1;
+        });
+      });
+      if (hasCloudPermission('brandSettingsWrite') && Array.isArray(guest.parsed.materialCatalog)) {
+        if (!Array.isArray(state.materialCatalog)) state.materialCatalog = [];
+        const existIds = new Set(state.materialCatalog.map((x) => x && x.id));
+        guest.parsed.materialCatalog.forEach((item) => {
+          if (!item || defIds.materialCatalog.has(item.id) || existIds.has(item.id)) return;
+          state.materialCatalog.unshift(JSON.parse(JSON.stringify(item)));
+          imported += 1;
+        });
+      }
+      if (imported > 0) {
+        saveState();
+        if (typeof render === 'function') render();
+        if (typeof showToast === 'function') showToast(`已导入 ${imported} 条离线数据到「${storeName}」，将自动同步`);
+      } else if (typeof showToast === 'function') {
+        showToast('离线数据与本店已有条目重复，未导入');
+      }
+    }
+  });
+}
+
+// 已按方案 A 移除全局顶部门店栏；切店入口仅在「我的」页多店时显示，保留空函数兼容旧调用
+function renderCurrentStoreBar() {}
+
+// 总部数据编辑提示：保存后全品牌门店生效
+function renderBrandScopeHintHtml(kindLabel) {
+  if (!isCloudSignedIn()) return '';
+  return `<div class="variant-editor-card text-[12px] leading-relaxed" style="color: #B45309;">
+    <p class="font-semibold">总部${escapeHtml(kindLabel || '数据')} · 全店生效</p>
+    <p>这是品牌总部条目，保存后将同步到全品牌所有门店；如只想改本店，请新建本店条目或在本店隐藏总部条目。</p>
+  </div>`;
+}
+function renderStoreScopeHintHtml(kindLabel) {
+  if (!isCloudSignedIn()) return '';
+  const cfg = loadCloudConfig();
+  const storeName = (cfg.store && cfg.store.name) || '当前门店';
+  return `<p class="text-[11.5px] leading-relaxed" style="color: var(--muted);">本店${escapeHtml(kindLabel || '条目')}，仅在「${escapeHtml(storeName)}」生效，不影响其他门店。</p>`;
 }
 
 function isCloudReadOnly() {
@@ -465,7 +643,15 @@ async function cloudCall(action, body = {}, opts = {}) {
       return { ok: false, status: resp.status, error: `云端返回异常（HTTP ${resp.status}）` };
     }
     if (!resp.ok || json.ok === false) {
-      return { ok: false, status: resp.status, code: json.code || '', currentVersion: json.currentVersion, error: json.error || `请求失败（HTTP ${resp.status}）` };
+      return {
+        ...json,
+        ok: false,
+        status: resp.status,
+        code: json.code || '',
+        serverStoreId: json.serverStoreId || '',
+        currentVersion: json.currentVersion,
+        error: json.error || `请求失败（HTTP ${resp.status}）`
+      };
     }
     return { ...json, ok: true, status: resp.status };
   } catch (err) {
@@ -484,6 +670,7 @@ async function cloudCall(action, body = {}, opts = {}) {
 async function cloudRegisterOwner({ apiUrl, brandName, storeName, username, password, displayName, deferHideAuthGate = false }) {
   const res = await cloudCall('registerOwner', { brandName: brandName || storeName, storeName, username, password, displayName }, { apiUrl, token: '' });
   if (res.ok) {
+    if (getBoundSandboxStoreId() === 'guest' && readGuestSandboxCounts()) __pendingGuestImportPrompt = true;
     const newStoreId = String((res.store && res.store.storeId) || '').trim();
     switchToStoreSandbox(newStoreId, true);
     setOfflineGuestMode(false);
@@ -520,6 +707,7 @@ async function cloudRegisterOwner({ apiUrl, brandName, storeName, username, pass
     saveState(newStoreId);
     __skipCloudAutoPush = false;
     if (!deferHideAuthGate) hideAuthGate();
+    setTimeout(() => maybePromptGuestImport(), 600);
   }
   return res;
 }
@@ -928,6 +1116,9 @@ function scheduleUserAiMessagesPush() {
 
 function applyCloudAuthSession(res, deferHideAuthGate = false) {
   const newStoreId = String((res.store && res.store.storeId) || '').trim();
+  if (getBoundSandboxStoreId() === 'guest' && readGuestSandboxCounts()) {
+    __pendingGuestImportPrompt = true;
+  }
   switchToStoreSandbox(newStoreId, false);
   setOfflineGuestMode(false);
   hideCloudOfflineBanner();
@@ -964,7 +1155,8 @@ function applyCloudAuthSession(res, deferHideAuthGate = false) {
 }
 
 async function cloudLogin({ apiUrl, username, password, deferHideAuthGate = false }) {
-  const res = await cloudCall('login', { username, password }, { apiUrl, token: '' });
+  const lastStoreId = loadCloudConfig().lastStoreId || '';
+  const res = await cloudCall('login', { username, password, ...(lastStoreId ? { storeId: lastStoreId } : {}) }, { apiUrl, token: '' });
   if (res.ok) {
     applyCloudAuthSession(res, deferHideAuthGate);
   }
@@ -978,17 +1170,52 @@ async function cloudRefreshSession() {
   if (res.ok) {
     const newStoreId = String((res.store && res.store.storeId) || '').trim();
     const role = res.role || (res.user && res.user.role) || cfg.role || 'viewer';
-    saveCloudConfig({
-      user: res.user,
-      brand: res.brand || cfg.brand || null,
-      store: res.store,
-      stores: Array.isArray(res.stores) ? res.stores : cfg.stores,
-      role,
-      permissions: Array.isArray(res.permissions) ? res.permissions : cfg.permissions,
-      lastStoreId: newStoreId || cfg.lastStoreId || '',
-      dataVersion: Number((res.store && res.store.dataVersion) || cfg.dataVersion || 0)
-    });
-    applySelfUserPayload(res.user);
+    const boundSid = getBoundSandboxStoreId();
+    if (newStoreId && boundSid !== 'guest' && newStoreId !== boundSid) {
+      // 服务端会话门店已变（停用/删除/被移出后落其他店，或另一窗口切店）：
+      // 走完整切店（切沙盒+恢复该店同步元数据+拉取），不能只改配置串数据
+      if (__cloudAutoPushTimer !== null) {
+        clearTimeout(__cloudAutoPushTimer);
+        __cloudAutoPushTimer = null;
+      }
+      switchToStoreSandbox(newStoreId, false);
+      const meta = restoreCloudMeta(newStoreId);
+      saveCloudConfig({
+        ...meta,
+        user: res.user,
+        brand: res.brand || cfg.brand || null,
+        store: res.store,
+        stores: Array.isArray(res.stores) ? res.stores : cfg.stores,
+        role,
+        permissions: Array.isArray(res.permissions) ? res.permissions : cfg.permissions,
+        lastStoreId: newStoreId
+      });
+      if (typeof state !== 'undefined' && state && state.account) {
+        state.account.storeName = (res.store && res.store.name) || state.account.storeName;
+        state.account.role = getCloudRoleLabel(role);
+        __skipCloudAutoPush = true;
+        saveState(newStoreId);
+        __skipCloudAutoPush = false;
+      }
+      applySelfUserPayload(res.user);
+      await cloudIncrementalPull({ preferRemote: true }).catch(() => {});
+      if (typeof render === 'function') render();
+    } else {
+      if (newStoreId && boundSid === 'guest') {
+        switchToStoreSandbox(newStoreId, false);
+      }
+      saveCloudConfig({
+        user: res.user,
+        brand: res.brand || cfg.brand || null,
+        store: res.store,
+        stores: Array.isArray(res.stores) ? res.stores : cfg.stores,
+        role,
+        permissions: Array.isArray(res.permissions) ? res.permissions : cfg.permissions,
+        lastStoreId: newStoreId || cfg.lastStoreId || '',
+        dataVersion: Number((res.store && res.store.dataVersion) || cfg.dataVersion || 0)
+      });
+      applySelfUserPayload(res.user);
+    }
     cloudPullUserAiMessages().catch(() => {});
     hideCloudOfflineBanner();
     applyReadOnlyChrome();
@@ -1054,7 +1281,8 @@ async function cloudResetPasswordByEmail({ apiUrl, email, code, newPassword }) {
 }
 
 async function cloudLoginByEmailCode({ apiUrl, email, code, deferHideAuthGate = false }) {
-  const res = await cloudCall('loginByEmailCode', { email, code }, { apiUrl, token: '' });
+  const lastStoreId = loadCloudConfig().lastStoreId || '';
+  const res = await cloudCall('loginByEmailCode', { email, code, ...(lastStoreId ? { storeId: lastStoreId } : {}) }, { apiUrl, token: '' });
   if (res.ok) {
     applyCloudAuthSession(res, deferHideAuthGate);
   }
@@ -1082,29 +1310,33 @@ async function cloudUpdateStoreStatus(storeId, status) {
   return cloudCall('updateStoreStatus', { storeId, status });
 }
 
-async function cloudSwitchStore(storeId) {
-  const res = await cloudCall('switchStore', { storeId });
+async function cloudSwitchStore(storeId, opts = {}) {
+  const targetStoreId = String(storeId || '').trim();
+  if (!targetStoreId) return { ok: false, error: '缺少门店' };
+  if (__cloudAutoPushTimer !== null) {
+    clearTimeout(__cloudAutoPushTimer);
+    __cloudAutoPushTimer = null;
+  }
+  // 切店先推当前店 pending，避免改动留在旧沙盒被遗忘；推送失败/冲突则取消切换
+  if (!opts.skipPendingPush && isCloudSignedIn() && !isCloudReadOnly()
+    && targetStoreId !== getCurrentCloudStoreId() && hasPendingCloudPush()) {
+    const pushRes = await cloudIncrementalPush();
+    if (!pushRes.ok || (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0)) {
+      return {
+        ok: false,
+        error: pushRes.ok
+          ? '当前门店有同步冲突，请先在「门店云同步」处理后再切换'
+          : `当前门店待同步改动推送失败（${pushRes.error || '网络异常'}），已取消切换`
+      };
+    }
+  }
+  const res = await alignCloudSandboxToServerStore(targetStoreId);
   if (!res.ok) return res;
-  const newStoreId = String((res.store && res.store.storeId) || storeId).trim();
-  switchToStoreSandbox(newStoreId, false);
-  const meta = restoreCloudMeta(newStoreId);
-  saveCloudConfig({
-    ...meta,
-    brand: res.brand || loadCloudConfig().brand,
-    store: res.store,
-    stores: Array.isArray(res.stores) ? res.stores : loadCloudConfig().stores,
-    role: res.role || loadCloudConfig().role,
-    permissions: Array.isArray(res.permissions) ? res.permissions : loadCloudConfig().permissions,
-    lastStoreId: newStoreId,
-    brandRev: 0,
-    storeRev: 0
-  });
-  state.account.storeName = (res.store && res.store.name) || state.account.storeName;
-  state.account.role = getCloudRoleLabel(res.role);
-  __skipCloudAutoPush = true;
-  saveState(newStoreId);
-  __skipCloudAutoPush = false;
-  await cloudIncrementalPull({ preferRemote: true }).catch(() => {});
+  // brandRev/storeRev 以该店 meta 为准后全量 preferRemote 拉取对齐
+  saveCloudConfig({ brandRev: 0, storeRev: 0 });
+  if (!opts.skipPull) {
+    await cloudIncrementalPull({ preferRemote: true }).catch(() => {});
+  }
   applyReadOnlyChrome();
   return res;
 }
@@ -1122,11 +1354,56 @@ async function cloudListBrandMembers(storeId) {
 }
 
 async function cloudCreateMember({ username, password, displayName, role, storeId, permissions }) {
-  return cloudCall('createMember', { username, password, displayName, role, storeId, permissions });
+  return cloudCall('createMember', {
+    username, password, displayName, role,
+    storeId: storeId || getCurrentCloudStoreId(),
+    permissions
+  });
 }
 
 async function cloudUpdateMember(patch) {
-  return cloudCall('updateMember', patch);
+  const body = { ...(patch || {}) };
+  if (!body.storeId) body.storeId = getCurrentCloudStoreId();
+  if (body.userId && !body.targetUserId) body.targetUserId = body.userId;
+  return cloudCall('updateMember', body);
+}
+
+async function cloudAddMembership({ username, userId, storeId, role, permissions }) {
+  return cloudCall('addMembership', { username, userId, storeId: storeId || getCurrentCloudStoreId(), role, permissions });
+}
+
+async function cloudRemoveMemberFromStore(userId, storeId) {
+  return cloudCall('removeMemberFromStore', { userId, storeId: storeId || getCurrentCloudStoreId() });
+}
+
+async function cloudTransferMemberStore({ userId, fromStoreId, toStoreId, role }) {
+  return cloudCall('transferMemberStore', { userId, fromStoreId, toStoreId, role });
+}
+
+async function cloudDisableAccount(userId, active) {
+  return cloudCall('disableAccount', { userId, active: Boolean(active) });
+}
+
+async function cloudRenameBrand(name) {
+  const res = await cloudCall('renameBrand', { name });
+  if (res.ok && res.brand) saveCloudConfig({ brand: res.brand });
+  return res;
+}
+
+async function cloudDeleteStore(storeId, confirmName) {
+  return cloudCall('deleteStore', { storeId, confirmName });
+}
+
+async function cloudRestoreStore(storeId) {
+  return cloudCall('restoreStore', { storeId });
+}
+
+async function cloudListDeletedStores() {
+  return cloudCall('listDeletedStores');
+}
+
+async function cloudListAuditLogs(offset = 0, limit = 50) {
+  return cloudCall('listAuditLogs', { offset, limit });
 }
 
 async function cloudTransferBrandOwner(toUserId, password) {
@@ -1153,13 +1430,19 @@ async function cloudDeleteAccount({ mode = 'self', password, confirmBrandName = 
 }
 
 async function cloudUpdateStoreName(name, storeId) {
-  const res = await cloudCall('updateStoreName', storeId ? { name, storeId } : { name });
+  const targetStoreId = storeId || getCurrentCloudStoreId();
+  const res = await cloudCall('updateStoreName', { name, storeId: targetStoreId });
   if (res.ok && res.store) {
-    saveCloudConfig({ store: res.store });
-    state.account.storeName = res.store.name;
-    __skipCloudAutoPush = true;
-    saveState();
-    __skipCloudAutoPush = false;
+    const cfg = loadCloudConfig();
+    const stores = (cfg.stores || []).map((st) => (st && st.storeId === res.store.storeId ? res.store : st));
+    const isCurrent = res.store.storeId === getCurrentCloudStoreId();
+    saveCloudConfig({ stores, ...(isCurrent ? { store: res.store } : {}) });
+    if (isCurrent) {
+      state.account.storeName = res.store.name;
+      __skipCloudAutoPush = true;
+      saveState();
+      __skipCloudAutoPush = false;
+    }
   }
   return res;
 }
@@ -1924,7 +2207,11 @@ async function cloudIncrementalPull(opts = {}) {
 }
 
 async function cloudIncrementalPullInner(opts = {}) {
+  if (isCloudSignedIn() && !assertCloudSandboxOwnership()) {
+    return { ok: false, code: 'STORE_SANDBOX_MISMATCH', error: '本窗口门店归属不一致，请刷新页面后再同步' };
+  }
   const preferRemote = Boolean(opts && opts.preferRemote);
+  const clientStoreId = getCurrentCloudStoreId();
   if (!preferRemote) healStoredSettingsConflicts();
   const cfg = loadCloudConfig();
   let brandSinceRev = preferRemote ? 0 : Number(cfg.brandRev || 0);
@@ -1963,6 +2250,7 @@ async function cloudIncrementalPullInner(opts = {}) {
   while ((hasMoreBrand || hasMoreStore) && guardPages < 50) { // 与 iOS 对齐：50 页 × 100 条/作用域
     guardPages += 1;
     const reqBody = {
+      storeId: clientStoreId,
       brandSinceRev,
       storeSinceRev,
       limit: CLOUD_SYNC_PULL_BATCH_SIZE
@@ -1976,7 +2264,27 @@ async function cloudIncrementalPullInner(opts = {}) {
       reqBody.storeSinceItemId = storeSinceItemId;
     }
     const res = await cloudCall('syncPull', reqBody);
-    if (!res.ok) return res;
+    if (!res.ok) {
+      if (res.code === 'STORE_MISMATCH' && !opts.__mismatchRetried) {
+        // 先把服务端会话切回本标签沙盒门店再重试；切不回（已停用/被移出）
+        // 则完整切到服务端门店后重新拉取，本地 pending 保留在原沙盒 meta
+        const alignRes = await alignCloudSessionToLocalStore(clientStoreId);
+        if (alignRes.ok) {
+          return cloudIncrementalPullInner({ ...opts, __mismatchRetried: true });
+        }
+        if (res.serverStoreId) {
+          const swRes = await alignCloudSandboxToServerStore(res.serverStoreId);
+          if (swRes.ok) {
+            return cloudIncrementalPullInner({ preferRemote: true, __mismatchRetried: true });
+          }
+        }
+      }
+      return res;
+    }
+    if (res.storeId && clientStoreId && res.storeId !== clientStoreId) {
+      // 拉取响应门店与本地沙盒不一致：拒绝合并，防串店
+      return { ok: false, code: 'STORE_MISMATCH', serverStoreId: res.storeId, error: '云端返回门店与本地不一致，已拒绝合并，请刷新后重试' };
+    }
 
     if (res.role) nextRole = res.role;
     if (Array.isArray(res.permissions)) nextPermissions = res.permissions;
@@ -2074,6 +2382,7 @@ async function cloudIncrementalPullInner(opts = {}) {
     }))
   });
   if (!keepPending && totalSkippedDirty === 0) clearCloudConflictDetails();
+  if (!preferRemote) setTimeout(() => maybePromptGuestImport(), 400);
   if (typeof applyReadOnlyChrome === 'function') applyReadOnlyChrome();
   if (!keepPending) hideCloudOfflineBanner();
   return {
@@ -2098,7 +2407,11 @@ async function cloudIncrementalPush(opts = {}) {
 }
 
 async function cloudIncrementalPushInner(opts = {}) {
+  if (isCloudSignedIn() && !assertCloudSandboxOwnership()) {
+    return { ok: false, code: 'STORE_SANDBOX_MISMATCH', error: '本窗口门店归属不一致，请刷新页面后再同步' };
+  }
   const force = Boolean(opts && opts.force);
+  const clientStoreId = getCurrentCloudStoreId();
   if (isCloudReadOnly()) {
     return { ok: false, error: '当前为只读账号，无权推送数据' };
   }
@@ -2159,6 +2472,7 @@ async function cloudIncrementalPushInner(opts = {}) {
       });
 
       let res = await cloudCall('syncPush', {
+        storeId: clientStoreId,
         clientId,
         changes: batch
       });
@@ -2167,9 +2481,27 @@ async function cloudIncrementalPushInner(opts = {}) {
         if (res.ok || res.code !== 'SYNC_BUSY') break;
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         res = await cloudCall('syncPush', {
+          storeId: clientStoreId,
           clientId,
           changes: batch
         });
+      }
+      if (!res.ok && res.code === 'STORE_MISMATCH' && totalApplied === 0 && !opts.__mismatchRetried) {
+        const alignRes = await alignCloudSessionToLocalStore(clientStoreId);
+        if (alignRes.ok) {
+          return cloudIncrementalPushInner({ ...opts, __mismatchRetried: true });
+        }
+        if (res.serverStoreId) {
+          await alignCloudSandboxToServerStore(res.serverStoreId).catch(() => {});
+          if (typeof render === 'function') render();
+          return {
+            ok: false, code: 'STORE_MISMATCH', serverStoreId: res.serverStoreId,
+            error: '当前门店已不可用，已切换到可用门店；原门店待同步改动保留在原沙盒'
+          };
+        }
+      }
+      if (res.ok && res.storeId && clientStoreId && res.storeId !== clientStoreId) {
+        return { ok: false, code: 'STORE_MISMATCH', serverStoreId: res.storeId, error: '云端返回门店与本地不一致，已停止推送，请刷新后重试' };
       }
       if (!res.ok) {
         if (totalApplied > 0) {
@@ -2219,12 +2551,12 @@ async function cloudIncrementalPushInner(opts = {}) {
           }
         });
         if (healable.length > 0) {
-          let retryRes = await cloudCall('syncPush', { clientId, changes: healable });
+          let retryRes = await cloudCall('syncPush', { storeId: clientStoreId, clientId, changes: healable });
           // 自愈重试同样走 SYNC_BUSY 退避，避免繁忙一次就把冲突留给用户处理
           for (const delayMs of [700, 1500, 3000]) {
             if (!retryRes || retryRes.ok || retryRes.code !== 'SYNC_BUSY') break;
             await new Promise((resolve) => setTimeout(resolve, delayMs));
-            retryRes = await cloudCall('syncPush', { clientId, changes: healable });
+            retryRes = await cloudCall('syncPush', { storeId: clientStoreId, clientId, changes: healable });
           }
           if (retryRes && retryRes.ok) {
             const retryApplied = Array.isArray(retryRes.applied) ? retryRes.applied : [];
@@ -2306,6 +2638,7 @@ function scheduleCloudAutoPush() {
   if (__skipCloudAutoPush) return;
   const cfg = loadCloudConfig();
   if (!isCloudSignedIn() || isCloudReadOnly()) return;
+  if (!assertCloudSandboxOwnership()) return;
   // 店长本地改动立即标记为待同步（Outbox），避免离线修改后被启动拉取覆盖
   saveCloudConfig({
     pendingPush: true,
@@ -2431,6 +2764,8 @@ function computeRoleEffectivePermSet(role, overrides) {
   const set = new Set(CLOUD_ROLE_DEFAULT_PERMS[role] || ['dataRead']);
   const ov = overrides && typeof overrides === 'object' ? overrides : {};
   Object.entries(ov).forEach(([k, v]) => {
+    // 存量品牌级覆盖对非总账号不生效（与服务端一致）
+    if (v === true && role !== 'brand_owner' && CLOUD_BRAND_SCOPED_PERMS.has(k)) return;
     if (v === true) set.add(k);
     else if (v === false) set.delete(k);
   });
@@ -2441,7 +2776,7 @@ function openCloudMemberPermissionsModal(userId) {
   const title = document.getElementById('modal-title');
   const form = document.getElementById('modal-form');
   if (!title || !form) return;
-  const member = (__cloudCachedMembers || []).find((m) => m && m.userId === userId);
+  const member = (__cloudCachedMembers || []).find((m) => m && m.userId === userId && !m.isBrandOwner);
   if (!member) {
     if (typeof showToast === 'function') showToast('未找到该成员信息，请先刷新列表');
     return;
@@ -2449,12 +2784,13 @@ function openCloudMemberPermissionsModal(userId) {
   const canBrandAdmin = isCloudBrandOwner();
   const baseDefaults = new Set(CLOUD_ROLE_DEFAULT_PERMS[member.role] || ['dataRead']);
   const effective = computeRoleEffectivePermSet(member.role, member.permissions);
-  const visiblePerms = CLOUD_PERMISSION_META.filter((p) => canBrandAdmin || p.group === 'store');
+  // 品牌级权限只随总账号角色存在，不可覆盖授予单店成员，弹窗不再展示可勾选项
+  const visiblePerms = CLOUD_PERMISSION_META.filter((p) => p.group === 'store');
 
   form.dataset.mode = 'cloud-member-perms';
   form.dataset.editId = member.userId;
   form.dataset.memberRole = member.role || 'viewer';
-  form.dataset.storeId = member.scopeId || '';
+  form.dataset.storeId = member.storeId || member.scopeId || getCurrentCloudStoreId();
   title.textContent = `权限设置 · ${member.displayName || member.username}`;
 
   const renderGroup = (groupKey, groupTitle) => {
@@ -2482,7 +2818,7 @@ function openCloudMemberPermissionsModal(userId) {
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     <p class="text-[12px] leading-relaxed" style="color: var(--muted);">当前角色：<strong>${getCloudRoleLabel(member.role)}</strong>。勾选或取消勾选会以「个人覆盖」方式保存，未改动的项仍跟随角色默认权限。</p>
     ${renderGroup('store', '门店级权限（仅作用于该门店）')}
-    ${canBrandAdmin ? renderGroup('brand', '品牌级权限（仅总账号可授权）') : ''}
+    ${canBrandAdmin ? '<div class="variant-editor-card"><p class="text-[12px] leading-relaxed" style="color: var(--muted);">品牌级权限（总部配方/SOP、物料库、新建/停用门店、品牌管理）仅品牌总账号角色拥有，不可通过个人覆盖授予单店成员。如需移交品牌管理，请使用「转移品牌总账号」。</p></div>' : ''}
     <div class="grid grid-cols-2 gap-2.5">
       <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
       <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">保存权限</button>
@@ -2496,6 +2832,10 @@ function renderCloudMembersHtml(members, currentUserId) {
   if (!Array.isArray(members) || members.length === 0) {
     return `<p class="text-[12px] text-center py-2" style="color: var(--muted);">暂无成员数据，点击上方「刷新」读取</p>`;
   }
+  const cfg = loadCloudConfig();
+  const actorIsBrandOwner = isCloudBrandOwner();
+  const currentStoreId = getCurrentCloudStoreId();
+  const usableStores = (cfg.stores || []).filter((st) => st && !st.deletedAt && st.status !== 'archived');
   const roleOptions = [
     { value: 'owner', label: '店长' },
     { value: 'manager', label: '主管' },
@@ -2504,32 +2844,41 @@ function renderCloudMembersHtml(members, currentUserId) {
   ];
   return members.map((m) => {
     const isSelf = m.userId === currentUserId;
-    const isBrandOwner = m.role === 'brand_owner';
-    const active = m.active !== false;
+    const isBrandOwner = m.role === 'brand_owner' || m.isBrandOwner;
+    const accountActive = m.accountActive !== undefined ? m.accountActive !== false : m.active !== false;
+    const membershipActive = m.membershipActive !== false;
+    const memberStoreId = m.storeId || m.scopeId || currentStoreId;
     const roleLabel = getCloudRoleLabel(m.role);
-    const badgeCls = (m.role === 'brand_owner' || m.role === 'owner') ? 'num-ok' : '';
+    const badgeCls = (isBrandOwner || m.role === 'owner') ? 'num-ok' : '';
     const overrideCount = m.permissions && typeof m.permissions === 'object' ? Object.keys(m.permissions).length : 0;
-    const selectHtml = (!isSelf && !isBrandOwner)
-      ? `<select data-action="cloud-change-member-role" data-user-id="${escapeHtml(m.userId)}" class="glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep); border: 0; outline: none; background: rgba(120,120,128,0.12);">${roleOptions.map(opt => `<option value="${opt.value}" ${m.role === opt.value ? 'selected' : ''}>${opt.label}</option>`).join('')}</select>`
+    // 单店店长不能动同级店长（服务端同样拦截）
+    const peerOwnerBlocked = !actorIsBrandOwner && m.role === 'owner' && !isSelf;
+    const canManage = !isSelf && !isBrandOwner && !peerOwnerBlocked;
+    const selectHtml = canManage
+      ? `<select data-action="cloud-change-member-role" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" class="glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep); border: 0; outline: none; background: rgba(120,120,128,0.12);">${roleOptions.map(opt => `<option value="${opt.value}" ${m.role === opt.value ? 'selected' : ''}>${opt.label}</option>`).join('')}</select>`
       : '';
     return `
       <div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 flex-wrap">
             <p class="text-[13px] font-semibold truncate">${escapeHtml(m.displayName || m.username)}${isSelf ? '（我）' : ''}</p>
-            <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${badgeCls}" ${badgeCls ? '' : 'style="color: var(--muted);"'}>${roleLabel}</span>
+            <span class="glass-chip px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${badgeCls}" ${badgeCls ? '' : 'style="color: var(--muted);"'}>${roleLabel}${isBrandOwner ? ' · 全品牌' : ''}</span>
             ${overrideCount > 0 ? `<span class="glass-chip px-1.5 py-0.5 rounded-full text-[10px] font-semibold" style="color: var(--accent-deep);">已自定义 ${overrideCount} 项</span>` : ''}
-            ${active ? '' : `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">已停用</span>`}
+            ${!accountActive ? `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">账号已停用</span>` : ''}
+            ${accountActive && !membershipActive && !isBrandOwner ? `<span class="status-badge status-danger text-[10px] px-1.5 py-0.5 font-semibold">本店已停用</span>` : ''}
           </div>
-          <p class="text-[11px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(m.username)}</p>
+          <p class="text-[11px] truncate mt-0.5" style="color: var(--muted);">账号：${escapeHtml(m.username)}${m.storeName ? ` · ${escapeHtml(m.storeName)}` : ''}${isBrandOwner ? '（总账号常驻，全部门店可见）' : ''}</p>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
           ${selectHtml}
-          ${(!isSelf && !isBrandOwner) ? `
-            <button type="button" data-action="cloud-open-member-perms" data-user-id="${escapeHtml(m.userId)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">权限</button>
-            <button type="button" data-action="cloud-toggle-member-active" data-user-id="${escapeHtml(m.userId)}" data-next-active="${active ? '0' : '1'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${active ? 'num-danger' : 'num-ok'}">${active ? '停用' : '启用'}</button>
+          ${canManage ? `
+            <button type="button" data-action="cloud-open-member-perms" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--accent-deep);">权限</button>
+            <button type="button" data-action="cloud-toggle-member-active" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" data-next-active="${membershipActive ? '0' : '1'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${membershipActive ? 'num-danger' : 'num-ok'}">${membershipActive ? '本店停用' : '本店启用'}</button>
+            ${actorIsBrandOwner && usableStores.length > 1 ? `<button type="button" data-action="cloud-open-transfer-member" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">调店</button>` : ''}
+            <button type="button" data-action="cloud-remove-member-from-store" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" data-username="${escapeHtml(m.username)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold num-danger">移出本店</button>
+            ${actorIsBrandOwner ? `<button type="button" data-action="cloud-toggle-account-active" data-user-id="${escapeHtml(m.userId)}" data-username="${escapeHtml(m.username)}" data-next-active="${accountActive ? '0' : '1'}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold ${accountActive ? 'num-danger' : 'num-ok'}">${accountActive ? '停用账号' : '启用账号'}</button>` : ''}
           ` : ''}
-          ${!isBrandOwner || isSelf ? `<button type="button" data-action="cloud-reset-member-pwd" data-user-id="${escapeHtml(m.userId)}" data-username="${escapeHtml(m.username)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">改密</button>` : ''}
+          ${(!isBrandOwner && !peerOwnerBlocked) || isSelf ? `<button type="button" data-action="cloud-reset-member-pwd" data-user-id="${escapeHtml(m.userId)}" data-store-id="${escapeHtml(memberStoreId)}" data-username="${escapeHtml(m.username)}" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11px] font-semibold" style="color: var(--muted);">改密</button>` : ''}
         </div>
       </div>
     `;
@@ -2613,15 +2962,34 @@ function openCloudSyncModal(initialTab) {
   refreshIcons();
 }
 
+function cloudUsableStores() {
+  const cfg = loadCloudConfig();
+  return (cfg.stores || []).filter((st) => st && st.storeId && !st.deletedAt && st.status !== 'archived');
+}
+
 function openCloudCreateMemberModal() {
   const title = document.getElementById('modal-title');
   const form = document.getElementById('modal-form');
   if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  const currentStoreId = getCurrentCloudStoreId();
+  const stores = cloudUsableStores();
   form.dataset.mode = 'cloud-create-member';
   delete form.dataset.editId;
   title.textContent = '新增门店账号';
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <div>
+      <label class="field-label">所属门店 *</label>
+      ${isCloudBrandOwner() && stores.length > 1
+        ? renderSelectShell({
+            name: 'storeId',
+            selected: currentStoreId,
+            options: stores.map((st) => ({ value: st.storeId, label: st.name || '未命名门店' }))
+          })
+        : `<p class="text-[13px] font-semibold px-1 py-1">${escapeHtml((cfg.store && cfg.store.name) || '当前门店')}</p>
+           <input type="hidden" name="storeId" value="${escapeHtml(currentStoreId)}" />`}
+    </div>
     <div>
       <label class="field-label">显示昵称 *</label>
       <input name="displayName" required placeholder="例如：小茶（早班）" class="glass-input w-full text-[13.5px]" />
@@ -2654,6 +3022,294 @@ function openCloudCreateMemberModal() {
   `;
   showModal();
   refreshIcons();
+}
+
+function openCloudAddMembershipModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  const currentStoreId = getCurrentCloudStoreId();
+  const stores = cloudUsableStores();
+  form.dataset.mode = 'cloud-add-membership';
+  delete form.dataset.editId;
+  title.textContent = '已有账号加店';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <p class="text-[12px] leading-relaxed" style="color: var(--muted);">把品牌内已有账号加入门店，账号密码不变；该成员在其他门店的角色不受影响。</p>
+    <div>
+      <label class="field-label">登录账号 *</label>
+      <input name="username" required autocapitalize="none" placeholder="输入已有账号名" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div>
+      <label class="field-label">加入门店 *</label>
+      ${isCloudBrandOwner() && stores.length > 1
+        ? renderSelectShell({
+            name: 'storeId',
+            selected: currentStoreId,
+            options: stores.map((st) => ({ value: st.storeId, label: st.name || '未命名门店' }))
+          })
+        : `<p class="text-[13px] font-semibold px-1 py-1">${escapeHtml((cfg.store && cfg.store.name) || '当前门店')}</p>
+           <input type="hidden" name="storeId" value="${escapeHtml(currentStoreId)}" />`}
+    </div>
+    <div>
+      <label class="field-label">在该店的角色</label>
+      ${renderSelectShell({
+        name: 'role',
+        selected: 'staff',
+        options: [
+          { value: 'staff', label: '店员' },
+          { value: 'manager', label: '主管' },
+          { value: 'viewer', label: '只读' },
+          { value: 'owner', label: '店长' }
+        ]
+      })}
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">加入门店</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudTransferMemberModal(userId, fromStoreId) {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const member = (__cloudCachedMembers || []).find((m) => m && m.userId === userId && !m.isBrandOwner);
+  const stores = cloudUsableStores().filter((st) => st.storeId !== fromStoreId);
+  if (!member || stores.length === 0) {
+    if (typeof showToast === 'function') showToast('暂无可调入的门店', true);
+    return;
+  }
+  form.dataset.mode = 'cloud-transfer-member';
+  form.dataset.editId = userId;
+  form.dataset.storeId = fromStoreId;
+  title.textContent = `调店 · ${member.displayName || member.username}`;
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <p class="text-[12px] leading-relaxed" style="color: var(--muted);">调店后该成员将离开「${escapeHtml(member.storeName || '原门店')}」，只保留调入门店的成员资格；账号密码不变。</p>
+    <div>
+      <label class="field-label">调入门店 *</label>
+      ${renderSelectShell({
+        name: 'toStoreId',
+        selected: stores[0].storeId,
+        options: stores.map((st) => ({ value: st.storeId, label: st.name || '未命名门店' }))
+      })}
+    </div>
+    <div>
+      <label class="field-label">调入后角色</label>
+      ${renderSelectShell({
+        name: 'role',
+        selected: member.role || 'staff',
+        options: [
+          { value: 'staff', label: '店员' },
+          { value: 'manager', label: '主管' },
+          { value: 'viewer', label: '只读' },
+          { value: 'owner', label: '店长' }
+        ]
+      })}
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">确认调店</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudRenameBrandModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  form.dataset.mode = 'cloud-rename-brand';
+  delete form.dataset.editId;
+  title.textContent = '修改品牌名称';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <div>
+      <label class="field-label">品牌名称 *</label>
+      <input name="name" required maxlength="60" value="${escapeHtml((cfg.brand && cfg.brand.name) || '')}" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">保存</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudRenameStoreModal(storeId, storeName) {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  form.dataset.mode = 'cloud-rename-store';
+  form.dataset.storeId = storeId || getCurrentCloudStoreId();
+  title.textContent = '修改门店名称';
+  form.innerHTML = `
+    <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
+    <div>
+      <label class="field-label">门店名称 *</label>
+      <input name="name" required maxlength="60" value="${escapeHtml(storeName || '')}" class="glass-input w-full text-[13.5px]" />
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
+      <button type="submit" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13.5px] font-bold text-white">保存</button>
+    </div>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudStoreSwitcherModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  const cfg = loadCloudConfig();
+  const currentStoreId = getCurrentCloudStoreId();
+  const stores = (cfg.stores || []).filter((st) => st && !st.deletedAt);
+  form.dataset.mode = 'cloud-store-switcher';
+  delete form.dataset.editId;
+  title.textContent = '切换门店';
+  form.innerHTML = `
+    <p class="text-[12px]" style="color: var(--muted);">${escapeHtml((cfg.brand && cfg.brand.name) || '当前品牌')} · 当前在「${escapeHtml((cfg.store && cfg.store.name) || '')}」</p>
+    <div class="variant-editor-card space-y-1">
+      ${stores.map((st) => {
+        const isCurrent = st.storeId === currentStoreId;
+        const disabled = st.status === 'archived';
+        return `<div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
+          <div class="min-w-0 flex-1">
+            <p class="text-[13.5px] font-semibold truncate">${escapeHtml(st.name || '未命名门店')}</p>
+            ${disabled ? '<p class="text-[11px] num-danger">已停用，不能进入</p>' : ''}
+          </div>
+          ${isCurrent
+            ? '<span class="glass-chip px-2 py-1 rounded-full text-[11px] font-semibold num-ok">当前</span>'
+            : (disabled ? '' : `<button type="button" data-action="cloud-switch-store" data-store-id="${escapeHtml(st.storeId)}" class="btn-tap glass-chip px-3 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">切换</button>`)}
+        </div>`;
+      }).join('')}
+    </div>
+    <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">门店与成员管理</button>
+  `;
+  showModal();
+  refreshIcons();
+}
+
+function openCloudDeletedStoresModal() {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  form.dataset.mode = 'cloud-deleted-stores';
+  delete form.dataset.editId;
+  title.textContent = '已删除门店';
+  form.innerHTML = `<p class="text-[12px] text-center py-3" style="color: var(--muted);">正在读取…</p>`;
+  showModal();
+  cloudListDeletedStores().then((res) => {
+    if (!res.ok) {
+      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: #C81E1E;">${escapeHtml(res.error || '读取失败')}</p>
+        <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>`;
+      return;
+    }
+    const stores = Array.isArray(res.stores) ? res.stores : [];
+    form.innerHTML = `
+      <p class="text-[12px] leading-relaxed" style="color: var(--muted);">软删除的门店数据归档保留，删除后 30 天内可恢复，恢复后成员关系一并重新启用。</p>
+      ${stores.length === 0
+        ? '<p class="text-[12.5px] text-center py-3" style="color: var(--muted);">暂无已删除门店</p>'
+        : `<div class="variant-editor-card space-y-1">${stores.map((st) => `
+            <div class="flex items-center justify-between gap-2 py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
+              <div class="min-w-0 flex-1">
+                <p class="text-[13.5px] font-semibold truncate">${escapeHtml(st.name || '未命名门店')}</p>
+                <p class="text-[11px]" style="color: var(--muted);">删除于 ${escapeHtml(formatCloudTime(st.deletedAt) || st.deletedAt || '')} · 可恢复至 ${escapeHtml(formatCloudTime(st.restoreDeadline) || '')}</p>
+              </div>
+              <button type="button" data-action="cloud-restore-store" data-store-id="${escapeHtml(st.storeId)}" class="btn-tap glass-chip px-3 py-1.5 rounded-full text-[12px] font-semibold num-ok">恢复</button>
+            </div>`).join('')}</div>`}
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>
+    `;
+    refreshIcons();
+  }).catch(() => {});
+}
+
+const CLOUD_AUDIT_ACTION_LABELS = {
+  'member.create': '新增成员',
+  'member.addToStore': '已有账号加店',
+  'member.removeFromStore': '移出门店',
+  'member.transferStore': '成员调店',
+  'member.roleChange': '修改角色',
+  'member.permissionsChange': '修改权限',
+  'member.disableInStore': '本店停用成员',
+  'member.enableInStore': '本店启用成员',
+  'member.disableAccount': '停用账号',
+  'member.enableAccount': '启用账号',
+  'member.passwordReset': '重置成员密码',
+  'store.create': '新建门店',
+  'store.rename': '门店改名',
+  'store.disable': '停用门店',
+  'store.enable': '启用门店',
+  'store.delete': '删除门店',
+  'store.restore': '恢复门店',
+  'brand.rename': '品牌改名',
+  'brand.transferOwner': '转让总账号'
+};
+
+function renderCloudAuditLogsHtml(logs) {
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return '<p class="text-[12.5px] text-center py-3" style="color: var(--muted);">暂无审计记录</p>';
+  }
+  const cfg = loadCloudConfig();
+  const storeNameOf = (sid) => {
+    const st = (cfg.stores || []).find((x) => x && x.storeId === sid);
+    return st ? st.name : '';
+  };
+  return logs.map((log) => {
+    const label = CLOUD_AUDIT_ACTION_LABELS[log.action] || log.action;
+    const detail = log.detail || {};
+    const bits = [];
+    if (detail.username) bits.push(`账号 ${detail.username}`);
+    if (detail.from && detail.to) bits.push(`${detail.from} → ${detail.to}`);
+    else if (detail.name) bits.push(detail.name);
+    if (detail.role) bits.push(`角色 ${getCloudRoleLabel(detail.role)}`);
+    if (detail.fromStoreName && detail.toStoreName) bits.push(`${detail.fromStoreName} → ${detail.toStoreName}`);
+    const storeName = storeNameOf(log.storeId);
+    return `<div class="py-2.5 border-t" style="border-color: rgba(120,120,128,0.14);">
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-[13px] font-semibold">${escapeHtml(label)}</p>
+        <span class="text-[11px] shrink-0" style="color: var(--muted);">${escapeHtml(formatCloudTime(log.createdAt) || log.createdAt || '')}</span>
+      </div>
+      <p class="text-[11.5px] mt-0.5" style="color: var(--muted);">操作人：${escapeHtml(log.actorName || log.actorId || '-')}${storeName ? ` · 门店：${escapeHtml(storeName)}` : ''}${bits.length ? ` · ${escapeHtml(bits.join(' · '))}` : ''}</p>
+    </div>`;
+  }).join('');
+}
+
+function openCloudAuditLogsModal(offset = 0) {
+  const title = document.getElementById('modal-title');
+  const form = document.getElementById('modal-form');
+  if (!title || !form) return;
+  form.dataset.mode = 'cloud-audit-logs';
+  delete form.dataset.editId;
+  title.textContent = '审计日志';
+  if (offset === 0) {
+    form.innerHTML = `<p class="text-[12px] text-center py-3" style="color: var(--muted);">正在读取…</p>`;
+    showModal();
+  }
+  cloudListAuditLogs(offset, 50).then((res) => {
+    const prevHtml = offset > 0 ? (document.getElementById('cloud-audit-list') || {}).innerHTML || '' : '';
+    if (!res.ok) {
+      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: #C81E1E;">${escapeHtml(res.error || '读取失败')}</p>
+        <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>`;
+      return;
+    }
+    form.innerHTML = `
+      ${res.auditUnavailable ? '<p class="text-[12px]" style="color: #B45309;">审计集合尚未创建（部署需建 audit_logs 集合+索引），暂无记录。</p>' : ''}
+      <div id="cloud-audit-list" class="variant-editor-card space-y-0">${prevHtml}${renderCloudAuditLogsHtml(res.logs)}</div>
+      ${res.hasMore ? `<button type="button" data-action="cloud-audit-more" data-offset="${offset + 50}" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">加载更多</button>` : ''}
+      <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>
+    `;
+    refreshIcons();
+  }).catch(() => {});
 }
 
 function openCloudChangePasswordModal() {
@@ -2744,7 +3400,7 @@ function openCloudTransferBrandOwnerModal() {
   if (!title || !form) return;
   const cfg = loadCloudConfig();
   const selfId = (cfg.user && cfg.user.userId) || '';
-  const candidates = (__cloudCachedMembers || []).filter(m => m && m.userId !== selfId && m.active !== false);
+  const candidates = (__cloudCachedMembers || []).filter(m => m && m.userId !== selfId && !m.isBrandOwner && m.active !== false && m.accountActive !== false && m.membershipActive !== false);
   form.dataset.mode = 'cloud-transfer-owner';
   delete form.dataset.editId;
   title.textContent = '转移品牌总账号';

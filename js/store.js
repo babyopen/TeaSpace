@@ -30,8 +30,16 @@ function getActiveStoreId() {
   }
 }
 
+// 本标签内存状态绑定的沙盒：双标签时另一标签改 localStorage active 不会
+// 改变本标签绑定，保存/推送前据此校验归属，防旧状态写进新门店沙盒
+let __boundStoreId = null;
+function getBoundStoreId() {
+  if (!__boundStoreId) __boundStoreId = getActiveStoreId();
+  return __boundStoreId;
+}
 function setActiveStoreId(storeId) {
   const sid = sanitizeStoreIdForKey(storeId);
+  __boundStoreId = sid;
   try {
     localStorage.setItem(ACTIVE_STORE_ID_KEY, sid);
   } catch (e) {}
@@ -398,7 +406,16 @@ function loadState(targetStoreId, allowLegacyFallback = true) {
 }
 
 function saveState(targetStoreId) {
-  const sid = sanitizeStoreIdForKey(targetStoreId || getActiveStoreId());
+  const boundSid = getBoundStoreId();
+  const lsSid = getActiveStoreId();
+  if (lsSid !== boundSid) {
+    // 另一窗口已切换门店：拒绝保存，防本窗口旧状态串写到新门店
+    if (typeof showToast === 'function') {
+      showToast('检测到其他窗口已切换门店，本窗口请刷新页面后再保存', true);
+    }
+    return false;
+  }
+  const sid = sanitizeStoreIdForKey(targetStoreId || boundSid);
   const scopedKey = getStoreStorageKey(sid);
   try {
     const payload = {
@@ -878,8 +895,17 @@ function setBrandItemHidden(type, id, hidden) {
 // 多标签页同步：当其他标签页写入同一门店存储键时，提示用户数据已在他处更新，避免后写覆盖先写
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e) => {
-    if (!e.key || !e.newValue) return;
-    const curSid = (typeof getActiveStoreId === 'function') ? getActiveStoreId() : 'guest';
+    if (!e.key) return;
+    if (e.key === ACTIVE_STORE_ID_KEY || e.key === 'teaspace_cloud_v1') {
+      const boundSid = getBoundStoreId();
+      const lsSid = getActiveStoreId();
+      if (lsSid !== boundSid && typeof showToast === 'function') {
+        showToast('检测到其他窗口已切换门店，本窗口数据归属已不一致，请刷新页面', true);
+      }
+      return;
+    }
+    if (!e.newValue) return;
+    const curSid = getBoundStoreId();
     const expectedKey = (typeof getStoreStorageKey === 'function') ? getStoreStorageKey(curSid) : '';
     if (e.key !== expectedKey) return;
     // 同门店数据被其他标签页修改，提示刷新以拉取最新

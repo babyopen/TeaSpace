@@ -4,6 +4,7 @@ import SwiftUI
 /// 遵循 Apple HIG：NavigationStack + insetGrouped List + ContentUnavailableView 空状态 + 原生确认/滑动操作
 struct HistoryRecordSheet<Item: Identifiable, Header: View, RowSummary: View, Detail: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let title: String
     let sectionTitle: String
@@ -36,7 +37,7 @@ struct HistoryRecordSheet<Item: Identifiable, Header: View, RowSummary: View, De
                             let isExpanded = expandedId == item.id
                             VStack(alignment: .leading, spacing: 8) {
                                 Button {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    withAnimation(AppMotion.spring(response: 0.25, dampingFraction: 0.85, reduceMotion: reduceMotion)) {
                                         expandedId = isExpanded ? nil : item.id
                                     }
                                 } label: {

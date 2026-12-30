@@ -22,6 +22,7 @@ private enum InventoryEditorTarget: Identifiable {
 struct InventoryView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var searchText: String
     @Binding var selectedFilter: String
 
@@ -318,7 +319,7 @@ struct InventoryView: View {
                                 .contextMenu {
                                     if !store.isCloudReadOnly && !isBatchMode {
                                         Button {
-                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                            withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.85, reduceMotion: reduceMotion)) {
                                                 inlineEditId = nil
                                                 qtyFieldFocused = false
                                                 isBatchMode = true
@@ -698,7 +699,7 @@ struct InventoryView: View {
         }
         .accessibilityAction(named: "多选") {
             guard !store.isCloudReadOnly && !isBatchMode else { return }
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.85, reduceMotion: reduceMotion)) {
                 inlineEditId = nil
                 qtyFieldFocused = false
                 isBatchMode = true

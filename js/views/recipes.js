@@ -505,9 +505,16 @@
       }
 
       title.textContent = isEdit ? '编辑配方' : '新增配方';
+      const recipeIsBrandScope = isEdit
+        ? recipe.origin !== 'store'
+        : !(typeof isCloudSignedIn === 'function' && isCloudSignedIn()
+          && !(typeof hasCloudPermission === 'function' && hasCloudPermission('recipeWrite')));
 
       form.innerHTML = `
         ${!isEdit ? renderFormulaCreateSwitcher('recipe') : ''}
+        ${typeof renderBrandScopeHintHtml === 'function'
+          ? (recipeIsBrandScope ? renderBrandScopeHintHtml('配方') : renderStoreScopeHintHtml('配方'))
+          : ''}
         <div class="space-y-3">
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">饮品名称 *</label>

@@ -456,18 +456,37 @@ extension View {
     }
 }
 
+enum AppMotion {
+    static func spring(response: Double = 0.28, dampingFraction: Double = 0.85, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: response, dampingFraction: dampingFraction)
+    }
+}
+
+extension AppTheme {
+    static let cardOpacityStorageKey = "nc_custom_bg_card_opacity"
+
+    static func resolvedCardOpacity(stored: Double, scheme: ColorScheme) -> Double {
+        if stored >= 0.40 && stored <= 0.96 {
+            return stored
+        }
+        return scheme == .dark ? 0.76 : 0.80
+    }
+}
+
 struct UnifiedCardBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(AppTheme.cardOpacityStorageKey) private var storedCardOpacity: Double = 0
     let hasCustomBg: Bool
     var cornerRadius: CGFloat = 22
 
     var body: some View {
         if hasCustomBg && !reduceTransparency && contrast != .increased {
             // 自定义背景滚动列表使用轻量半透着色层，避免逐行离屏高斯模糊导致掉帧
+            let opacity = AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme)
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(0.76) : Color.white.opacity(0.80))
+                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(opacity) : Color.white.opacity(opacity))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.55), lineWidth: 0.5)
@@ -505,15 +524,39 @@ struct AdaptiveRowBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(AppTheme.cardOpacityStorageKey) private var storedCardOpacity: Double = 0
     let hasCustomBg: Bool
 
     var body: some View {
         if hasCustomBg && !reduceTransparency && contrast != .increased {
             // 避免 List 每行独立 .ultraThinMaterial 模糊通道拖慢滚动帧率
+            let opacity = AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme)
             Rectangle()
-                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(0.76) : Color.white.opacity(0.80))
+                .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(opacity) : Color.white.opacity(opacity))
         } else {
             AppTheme.surfaceCard(for: scheme)
+        }
+    }
+}
+
+struct AdaptiveSectionHeader: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    let hasCustomBg: Bool
+
+    var body: some View {
+        if hasCustomBg {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.primary.opacity(0.88))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(
+                    scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.68),
+                    in: Capsule()
+                )
+        } else {
+            Text(title)
         }
     }
 }
