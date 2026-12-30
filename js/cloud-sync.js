@@ -1244,80 +1244,17 @@ function applyCloudSyncPayload(payload) {
   return true;
 }
 
+// 旧接口兼容层：原 pullData/pushData 服务端 action 已不存在，统一走增量同步
 async function cloudPullData(opts = {}) {
-  const res = await cloudCall('pullData');
-  if (!res.ok) return res;
-  const cfg = loadCloudConfig();
-  const nextVer = Number(res.dataVersion || 0);
-  const updatedStore = {
-    ...(cfg.store || {}),
-    storeId: res.storeId || (cfg.store && cfg.store.storeId) || '',
-    name: res.storeName || (cfg.store && cfg.store.name) || '未命名门店',
-    dataVersion: nextVer
-  };
-  saveCloudConfig({
-    store: updatedStore,
-    dataVersion: nextVer,
-    lastSyncAt: formatCloudTime(res.updatedAt || new Date().toISOString())
-  });
-  if (res.payload && !opts.skipApply) {
-    applyCloudSyncPayload(res.payload);
-    saveCloudConfig({
-      pendingPush: false,
-      pendingAt: '',
-      lastPushError: '',
-      conflictVersion: 0
-    });
-  }
-  return { ...res, hasPayload: Boolean(res.payload) };
+  const res = await cloudIncrementalPull({ preferRemote: Boolean(opts && opts.preferRemote) });
+  return { ...res, hasPayload: Boolean(res && res.count > 0) };
 }
 
 async function cloudPushData(opts = {}) {
-  const cfg = loadCloudConfig();
   if (!isCloudOwner()) {
     return { ok: false, error: '当前为只读账号，仅店长可推送云端数据' };
   }
-  if (__cloudPushInFlight) {
-    return { ok: false, error: '正在同步中，请稍候' };
-  }
-  __cloudPushInFlight = true;
-  try {
-    const body = { payload: buildCloudSyncPayload() };
-    if (!opts.force && Number.isFinite(cfg.dataVersion)) {
-      body.expectedVersion = cfg.dataVersion;
-    }
-    const res = await cloudCall('pushData', body);
-    if (res.ok) {
-      const nextVer = Number(res.dataVersion || (cfg.dataVersion + 1));
-      saveCloudConfig({
-        dataVersion: nextVer,
-        lastSyncAt: formatCloudTime(res.updatedAt || new Date().toISOString()),
-        store: { ...(cfg.store || {}), dataVersion: nextVer },
-        pendingPush: false,
-        pendingAt: '',
-        lastPushError: '',
-        conflictVersion: 0
-      });
-      hideCloudOfflineBanner();
-    } else if (res.code === 'VERSION_CONFLICT') {
-      saveCloudConfig({
-        pendingPush: true,
-        pendingAt: cfg.pendingAt || new Date().toISOString(),
-        lastPushError: res.error || '云端已有更新版本',
-        conflictVersion: Number(res.currentVersion || 0)
-      });
-    } else if (res.status !== 401 && res.status !== 403) {
-      saveCloudConfig({
-        pendingPush: true,
-        pendingAt: cfg.pendingAt || new Date().toISOString(),
-        lastPushError: res.error || '网络异常，待稍后自动同步'
-      });
-      showCloudOfflineBanner('云端暂不可用，本地改动已暂存待同步');
-    }
-    return res;
-  } finally {
-    __cloudPushInFlight = false;
-  }
+  return cloudIncrementalPush({ force: Boolean(opts && opts.force) });
 }
 
 function loadCloudBaseline(storeId) {
@@ -1681,7 +1618,7 @@ async function cloudIncrementalPull(opts = {}) {
   }
   let guardPages = 0;
 
-  while ((hasMoreBrand || hasMoreStore) && guardPages < 20) {
+  while ((hasMoreBrand || hasMoreStore) && guardPages < 50) { // 与 iOS 对齐：50 页 × 100 条/作用域
     guardPages += 1;
     const reqBody = {
       brandSinceRev,
@@ -1749,6 +1686,19 @@ async function cloudIncrementalPull(opts = {}) {
       storeRev: currentStoreRev,
       error: `云端数据量较大，本次拉取未完成（品牌 v${currentBrandRev} / 门店 v${currentStoreRev}），请再次拉取`
     };
+  }
+  if (preferRemote && totalItems === 0) {
+    // 空云端保护（P2）：云端无数据时不清空本地，避免错登账号/新品牌误清
+    const localPayload = buildCloudSyncPayload();
+    const localCount = ['recipes', 'inventory', 'batches', 'sopDocs', 'materialCatalog', 'stocktakeLogs']
+      .reduce((n, k) => n + (Array.isArray(localPayload[k]) ? localPayload[k].length : 0), 0);
+    if (localCount > 0) {
+      return {
+        ok: false,
+        mode: 'incremental',
+        error: '云端暂无数据，已保留本地数据，未执行「采用云端数据」'
+      };
+    }
   }
   if (preferRemote) {
     applyCloudSyncPayload(nextBaseline);
@@ -1835,10 +1785,17 @@ async function cloudIncrementalPush(opts = {}) {
         }
       });
 
-      const res = await cloudCall('syncPush', {
+      let res = await cloudCall('syncPush', {
         clientId,
         changes: batch
       });
+      if (!res.ok && res.code === 'SYNC_BUSY') {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        res = await cloudCall('syncPush', {
+          clientId,
+          changes: batch
+        });
+      }
       if (!res.ok) {
         if (totalApplied > 0) {
           saveCloudBaseline(nextBaseline, nextRevs);
@@ -2240,7 +2197,7 @@ function openCloudCreateMemberModal() {
       <input name="username" required autocapitalize="none" placeholder="3-40 位字母、数字或 . _ @ -" class="glass-input w-full text-[13.5px]" />
     </div>
     <div>
-      <label class="field-label">初始密码（至少 6 位）*</label>
+      <label class="field-label">初始密码（至少 8 位）*</label>
       <input name="password" type="password" required minlength="6" placeholder="请输入初始密码" class="glass-input w-full text-[13.5px]" />
     </div>
     <div>
@@ -2279,7 +2236,7 @@ function openCloudChangePasswordModal() {
       <input name="oldPassword" type="password" required autocomplete="current-password" class="glass-input w-full text-[13.5px]" />
     </div>
     <div>
-      <label class="field-label">新密码（至少 6 位）*</label>
+      <label class="field-label">新密码（至少 8 位）*</label>
       <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" class="glass-input w-full text-[13.5px]" />
     </div>
     <div class="grid grid-cols-2 gap-2.5">
@@ -2547,7 +2504,7 @@ function renderAuthGate() {
             <input name="username" required autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
           </div>
           <div>
-            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 6 位）*</label>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 8 位）*</label>
             <input name="password" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入密码" class="glass-input" />
           </div>
         ` : loginMode === 'password' ? `
@@ -2556,7 +2513,7 @@ function renderAuthGate() {
             <input name="username" required value="${escapeHtml(rememberedUsername)}" autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
           </div>
           <div>
-            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 6 位）*</label>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 8 位）*</label>
             <input name="password" type="password" required minlength="6" autocomplete="current-password" placeholder="请输入密码" class="glass-input" />
           </div>
           <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
@@ -2592,7 +2549,7 @@ function renderAuthGate() {
             </div>
           </div>
           <div>
-            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">新密码（至少 6 位）*</label>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">新密码（至少 8 位）*</label>
             <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入新密码" class="glass-input" />
           </div>
           <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">

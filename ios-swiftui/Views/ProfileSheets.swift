@@ -772,7 +772,7 @@ struct AccountEditorSheet: View {
                 get: { resetPwdMember != nil },
                 set: { if !$0 { resetPwdMember = nil; resetPwdText = "" } }
             )) {
-                SecureField("新密码（至少 6 位）", text: $resetPwdText)
+                SecureField("新密码（至少 8 位）", text: $resetPwdText)
                 Button("取消", role: .cancel) {
                     resetPwdMember = nil
                     resetPwdText = ""

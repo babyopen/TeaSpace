@@ -1721,6 +1721,18 @@ extension ShopStore {
             }
             return (false, "incremental", "拉取未完成，请重试")
         }
+        if preferRemote && totalItems == 0 {
+            // 空云端保护（P2）：云端无数据时不清空本地，避免错登账号/新品牌误清
+            let localPayload = buildCloudPayload() ?? [:]
+            let localCount = ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"]
+                .reduce(0) { $0 + ((localPayload[$1] as? [[String: Any]])?.count ?? 0) }
+            if localCount > 0 {
+                if !silent {
+                    showToast("云端暂无数据，已保留本地数据，未执行「采用云端数据」", isError: true)
+                }
+                return (false, "incremental", "云端暂无数据，已保留本地数据")
+            }
+        }
         if preferRemote {
             applyCloudPayload(nextBaseline, storeName: cloudStore?.name, version: max(brandRev, storeRev))
         }
@@ -1810,10 +1822,17 @@ extension ShopStore {
                 }
             }
 
-            let res = await cloudPost(action: "syncPush", body: [
+            var res = await cloudPost(action: "syncPush", body: [
                 "clientId": clientId,
                 "changes": batch
             ])
+            if !res.ok && (res.json["code"] as? String) == "SYNC_BUSY" {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                res = await cloudPost(action: "syncPush", body: [
+                    "clientId": clientId,
+                    "changes": batch
+                ])
+            }
             guard res.ok else {
                 if totalApplied > 0 {
                     saveCloudBaseline(payload: nextBaseline, itemRevs: nextRevs)
@@ -1866,8 +1885,8 @@ extension ShopStore {
         cfg.syncRev = storeRev
         cfg.dataVersion = max(brandRev, storeRev)
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
-        cfg.pendingPush = totalConflicts > 0
-        cfg.pendingAt = totalConflicts == 0 ? "" : (cfg.pendingAt ?? DateHelper.formatDateTime(Date()))
+        cfg.pendingPush = totalConflicts > 0 || totalRejected > 0 // 与 Web 对齐：被拒绝的变更也保留待推送
+        cfg.pendingAt = (totalConflicts == 0 && totalRejected == 0) ? "" : (cfg.pendingAt ?? DateHelper.formatDateTime(Date()))
         if totalConflicts > 0 {
             cfg.lastPushError = "\(totalConflicts) 条记录存在并发冲突"
         } else if totalRejected > 0 {

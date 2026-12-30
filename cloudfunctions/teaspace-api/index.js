@@ -5,7 +5,7 @@
  * 1. @cloudbase/node-sdk 4.x
  * 2. 云函数配置 -> 环境变量 -> 开启「API Key 设置」（自动注入 CLOUDBASE_APIKEY）
  * 3. 文档型数据库（PostgreSQL / pgdoc）需提前创建 8 个集合：
- *    brands, stores, users, memberships, sessions, store_items, email_codes, user_ai_messages
+ *    brands, stores, users, memberships, sessions, store_items, email_codes, user_ai_messages, auth_rate_limits
  *
  * 推荐唯一/普通索引：
  * - brands:       uniq_brandId (brandId 唯一)
@@ -14,6 +14,7 @@
  * - memberships:  uniq_user_scope (userId + scopeType + scopeId 唯一), idx_scope (scopeType + scopeId 普通)
  * - sessions:     uniq_tokenHash (tokenHash 唯一), idx_userId (userId 普通)
  * - store_items:  uniq_item (storeId + entityType + itemId 唯一), idx_store_rev (storeId + rev 普通)
+ * - auth_rate_limits: uniq_key (key 唯一) —— 登录/注册限流依赖，部署前必须创建集合与索引
  *
  * 数据分层（B1 单份品牌主数据 + 双游标增量同步）：
  * - brand 作用域（虚拟 storeId = brand_<brandId>）：recipe, sopDoc, brand_settings
@@ -44,7 +45,8 @@ const COLLECTIONS = [
   'sessions',
   'store_items',
   'email_codes',
-  'user_ai_messages'
+  'user_ai_messages',
+  'auth_rate_limits'
 ];
 
 const MAX_AVATAR_LEN = 260 * 1024; // ~195KB JPEG base64
@@ -56,7 +58,8 @@ const EMAIL_CODE_COOLDOWN_MS = 60 * 1000; // 60 秒发送冷却
 const EMAIL_CODE_MAX_ATTEMPTS = 5;
 const VALID_EMAIL_PURPOSES = new Set(['bind', 'reset', 'login']);
 const SYNC_PAGE_SIZE = 500;
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 天
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 天（P1 修复：缩短被盗 token 窗口，活跃会话滑动续期）
+const MIN_PASSWORD_LENGTH = 8; // 新设密码下限（存量密码登录不受影响）
 const SCHEMA_VERSION = 1;
 
 // ===== 预留扩展点 1：数据分层映射表 =====
@@ -73,6 +76,39 @@ const ENTITY_SCOPE_MAP = {
   store_settings: { scope: 'store', writePerm: 'storeSettingsManage' }
 };
 const VALID_ENTITY_TYPES = new Set(Object.keys(ENTITY_SCOPE_MAP));
+// 服务端同步数据校验（P1 修复）：客户端白名单只是体验层，服务端才是边界
+const BRAND_SETTING_KEYS = new Set(['recipeCategories', 'inventoryCategories', 'prepCategories', 'ingredientSnippets', 'stepSnippets']);
+const STORE_SETTING_KEYS = new Set(['expiryWarningMinutes', 'expiryWarningDays', 'hiddenBrandRecipeIds', 'hiddenBrandSopIds', 'printer']);
+const PRINTER_SETTING_KEYS = new Set(['enabled', 'region', 'sn', 'paperWidth', 'paperHeight', 'direction', 'copies']);
+const SYNC_SECRET_KEYS = new Set(['ukey', 'apiKey', 'password', 'passwordHash', 'passwordSalt', 'token']);
+const MAX_SYNC_ITEM_BYTES = 256 * 1024;
+const MAX_SYNC_BATCH_BYTES = 2 * 1024 * 1024;
+
+function validateSyncChangeData(entityType, itemId, deleted, data) {
+  if (deleted) return null;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'data 必须是对象';
+  if (data.id !== undefined && String(data.id) !== itemId) return 'data.id 与 itemId 不一致';
+  for (const k of Object.keys(data)) {
+    if (SYNC_SECRET_KEYS.has(k)) return `不允许同步敏感字段 ${k}`;
+  }
+  if (entityType === 'brand_settings' || entityType === 'store_settings') {
+    if (itemId !== entityType) return 'settings 的 itemId 必须与 entityType 一致';
+    const allowed = entityType === 'brand_settings' ? BRAND_SETTING_KEYS : STORE_SETTING_KEYS;
+    for (const [k, v] of Object.entries(data)) {
+      if (!allowed.has(k)) return `settings 不允许字段 ${k}`;
+      if (k === 'printer') {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) return 'printer 必须是对象';
+        for (const pk of Object.keys(v)) {
+          if (!PRINTER_SETTING_KEYS.has(pk)) return `printer 不允许字段 ${pk}`;
+        }
+      }
+    }
+  }
+  let bytes = 0;
+  try { bytes = Buffer.byteLength(JSON.stringify(data), 'utf8'); } catch { return 'data 无法序列化'; }
+  if (bytes > MAX_SYNC_ITEM_BYTES) return '单条数据超过 256KB 上限';
+  return null;
+}
 
 // ===== 预留扩展点 2：角色权限矩阵与成员级覆盖 =====
 const STORE_ROLES = new Set(['owner', 'manager', 'staff', 'viewer']);
@@ -310,7 +346,7 @@ async function sendVerificationEmail(toEmail, code, purpose) {
   await smtp.transporter.sendMail({
     from: smtp.from,
     to: toEmail,
-    subject: `【Tea Space】${purposeLabel}验证码：${code}`,
+    subject: `【Tea Space】${purposeLabel}验证码`, // 验证码不进标题，避免通知/日志泄露
     text: `您正在进行「${purposeLabel}」操作，验证码为：${code}（10 分钟内有效）。如非本人操作，请忽略此邮件。`,
     html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6;color:#222;"><p>您正在进行 <strong>${purposeLabel}</strong> 操作，验证码为：</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#007AFF;margin:16px 0;">${code}</p><p style="font-size:13px;color:#666;">验证码 10 分钟内有效。如非本人操作，请忽略此邮件。</p></div>`
   });
@@ -340,7 +376,11 @@ async function verifyAndConsumeEmailCode(email, purpose, code) {
     return { ok: false, error: '错误次数过多，请重新获取验证码', statusCode: 429 };
   }
   const expected = Buffer.from(String(record.codeHash || ''), 'hex');
-  const actual = Buffer.from(sha256Hex(cleanCode), 'hex');
+  // 新记录带随机盐且绑定 email+purpose；无盐的旧记录（10 分钟内在途）走兼容路径
+  const actualHex = record.codeSalt
+    ? sha256Hex(`${record.codeSalt}:${email}:${purpose}:${cleanCode}`)
+    : sha256Hex(cleanCode);
+  const actual = Buffer.from(actualHex, 'hex');
   const match = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   if (!match) {
     await db.collection('email_codes')
@@ -451,6 +491,26 @@ function sanitizeAiConfig(raw) {
   };
 }
 
+// AI 卡片深清洗（P2）：限深度/字符串长度/键数，剔除敏感键，防止任意载荷入库回传
+function sanitizeAiCardValue(value, depth) {
+  if (depth > 4) return null;
+  if (typeof value === 'string') return value.slice(0, 2000);
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((v) => sanitizeAiCardValue(v, depth + 1)).filter((v) => v !== null);
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value).slice(0, 40)) {
+      if (SYNC_SECRET_KEYS.has(k)) continue;
+      const clean = sanitizeAiCardValue(v, depth + 1);
+      if (clean !== null) out[String(k).slice(0, 64)] = clean;
+    }
+    return out;
+  }
+  return null;
+}
+
 function sanitizeAiMessages(raw) {
   if (!Array.isArray(raw)) return [];
   const sliced = raw.slice(-MAX_AI_MESSAGES);
@@ -465,7 +525,8 @@ function sanitizeAiMessages(raw) {
       time: String(m.time || nowIso()).slice(0, 48)
     };
     if (Array.isArray(m.cards) && m.cards.length > 0) {
-      item.cards = m.cards.slice(0, 20);
+      item.cards = m.cards.slice(0, 20).map((c) => sanitizeAiCardValue(c, 0)).filter((c) => c !== null);
+      if (item.cards.length === 0) delete item.cards;
     }
     return item;
   }).filter(Boolean);
@@ -707,6 +768,12 @@ async function requireAuth(token) {
     await db.collection('sessions').doc(sess._id).remove().catch(() => {});
     return { error: '登录已过期，请重新登录', statusCode: 401 };
   }
+  // 滑动续期：剩余不足 1 天时延长到完整 TTL，活跃用户不被 7 天上限打断
+  if (sess.expiresAt && Date.parse(sess.expiresAt) - Date.now() < 24 * 60 * 60 * 1000) {
+    await db.collection('sessions').doc(sess._id)
+      .update({ expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString() })
+      .catch(() => {});
+  }
   const userRes = await db.collection('users').where({ userId: sess.userId }).limit(1).get();
   const user = (userRes.data && userRes.data[0]) || null;
   if (!user || user.active === false) {
@@ -733,6 +800,165 @@ async function purgeUserPersonalData(userDoc) {
   await db.collection('sessions').where({ userId }).remove().catch(() => {});
   await db.collection('memberships').where({ userId }).remove().catch(() => {});
   await db.collection('users').doc(userDoc._id).remove();
+}
+
+
+// ===== 登录/注册限流（P1 修复）=====
+// 计数存 auth_rate_limits 集合（key 唯一索引）。集合未创建时 fail-open 并打日志，
+// 避免部署遗漏直接锁死登录；部署检查清单必须包含建集合+唯一索引。
+function getClientIp(event) {
+  const headers = (event && event.headers) || {};
+  const xffKey = Object.keys(headers).find((k) => k.toLowerCase() === 'x-forwarded-for');
+  const xff = xffKey ? String(headers[xffKey] || '').split(',')[0].trim() : '';
+  if (xff) return xff.slice(0, 64);
+  const rc = (event && event.requestContext) || {};
+  return String(rc.sourceIp || (rc.http && rc.http.sourceIp) || 'unknown').slice(0, 64);
+}
+
+async function checkRateLimit(key, maxAttempts, windowMs) {
+  try {
+    const res = await db.collection('auth_rate_limits').where({ key }).limit(1).get();
+    const doc = (res.data && res.data[0]) || null;
+    if (!doc) return { limited: false };
+    const windowStart = Number(doc.windowStart || 0);
+    if (Date.now() - windowStart >= windowMs) return { limited: false };
+    if (Number(doc.count || 0) >= maxAttempts) {
+      const retryAfterSec = Math.max(1, Math.ceil((windowStart + windowMs - Date.now()) / 1000));
+      return { limited: true, retryAfterSec };
+    }
+    return { limited: false };
+  } catch (err) {
+    console.error('[teaspace-api] rate limit check failed (fail-open):', err && err.message ? err.message : err);
+    return { limited: false };
+  }
+}
+
+async function recordRateAttempt(key, windowMs) {
+  try {
+    const res = await db.collection('auth_rate_limits').where({ key }).limit(1).get();
+    const doc = (res.data && res.data[0]) || null;
+    const nowMs = Date.now();
+    if (!doc) {
+      await db.collection('auth_rate_limits').add({
+        key, count: 1, windowStart: nowMs, updatedAt: nowIso()
+      }).catch(async (err) => {
+        if (!isDuplicateKeyError(err)) throw err;
+        await db.collection('auth_rate_limits').where({ key })
+          .update({ count: db.command.inc(1), updatedAt: nowIso() });
+      });
+      return;
+    }
+    if (nowMs - Number(doc.windowStart || 0) >= windowMs) {
+      await db.collection('auth_rate_limits')
+        .where({ _id: doc._id, windowStart: Number(doc.windowStart || 0) })
+        .update({ count: 1, windowStart: nowMs, updatedAt: nowIso() });
+      return;
+    }
+    await db.collection('auth_rate_limits').where({ _id: doc._id })
+      .update({ count: db.command.inc(1), updatedAt: nowIso() });
+  } catch (err) {
+    console.error('[teaspace-api] rate limit record failed (fail-open):', err && err.message ? err.message : err);
+  }
+}
+
+async function clearRateLimit(key) {
+  await db.collection('auth_rate_limits').where({ key }).remove().catch(() => {});
+}
+
+// ===== 同步推送串行化（P0 修复）=====
+// 背景：rev 原先从登录快照的 dataVersion 在内存中分配并无条件写回，并发推送会
+// 分配相同 rev、dataVersion 倒退、复合游标漏拉；冲突检测先查后写也不是原子的。
+// 修法：以 store_items 中的锁文档（entityType='__sync_lock'，rev 恒为 0，
+// 因此不会被 syncPull 拉到）串行化同一作用域的推送。锁的获取依赖
+// uniq_item (storeId + entityType + itemId 唯一) 索引的 add 冲突与
+// lockVersion 条件更新（CAS）；部署前请确认该唯一索引已创建。
+const SYNC_LOCK_ENTITY = '__sync_lock';
+const SYNC_LOCK_ITEM_ID = '__lock';
+const SYNC_LOCK_TTL_MS = 5000; // 云函数超时上限 3 秒，锁 TTL 覆盖单次执行即可
+const SYNC_LOCK_WAIT_MS = 600; // 3 秒超时预算内短等，超时返回 SYNC_BUSY 由客户端重试
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// 规范化 JSON（键排序），用于判断重试推送的数据是否与服务端已应用数据一致
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value === undefined ? null : value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+async function tryAcquireSyncLock(containerId, owner) {
+  const expiresAt = Date.now() + SYNC_LOCK_TTL_MS;
+  try {
+    await db.collection('store_items').add({
+      storeId: containerId,
+      entityType: SYNC_LOCK_ENTITY,
+      itemId: SYNC_LOCK_ITEM_ID,
+      scope: containerId.startsWith('brand_') ? 'brand' : 'store',
+      schemaVersion: SCHEMA_VERSION,
+      data: null,
+      deleted: true,
+      rev: 0,
+      lockVersion: 1,
+      lockOwner: owner,
+      lockExpiresAt: expiresAt,
+      updatedAt: nowIso(),
+      updatedBy: '',
+      clientId: ''
+    });
+    return true;
+  } catch (err) {
+    if (!isDuplicateKeyError(err)) throw err;
+  }
+  const lockRes = await db.collection('store_items')
+    .where({ storeId: containerId, entityType: SYNC_LOCK_ENTITY, itemId: SYNC_LOCK_ITEM_ID })
+    .limit(1)
+    .get();
+  const lock = (lockRes.data && lockRes.data[0]) || null;
+  if (!lock) return false;
+  if (Number(lock.lockExpiresAt || 0) > Date.now() && lock.lockOwner !== owner) {
+    return false;
+  }
+  const casRes = await db.collection('store_items')
+    .where({ _id: lock._id, lockVersion: Number(lock.lockVersion || 0) })
+    .update({
+      lockVersion: Number(lock.lockVersion || 0) + 1,
+      lockOwner: owner,
+      lockExpiresAt: expiresAt,
+      rev: 0,
+      updatedAt: nowIso()
+    });
+  const updated = (casRes && casRes.stats && casRes.stats.updated !== undefined)
+    ? casRes.stats.updated
+    : 0;
+  return updated === 1;
+}
+
+async function acquireSyncLock(containerId, owner) {
+  const deadline = Date.now() + SYNC_LOCK_WAIT_MS;
+  for (;;) {
+    if (await tryAcquireSyncLock(containerId, owner)) return true;
+    if (Date.now() >= deadline) return false;
+    await sleepMs(80);
+  }
+}
+
+async function releaseSyncLock(containerId, owner) {
+  await db.collection('store_items')
+    .where({
+      storeId: containerId,
+      entityType: SYNC_LOCK_ENTITY,
+      itemId: SYNC_LOCK_ITEM_ID,
+      lockOwner: owner
+    })
+    .update({ lockOwner: '', lockExpiresAt: 0, rev: 0, updatedAt: nowIso() })
+    .catch(() => {});
 }
 
 // 按复合游标分页拉取单个 storeId 容器（brand_<brandId> 或真实 storeId）
@@ -832,8 +1058,6 @@ exports.main = async (event) => {
           'userSync',
           'cloudStorageBg'
         ],
-        collections: COLLECTIONS,
-        entityScopes: ENTITY_SCOPE_MAP,
         time: nowIso()
       }, 200, httpMode);
     }
@@ -852,9 +1076,16 @@ exports.main = async (event) => {
       if (!isValidUsername(username)) {
         return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode);
       }
-      if (password.length < 6) {
-        return formatResponse({ ok: false, error: '密码长度至少 6 位' }, 400, httpMode);
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: '密码长度至少 8 位' }, 400, httpMode);
       }
+
+      const registerRateKey = `register:${getClientIp(event)}`;
+      const registerLimit = await checkRateLimit(registerRateKey, 5, 60 * 60 * 1000);
+      if (registerLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `注册过于频繁，请 ${registerLimit.retryAfterSec} 秒后重试` }, 429, httpMode);
+      }
+      await recordRateAttempt(registerRateKey, 60 * 60 * 1000);
 
       const existRes = await db.collection('users').where({ username }).limit(1).get();
       if (existRes.data && existRes.data.length > 0) {
@@ -958,11 +1189,24 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: '请输入账号和密码' }, 400, httpMode);
       }
 
+      const clientIp = getClientIp(event);
+      const loginUserKey = `login:${username}:${clientIp}`;
+      const loginIpKey = `login-ip:${clientIp}`;
+      const loginWindowMs = 15 * 60 * 1000;
+      const userLimit = await checkRateLimit(loginUserKey, 10, loginWindowMs);
+      const ipLimit = userLimit.limited ? userLimit : await checkRateLimit(loginIpKey, 30, loginWindowMs);
+      if (ipLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `登录尝试过于频繁，请 ${ipLimit.retryAfterSec} 秒后重试` }, 429, httpMode);
+      }
+
       const userRes = await db.collection('users').where({ username }).limit(1).get();
       const user = (userRes.data && userRes.data[0]) || null;
       if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+        await recordRateAttempt(loginUserKey, loginWindowMs);
+        await recordRateAttempt(loginIpKey, loginWindowMs);
         return formatResponse({ ok: false, error: '账号或密码错误' }, 401, httpMode);
       }
+      await clearRateLimit(loginUserKey);
       if (user.active === false) {
         return formatResponse({ ok: false, error: '该账号已被停用，请联系管理员' }, 403, httpMode);
       }
@@ -1054,10 +1298,12 @@ exports.main = async (event) => {
         .catch(() => {});
 
       const code = generateEmailCode();
+      const codeSalt = crypto.randomBytes(16).toString('hex');
       const addRes = await db.collection('email_codes').add({
         email,
         purpose,
-        codeHash: sha256Hex(code),
+        codeSalt,
+        codeHash: sha256Hex(`${codeSalt}:${email}:${purpose}:${code}`),
         attempts: 0,
         used: false,
         createdAt: now,
@@ -1088,8 +1334,8 @@ exports.main = async (event) => {
       if (!isValidEmail(email)) {
         return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
       }
-      if (newPassword.length < 6) {
-        return formatResponse({ ok: false, error: '新密码长度至少 6 位' }, 400, httpMode);
+      if (newPassword.length < MIN_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: '新密码长度至少 8 位' }, 400, httpMode);
       }
       const uRes = await db.collection('users')
         .where({ email, emailVerified: true })
@@ -1325,7 +1571,29 @@ exports.main = async (event) => {
         }, 200, httpMode);
       }
 
-      const cleanMessages = sanitizeAiMessages(input.messages);
+      const incoming = sanitizeAiMessages(input.messages);
+      // 并集合并而非整表覆盖（P2）：双设备并发推送不互相吞记录。
+      // 匹配键优先稳定 id，Web 端无 id 时用 role+text 多重集匹配；
+      // 明确清空需 input.clear=true，空数组推送默认不清空（防误清）。
+      let cleanMessages;
+      if (input.clear === true) {
+        cleanMessages = [];
+      } else if (existing && Array.isArray(existing.messages) && existing.messages.length > 0) {
+        const existingClean = sanitizeAiMessages(existing.messages);
+        const unmatched = [...existingClean];
+        const appended = [];
+        for (const msg of incoming) {
+          const idx = unmatched.findIndex((e) => (
+            (msg.id && e.id && msg.id === e.id)
+            || (e.role === msg.role && e.text === msg.text)
+          ));
+          if (idx >= 0) unmatched.splice(idx, 1);
+          else appended.push(msg);
+        }
+        cleanMessages = [...existingClean, ...appended].slice(-MAX_AI_MESSAGES);
+      } else {
+        cleanMessages = incoming;
+      }
       const now = nowIso();
       const nextRev = (existing ? Number(existing.rev || 0) : 0) + 1;
       if (existing) {
@@ -1363,8 +1631,8 @@ exports.main = async (event) => {
       if (!verifyPassword(oldPassword, auth.user.passwordSalt, auth.user.passwordHash)) {
         return formatResponse({ ok: false, error: '原密码不正确' }, 400, httpMode);
       }
-      if (newPassword.length < 6) {
-        return formatResponse({ ok: false, error: '新密码长度至少 6 位' }, 400, httpMode);
+      if (newPassword.length < MIN_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: '新密码长度至少 8 位' }, 400, httpMode);
       }
       const { salt, hash } = hashPassword(newPassword);
       await db.collection('users').doc(auth.user._id).update({
@@ -1450,6 +1718,10 @@ exports.main = async (event) => {
 
     // 8. 双游标增量拉取（品牌主数据 + 当前门店数据）
     if (action === 'syncPull') {
+      const permErr = requirePermission(auth, 'dataRead', '权限不足：当前账号无数据读取权限');
+      if (permErr) {
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+      }
       const brandId = auth.brand.brandId;
       const storeId = auth.store.storeId;
       const limitRaw = Number(input.limit || SYNC_PAGE_SIZE);
@@ -1510,6 +1782,11 @@ exports.main = async (event) => {
       if (rawChanges.length > 500) {
         return formatResponse({ ok: false, error: '单次增量推送不能超过 500 条' }, 400, httpMode);
       }
+      let batchBytes = 0;
+      try { batchBytes = Buffer.byteLength(JSON.stringify(rawChanges), 'utf8'); } catch { batchBytes = MAX_SYNC_BATCH_BYTES + 1; }
+      if (batchBytes > MAX_SYNC_BATCH_BYTES) {
+        return formatResponse({ ok: false, error: '单次增量推送数据总量超过 2MB 上限' }, 413, httpMode);
+      }
 
       const brandId = auth.brand.brandId;
       const storeId = auth.store.storeId;
@@ -1542,6 +1819,11 @@ exports.main = async (event) => {
           rejected.push({ entityType, itemId, reason: 'FORBIDDEN', requiredPerm: rule.writePerm });
           continue;
         }
+        const dataErr = validateSyncChangeData(entityType, itemId, Boolean(ch.deleted), ch.data);
+        if (dataErr) {
+          rejected.push({ entityType, itemId, reason: 'INVALID_DATA', detail: dataErr });
+          continue;
+        }
 
         const targetContainerId = rule.scope === 'brand' ? brandContainerId(brandId) : storeId;
         const groupKey = `${targetContainerId}::${entityType}`;
@@ -1550,6 +1832,39 @@ exports.main = async (event) => {
         }
         lookupGroups.get(groupKey).ids.add(itemId);
         validChanges.push({ ch, entityType, itemId, rule, targetContainerId });
+      }
+
+      // 串行化同一作用域的并发推送（P0 修复）：固定 brand -> store 加锁顺序防死锁。
+      // 锁内重读 dataVersion 分配 rev，冲突检测与写入因此不会被其他推送插入。
+      const lockOwner = randomId('synclock', 12);
+      const lockedContainers = [];
+      const needBrandLock = validChanges.some((e) => e.rule.scope === 'brand');
+      const needStoreLock = validChanges.some((e) => e.rule.scope === 'store');
+      if (needBrandLock) {
+        if (!(await acquireSyncLock(brandContainerId(brandId), lockOwner))) {
+          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
+        }
+        lockedContainers.push(brandContainerId(brandId));
+      }
+      if (needStoreLock) {
+        if (!(await acquireSyncLock(storeId, lockOwner))) {
+          for (const c of lockedContainers) await releaseSyncLock(c, lockOwner);
+          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
+        }
+        lockedContainers.push(storeId);
+      }
+
+      try {
+      // 锁内重读最新 dataVersion，登录快照可能已被其他推送推进
+      if (needBrandLock) {
+        const freshBrandRes = await db.collection('brands').where({ brandId }).limit(1).get();
+        const freshBrand = (freshBrandRes.data && freshBrandRes.data[0]) || null;
+        if (freshBrand) nextBrandRev = Math.max(nextBrandRev, Number(freshBrand.dataVersion || 0));
+      }
+      if (needStoreLock) {
+        const freshStoreRes = await db.collection('stores').where({ storeId }).limit(1).get();
+        const freshStore = (freshStoreRes.data && freshStoreRes.data[0]) || null;
+        if (freshStore) nextStoreRev = Math.max(nextStoreRev, Number(freshStore.dataVersion || 0));
       }
 
       // 批量并发查询已存在记录，避免逐条串行 DB 往返突破 3 秒云函数超时
@@ -1589,6 +1904,15 @@ exports.main = async (event) => {
         const hasBaseRev = ch.baseRev !== undefined && ch.baseRev !== null && Number.isFinite(Number(ch.baseRev));
         const baseRev = hasBaseRev ? Number(ch.baseRev) : null;
         const serverRev = existing ? Number(existing.rev || 0) : 0;
+
+        // 幂等重试（P0 修复）：服务端已是本次要写的数据（上次推送已应用但
+        // 响应丢失/部分失败后原样重试），直接按已应用返回，不产生伪冲突、不分配新 rev
+        const incomingData = deleted ? null : (ch.data && typeof ch.data === 'object' ? ch.data : null);
+        if (existing && Boolean(existing.deleted) === deleted
+          && canonicalJson(existing.deleted ? null : (existing.data || null)) === canonicalJson(incomingData)) {
+          applied.push({ scope: rule.scope, entityType, itemId, rev: serverRev, deleted });
+          continue;
+        }
 
         const forceItem = ch.force === true;
         if (existing && !forceItem && (baseRev === null || serverRev > baseRev)) {
@@ -1686,6 +2010,16 @@ exports.main = async (event) => {
         await Promise.all(metaUpdates);
       }
 
+      // 墓碑过期清理（P2）：删除超过 180 天的墓碑，避免全量拉取无限膨胀。
+      // 代价：离线超过 180 天的客户端可能错过删除并保留本地旧条目（编辑后会重建）。
+      const tombstoneCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
+      for (const containerId of lockedContainers) {
+        await db.collection('store_items')
+          .where({ storeId: containerId, deleted: true, updatedAt: db.command.lt(tombstoneCutoff) })
+          .remove()
+          .catch(() => {});
+      }
+
       if (applied.length === 0 && conflicts.length === 0 && rejected.length > 0 && rejected.every((r) => r.reason === 'FORBIDDEN')) {
         return formatResponse({
           ok: false,
@@ -1705,6 +2039,24 @@ exports.main = async (event) => {
         updatedAt: now,
         updatedBy
       }, 200, httpMode);
+      } catch (pushErr) {
+        // 部分失败（P0 修复）：已落盘条目占用了 rev，必须先把 dataVersion
+        // 推进到已分配的最大 rev 再报错，否则重试会复用 rev 造成游标漏拉。
+        // 客户端原样重试时，已应用条目走上方幂等分支收敛。
+        const salvage = [];
+        if (brandDirty) {
+          salvage.push(db.collection('brands').doc(auth.brand._id)
+            .update({ dataVersion: nextBrandRev, updatedAt: now }).catch(() => {}));
+        }
+        if (storeDirty) {
+          salvage.push(db.collection('stores').doc(auth.store._id)
+            .update({ dataVersion: nextStoreRev, updatedAt: now }).catch(() => {}));
+        }
+        await Promise.all(salvage);
+        throw pushErr;
+      } finally {
+        for (const c of lockedContainers) await releaseSyncLock(c, lockOwner);
+      }
     }
 
     // 10. 飞鹅云标签打印代理（拆分出独立 labelPrint 权限，店员/主管/店长/品牌主均可打印）
@@ -1733,11 +2085,29 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: '仅允许代理官方飞鹅云 HTTPS 接口地址' }, 400, httpMode);
       }
 
+      const usingOwnCreds = Boolean(String(input.user || '').trim() && String(input.ukey || '').trim());
       const user = String(input.user || process.env.FEIE_USER || '').trim();
       const ukey = String(input.ukey || process.env.FEIE_UKEY || '').trim();
       const sn = String(input.sn || process.env.FEIE_SN || '').trim();
       if (!user || !ukey || !sn) {
         return formatResponse({ ok: false, error: '缺少飞鹅 USER、UKEY 或打印机 SN' }, 400, httpMode);
+      }
+      // 使用云端环境凭据时，sn 必须是本店已绑定打印机（store_settings.printer.sn）
+      // 或环境变量指定的默认打印机，防止店员往其他门店打印机打标签
+      if (!usingOwnCreds) {
+        const settingsRes = await db.collection('store_items')
+          .where({ storeId: auth.store.storeId, entityType: 'store_settings', itemId: 'store_settings' })
+          .limit(1)
+          .get()
+          .catch(() => ({ data: [] }));
+        const settingsDoc = (settingsRes.data && settingsRes.data[0]) || null;
+        const boundSn = settingsDoc && settingsDoc.data && settingsDoc.data.printer
+          ? String(settingsDoc.data.printer.sn || '').trim()
+          : '';
+        const envSn = String(process.env.FEIE_SN || '').trim();
+        if (sn !== boundSn && sn !== envSn) {
+          return formatResponse({ ok: false, error: '该打印机未绑定当前门店，无法使用云端凭据打印' }, 403, httpMode);
+        }
       }
 
       const stime = String(Math.floor(Date.now() / 1000));
@@ -1748,6 +2118,9 @@ exports.main = async (event) => {
         const content = String(input.content || '').trim();
         if (!content) {
           return formatResponse({ ok: false, error: '打印内容不能为空' }, 400, httpMode);
+        }
+        if (Buffer.byteLength(content, 'utf8') > 100 * 1024) {
+          return formatResponse({ ok: false, error: '打印内容超过 100KB 上限' }, 413, httpMode);
         }
         const timesRaw = Number(input.times || 1);
         const times = Number.isFinite(timesRaw) ? Math.max(1, Math.min(20, Math.round(timesRaw))) : 1;
@@ -1797,6 +2170,10 @@ exports.main = async (event) => {
       const region = String(input.region || '').trim().toLowerCase() === 'intl' ? 'intl' : 'cn';
       if (!sn || !key) {
         return formatResponse({ ok: false, error: '请填写打印机编号（SN）和识别码（KEY）' }, 400, httpMode);
+      }
+      // sn/key/remark 以 # 拼接发送，禁止分隔符与换行注入多台打印机
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(sn) || !/^[A-Za-z0-9_-]{1,64}$/.test(key) || /[#\r\n]/.test(remark)) {
+        return formatResponse({ ok: false, error: '打印机编号、识别码或备注格式不正确' }, 400, httpMode);
       }
 
       const apiUrl = resolveFeieApiUrl({ region });
@@ -1892,6 +2269,18 @@ exports.main = async (event) => {
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
         return formatResponse({ ok: false, error: '无权修改该门店或门店不存在' }, 403, httpMode);
+      }
+      // 按目标门店重新算权限：在 A 店是店长、B 店是只读，不能改 B 店名
+      if (!hasPermission(auth, 'brandManage') && targetStoreId !== auth.store.storeId) {
+        const targetMem = (auth.memberships || []).find(
+          (m) => m.scopeType === 'store' && m.scopeId === targetStoreId && m.active !== false
+        );
+        const targetPerms = targetMem
+          ? computeEffectivePermissions(targetMem.role, targetMem.permissions)
+          : [];
+        if (!targetPerms.includes('storeManage')) {
+          return formatResponse({ ok: false, error: '权限不足：无权修改该门店名称' }, 403, httpMode);
+        }
       }
       const name = String(input.name || input.storeName || '').trim();
       if (!name) {
@@ -2017,8 +2406,8 @@ exports.main = async (event) => {
       if (!isValidUsername(username)) {
         return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode);
       }
-      if (password.length < 6) {
-        return formatResponse({ ok: false, error: '初始密码长度至少 6 位' }, 400, httpMode);
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: '初始密码长度至少 8 位' }, 400, httpMode);
       }
 
       const permCheck = validatePermissionOverridesForActor(auth, input.permissions, 'store');
@@ -2111,6 +2500,26 @@ exports.main = async (event) => {
       if (!hasPermission(auth, 'brandManage') && (targetMem.scopeType === 'brand' || targetMem.scopeId !== auth.store.storeId)) {
         return formatResponse({ ok: false, error: '权限不足：无权修改跨门店或总账号成员' }, 403, httpMode);
       }
+      // 单店店长不能动同级店长（改密/停用/降级/改名一律禁止）
+      if (!hasPermission(auth, 'brandManage') && targetMem.role === 'owner' && targetUserId !== auth.user.userId) {
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能修改同级店长，请联系品牌总账号' }, 403, httpMode);
+      }
+      // 密码/active 是全局字段：目标在当前品牌之外还有成员关系时，
+      // 本品牌管理员无权连带影响其在其他品牌的登录
+      const brandStoreIdSet = new Set(auth.accessibleStores.map((st) => st.storeId));
+      const hasOutsideMembership = allTargetMems.some((m) => (
+        (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
+        || (m.scopeType === 'store' && !brandStoreIdSet.has(m.scopeId))
+      ));
+      if (hasOutsideMembership && (input.password !== undefined && String(input.password) !== '' || input.active !== undefined)) {
+        return formatResponse({ ok: false, error: '该成员在其他品牌也有账号，不能在此重置密码或停用，请由本人或对应品牌管理员处理' }, 403, httpMode);
+      }
+      // 单店店长改密/停用会连带影响目标在本品牌其他门店的登录，同样禁止
+      if (!hasPermission(auth, 'brandManage')
+        && (input.password !== undefined && String(input.password) !== '' || input.active !== undefined)
+        && allTargetMems.some((m) => m.scopeType === 'store' && m.scopeId !== auth.store.storeId && brandStoreIdSet.has(m.scopeId))) {
+        return formatResponse({ ok: false, error: '该成员同时属于本品牌其他门店，重置密码或停用请联系品牌总账号' }, 403, httpMode);
+      }
 
       const userPatch = { updatedAt: nowIso() };
       const memPatch = { updatedAt: nowIso() };
@@ -2146,8 +2555,8 @@ exports.main = async (event) => {
         userPatch.active = Boolean(input.active);
       }
       if (input.password !== undefined && String(input.password) !== '') {
-        if (String(input.password).length < 6) {
-          return formatResponse({ ok: false, error: '密码长度至少 6 位' }, 400, httpMode);
+        if (String(input.password).length < MIN_PASSWORD_LENGTH) {
+          return formatResponse({ ok: false, error: '密码长度至少 8 位' }, 400, httpMode);
         }
         const { salt, hash } = hashPassword(input.password);
         userPatch.passwordSalt = salt;
@@ -2205,30 +2614,8 @@ exports.main = async (event) => {
       }
 
       const now = nowIso();
-      // 更新品牌 ownerUserId
-      await db.collection('brands').doc(auth.brand._id).update({ ownerUserId: toUserId, updatedAt: now });
-      // 移除原总账号的 brand_owner 关系，降为当前门店 owner
-      if (auth.membership && auth.membership._id) {
-        await db.collection('memberships').doc(auth.membership._id).remove().catch(() => {});
-      }
-      await db.collection('memberships').add({
-        userId: auth.user.userId,
-        scopeType: 'store',
-        scopeId: auth.store.storeId,
-        role: 'owner',
-        permissions: {},
-        active: true,
-        createdAt: now,
-        updatedAt: now
-      });
-      await db.collection('users').doc(auth.user._id).update({ role: 'owner', storeId: auth.store.storeId, updatedAt: now });
-
-      // 为新总账号写入 brand_owner membership 并清理同品牌下冗余的 store membership
-      for (const m of (toMemRes.data || [])) {
-        if (m.scopeType === 'store' && brandStoreIds.has(m.scopeId)) {
-          await db.collection('memberships').doc(m._id).remove().catch(() => {});
-        }
-      }
+      const cleanupErrors = [];
+      // 先建新总账号的 brand_owner 关系（失败则原状不变），再动旧关系，避免无品牌主窗口
       await db.collection('memberships').add({
         userId: toUserId,
         scopeType: 'brand',
@@ -2239,11 +2626,43 @@ exports.main = async (event) => {
         createdAt: now,
         updatedAt: now
       });
+      await db.collection('brands').doc(auth.brand._id).update({ ownerUserId: toUserId, updatedAt: now });
       await db.collection('users').doc(toUser._id).update({ role: 'brand_owner', brandId: auth.brand.brandId, updatedAt: now });
-
+      // 原总账号降为当前门店 owner：先加 store 关系再删 brand 关系
+      await db.collection('memberships').add({
+        userId: auth.user.userId,
+        scopeType: 'store',
+        scopeId: auth.store.storeId,
+        role: 'owner',
+        permissions: {},
+        active: true,
+        createdAt: now,
+        updatedAt: now
+      }).catch((err) => { if (!isDuplicateKeyError(err)) cleanupErrors.push('old-owner-store-membership'); });
+      if (auth.membership && auth.membership._id) {
+        await db.collection('memberships').doc(auth.membership._id).remove()
+          .catch(() => cleanupErrors.push('old-owner-brand-membership'));
+      }
+      await db.collection('users').doc(auth.user._id).update({ role: 'owner', storeId: auth.store.storeId, updatedAt: now });
+      // 清理新总账号同品牌下冗余的 store membership
+      for (const m of (toMemRes.data || [])) {
+        if (m.scopeType === 'store' && brandStoreIds.has(m.scopeId)) {
+          await db.collection('memberships').doc(m._id).remove()
+            .catch(() => cleanupErrors.push('new-owner-store-membership'));
+        }
+      }
       // 让双方旧会话失效，重新登录刷新权限
       await db.collection('sessions').where({ userId: auth.user.userId }).remove().catch(() => {});
       await db.collection('sessions').where({ userId: toUserId }).remove().catch(() => {});
+      if (cleanupErrors.length > 0) {
+        return formatResponse({
+          ok: false,
+          code: 'PARTIAL_TRANSFER',
+          error: '总账号已转让，但部分旧成员关系清理失败，请重新登录后检查成员列表',
+          cleanupErrors,
+          newOwnerUserId: toUserId
+        }, 500, httpMode);
+      }
 
       return formatResponse({
         ok: true,
@@ -2288,27 +2707,38 @@ exports.main = async (event) => {
         const stores = storesRes.data || [];
         const storeIds = stores.map((s) => s.storeId);
 
+        const dissolveErrors = [];
+        const track = (label) => (err) => { dissolveErrors.push(label); };
         // 1) 删除品牌及所有门店业务数据（store_items）
-        await db.collection('store_items').where({ storeId: brandContainerId(brandId) }).remove().catch(() => {});
+        await db.collection('store_items').where({ storeId: brandContainerId(brandId) }).remove().catch(track('brand-items'));
         for (const sid of storeIds) {
-          await db.collection('store_items').where({ storeId: sid }).remove().catch(() => {});
+          await db.collection('store_items').where({ storeId: sid }).remove().catch(track(`store-items:${sid}`));
         }
 
         // 2) 收集受影响成员并清理 memberships
         const affectedUserIds = new Set([auth.user.userId]);
         const brMemRes = await db.collection('memberships').where({ scopeType: 'brand', scopeId: brandId }).limit(200).get();
         for (const m of (brMemRes.data || [])) affectedUserIds.add(m.userId);
-        await db.collection('memberships').where({ scopeType: 'brand', scopeId: brandId }).remove().catch(() => {});
+        await db.collection('memberships').where({ scopeType: 'brand', scopeId: brandId }).remove().catch(track('brand-memberships'));
 
         for (const sid of storeIds) {
           const stMemRes = await db.collection('memberships').where({ scopeType: 'store', scopeId: sid }).limit(500).get();
           for (const m of (stMemRes.data || [])) affectedUserIds.add(m.userId);
-          await db.collection('memberships').where({ scopeType: 'store', scopeId: sid }).remove().catch(() => {});
+          await db.collection('memberships').where({ scopeType: 'store', scopeId: sid }).remove().catch(track(`store-memberships:${sid}`));
         }
 
+        // 前两步有失败时保留门店/品牌文档，允许重试，不报告假成功
+        if (dissolveErrors.length > 0) {
+          return formatResponse({
+            ok: false,
+            code: 'PARTIAL_DISSOLVE',
+            error: '解散未完全完成，部分数据删除失败，品牌文档已保留，请重试',
+            dissolveErrors
+          }, 500, httpMode);
+        }
         // 3) 删除所有门店与品牌文档
-        await db.collection('stores').where({ brandId }).remove().catch(() => {});
-        await db.collection('brands').doc(auth.brand._id).remove().catch(() => {});
+        await db.collection('stores').where({ brandId }).remove().catch(track('stores'));
+        await db.collection('brands').doc(auth.brand._id).remove().catch(track('brand'));
 
         // 4) 清理无其他品牌归属的受影响账号（及当前总账号）
         for (const uid of affectedUserIds) {
@@ -2318,11 +2748,19 @@ exports.main = async (event) => {
             const uRes = await db.collection('users').where({ userId: uid }).limit(1).get();
             const uDoc = (uRes.data && uRes.data[0]) || null;
             if (uDoc) {
-              await purgeUserPersonalData(uDoc).catch(() => {});
+              await purgeUserPersonalData(uDoc).catch(track(`purge-user:${uid}`));
             }
           }
         }
 
+        if (dissolveErrors.length > 0) {
+          return formatResponse({
+            ok: false,
+            code: 'PARTIAL_DISSOLVE',
+            error: '品牌数据已删除，但部分账号/文档清理失败，请联系管理员核查',
+            dissolveErrors
+          }, 500, httpMode);
+        }
         return formatResponse({
           ok: true,
           mode: 'dissolveBrand',

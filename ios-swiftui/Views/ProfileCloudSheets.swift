@@ -448,7 +448,7 @@ struct CloudCreateMemberSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("显示昵称（如：吧台小李）", text: $displayName)
-                    SecureField("初始密码（至少 6 位）", text: $password)
+                    SecureField("初始密码（至少 8 位）", text: $password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Picker("角色权限", selection: $role) {
@@ -497,7 +497,7 @@ struct CloudCreateMemberSheet: View {
                             }
                         }
                     }
-                    .disabled(isBusy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 6)
+                    .disabled(isBusy || username.trimmingCharacters(in: .whitespaces).isEmpty || password.count < 8)
                 }
             }
         }
@@ -894,7 +894,7 @@ struct CloudChangePasswordSheet: View {
             Form {
                 Section("修改当前账号密码") {
                     SecureField("原密码", text: $oldPassword)
-                    SecureField("新密码（至少 6 位）", text: $newPassword)
+                    SecureField("新密码（至少 8 位）", text: $newPassword)
                 }
                 .glassSheetRowBackground()
 
@@ -929,7 +929,7 @@ struct CloudChangePasswordSheet: View {
                             }
                         }
                     }
-                    .disabled(isBusy || oldPassword.isEmpty || newPassword.count < 6)
+                    .disabled(isBusy || oldPassword.isEmpty || newPassword.count < 8)
                 }
             }
         }
