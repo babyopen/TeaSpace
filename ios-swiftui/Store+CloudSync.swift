@@ -512,6 +512,7 @@ extension ShopStore {
     func bootstrapCloudSession() {
         let cfg = loadCloudConfig()
         cloudConfig = cfg
+        refreshCloudConflictSummary()
         let token = cloudToken()
         guard !cfg.trimmedApiUrl.isEmpty, !token.isEmpty else { return }
         restoreCloudSessionCache()
@@ -1346,6 +1347,119 @@ extension ShopStore {
         return generated
     }
 
+
+    // MARK: - 同步串行门与冲突明细
+
+    /// push/pull 共用串行门：同一时刻只允许一个增量同步在跑，
+    /// 后到触发排队等待（自动推送防抖只保留最新一次，天然合并）。
+    /// ShopStore 为 @MainActor，轮询等待不会真正并发改状态。
+    private func acquireCloudSyncGate() async {
+        while cloudSyncGateBusy {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        cloudSyncGateBusy = true
+        cloudSyncBusy = true
+    }
+
+    private func releaseCloudSyncGate() {
+        cloudSyncGateBusy = false
+        cloudSyncBusy = false
+    }
+
+    private func cloudConflictKey() -> String {
+        "teaspace_store_\(Self.sanitizeStoreId(activeStoreId))_cloud_conflicts_v1"
+    }
+
+    func loadCloudConflictDetails() -> [[String: Any]] {
+        guard let data = defaults.data(forKey: cloudConflictKey()),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return []
+        }
+        return arr
+    }
+
+    private func persistCloudConflictDetails(_ details: [[String: Any]]) {
+        if details.isEmpty {
+            defaults.removeObject(forKey: cloudConflictKey())
+        } else if JSONSerialization.isValidJSONObject(details),
+                  let data = try? JSONSerialization.data(withJSONObject: details) {
+            defaults.set(data, forKey: cloudConflictKey())
+        }
+        cloudConflictSummary = Self.cloudConflictSummaryText(details)
+    }
+
+    /// 合并保存冲突明细（按 entityType:itemId 去重，新明细覆盖旧明细）
+    func saveCloudConflictDetails(_ incoming: [[String: Any]]) {
+        guard !incoming.isEmpty else { return }
+        var byKey: [String: [String: Any]] = [:]
+        for d in loadCloudConflictDetails() {
+            if let et = d["entityType"] as? String, let id = d["itemId"] as? String {
+                byKey["\(et):\(id)"] = d
+            }
+        }
+        for d in incoming {
+            if let et = d["entityType"] as? String, let id = d["itemId"] as? String {
+                byKey["\(et):\(id)"] = d
+            }
+        }
+        persistCloudConflictDetails(Array(byKey.values))
+    }
+
+    func clearCloudConflictDetails(keys: Set<String>? = nil) {
+        guard let keys else {
+            persistCloudConflictDetails([])
+            return
+        }
+        guard !keys.isEmpty else { return }
+        let kept = loadCloudConflictDetails().filter { d in
+            guard let et = d["entityType"] as? String, let id = d["itemId"] as? String else { return false }
+            return !keys.contains("\(et):\(id)")
+        }
+        persistCloudConflictDetails(kept)
+    }
+
+    func refreshCloudConflictSummary() {
+        cloudConflictSummary = Self.cloudConflictSummaryText(loadCloudConflictDetails())
+    }
+
+    private static func cloudEntityLabel(_ entityType: String) -> String {
+        switch entityType {
+        case "recipe": return "品牌配方"
+        case "storeRecipe": return "门店配方"
+        case "sopDoc": return "品牌SOP"
+        case "storeSopDoc": return "门店SOP"
+        case "materialCatalog": return "物料目录"
+        case "inventory": return "原料"
+        case "batch": return "效期批次"
+        case "stocktakeLog": return "盘点记录"
+        case "brand_settings": return "品牌设置"
+        case "store_settings": return "门店设置"
+        default: return entityType
+        }
+    }
+
+    private static func cloudConflictSummaryText(_ details: [[String: Any]]) -> String {
+        guard !details.isEmpty else { return "" }
+        let lines = details.prefix(12).map { d -> String in
+            let entityType = (d["entityType"] as? String) ?? ""
+            let itemId = (d["itemId"] as? String) ?? ""
+            let serverItem = d["serverItem"] as? [String: Any]
+            let serverData = serverItem?["data"] as? [String: Any]
+            let localData = d["localData"] as? [String: Any]
+            let name = ((localData?["name"] as? String) ?? (serverData?["name"] as? String)
+                ?? (localData?["title"] as? String) ?? (serverData?["title"] as? String) ?? itemId)
+            let baseRevText = (d["baseRev"] as? NSNumber).map { "本地基于 r\($0.intValue)" } ?? "本地无基线记录"
+            let serverRev = (serverItem?["rev"] as? NSNumber)?.intValue ?? 0
+            let deletedNote = ((serverItem?["deleted"] as? Bool) ?? false) ? "，云端已删除" : ""
+            return "· \(cloudEntityLabel(entityType))「\(name)」\(baseRevText)，云端 r\(serverRev)\(deletedNote)"
+        }
+        var text = "共 \(details.count) 条：\n" + lines.joined(separator: "\n")
+        if details.count > 12 {
+            text += "\n· 其余 \(details.count - 12) 条略"
+        }
+        return text
+    }
+
     private func loadCloudBaseline() -> (payload: [String: Any]?, itemRevs: [String: Int]) {
         guard let data = defaults.data(forKey: cloudBaselineKey()),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
@@ -1356,11 +1470,72 @@ extension ShopStore {
         return (payload, revs)
     }
 
-    private func saveCloudBaseline(payload: [String: Any], itemRevs: [String: Int]) {
-        let wrapped: [String: Any] = ["payload": payload, "itemRevs": itemRevs]
+    /// 基线写回只增不减：与磁盘现有基线合并，itemRevs 逐键取 max，
+    /// payload 中 rev 更高一侧的数据优先，防止旧快照覆盖新基线导致 baseRev 回退。
+    /// preferRemote 全量重建时传 mergeWithDisk: false。
+    private func saveCloudBaseline(payload: [String: Any], itemRevs: [String: Int], mergeWithDisk: Bool = true) {
+        var finalPayload = payload
+        var finalRevs = itemRevs
+        if mergeWithDisk {
+            let disk = loadCloudBaseline()
+            for (key, rev) in disk.itemRevs {
+                finalRevs[key] = max(finalRevs[key] ?? 0, rev)
+            }
+            if let diskPayload = disk.payload {
+                finalPayload = mergedBaselinePayload(
+                    disk: diskPayload,
+                    incoming: payload,
+                    diskRevs: disk.itemRevs,
+                    incomingRevs: itemRevs
+                )
+            }
+        }
+        let wrapped: [String: Any] = ["payload": finalPayload, "itemRevs": finalRevs]
         guard JSONSerialization.isValidJSONObject(wrapped),
               let data = try? JSONSerialization.data(withJSONObject: wrapped) else { return }
         defaults.set(data, forKey: cloudBaselineKey())
+    }
+
+    private func mergedBaselinePayload(
+        disk: [String: Any],
+        incoming: [String: Any],
+        diskRevs: [String: Int],
+        incomingRevs: [String: Int]
+    ) -> [String: Any] {
+        var merged = incoming
+        for map in Self.cloudEntityMap {
+            var arr = (merged[map.key] as? [[String: Any]]) ?? []
+            let diskArr = filterItemsByOrigin((disk[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
+            for item in diskArr {
+                guard let itemId = item["id"] as? String, !itemId.isEmpty else { continue }
+                let revKey = "\(map.entityType):\(itemId)"
+                // 磁盘 rev 更高才用磁盘数据；incoming rev 更高（含已删除）保持 incoming
+                guard (diskRevs[revKey] ?? 0) > (incomingRevs[revKey] ?? 0) else { continue }
+                let idx = arr.firstIndex { existing in
+                    guard (existing["id"] as? String) == itemId else { return false }
+                    if let originFilter = map.originFilter {
+                        let itemOrigin = ((existing["origin"] as? String) == "store") ? "store" : "brand"
+                        return itemOrigin == originFilter
+                    }
+                    return true
+                }
+                if let idx { arr[idx] = item } else { arr.append(item) }
+            }
+            merged[map.key] = arr
+        }
+        // settings：brand/store 两作用域分别按 rev 取高侧
+        let diskSettings = (disk["settings"] as? [String: Any]) ?? [:]
+        var mergedSettings = (merged["settings"] as? [String: Any]) ?? [:]
+        for (entityType, scope) in [("brand_settings", "brand"), ("store_settings", "store")] {
+            let revKey = "\(entityType):\(entityType)"
+            if (diskRevs[revKey] ?? 0) > (incomingRevs[revKey] ?? 0) {
+                for (k, v) in sanitizeScopedSettings(diskSettings, scope: scope) {
+                    mergedSettings[k] = v
+                }
+            }
+        }
+        merged["settings"] = mergedSettings
+        return merged
     }
 
     private func canonicalJSON(_ obj: Any?) -> String {
@@ -1530,18 +1705,101 @@ extension ShopStore {
         return empty
     }
 
+    /// settings 基线自愈：brand/store_settings 是整包覆盖实体。若基线 itemRevs 缺键
+    /// （存量数据：基线 payload 有 settings 但从未记录 rev），推送必因 baseRev 缺失冲突，
+    /// 拉取又因 dirty 跳过永远补不上 rev、游标越过后死循环。此时用服务端 serverItem
+    /// 补记 rev 并把基线 settings 对齐为服务端版本，本地当前设置保留，下一次推送
+    /// 带着正确 baseRev 正常应用（settings 按 last-write-wins）。仅限缺键场景：
+    /// baseRev 已存在但落后于服务端的是真并发，仍走冲突弹窗，不自动覆盖。
+    @discardableResult
+    private func healSettingsBaseline(
+        entityType: String,
+        serverItem: [String: Any]?,
+        baselinePayload: inout [String: Any],
+        itemRevs: inout [String: Int]
+    ) -> Bool {
+        guard entityType == "brand_settings" || entityType == "store_settings",
+              let serverItem,
+              !((serverItem["deleted"] as? Bool) ?? false),
+              let data = serverItem["data"] as? [String: Any] else { return false }
+        let serverRev = intValue(serverItem["rev"], default: 0)
+        guard serverRev > 0 else { return false }
+        let scope = (entityType == "brand_settings") ? "brand" : "store"
+        let keys = (entityType == "brand_settings") ? Self.brandSettingKeys : Self.storeSettingKeys
+        var mergedSettings = (baselinePayload["settings"] as? [String: Any]) ?? [:]
+        // 基线该作用域键先清后填，与服务端版本严格一致，避免残留旧键造成假差异
+        for k in keys { mergedSettings.removeValue(forKey: k) }
+        for (k, v) in sanitizeScopedSettings(data, scope: scope) {
+            mergedSettings[k] = v
+        }
+        baselinePayload["settings"] = mergedSettings
+        let revKey = "\(entityType):\(entityType)"
+        itemRevs[revKey] = max(itemRevs[revKey] ?? 0, serverRev)
+        return true
+    }
+
+
+    /// 存量冲突明细自愈：上一版已记录的 settings 缺基线冲突（明细 baseRev 缺失/0、
+    /// serverItem 带服务端 rev），游标已越过该条、拉取补不到，推送自愈也可能因
+    /// 重试失败没清掉。手动同步（pull/push）开始时先用明细里的 serverItem 补记
+    /// 基线并清除明细，随后推送带正确 baseRev 应用，不再弹窗。
+    /// 明细 baseRev > 0 的是真并发，不动，仍走冲突弹窗。
+    @discardableResult
+    private func healStoredSettingsConflicts() -> Int {
+        let details = loadCloudConflictDetails()
+        guard !details.isEmpty else { return 0 }
+        let baseline = loadCloudBaseline()
+        var nextBaseline = baseline.payload ?? emptyBaselinePayload()
+        var nextRevs = baseline.itemRevs
+        var healedKeys = Set<String>()
+        for d in details {
+            guard let et = d["entityType"] as? String,
+                  et == "brand_settings" || et == "store_settings",
+                  let id = d["itemId"] as? String else { continue }
+            let storedBaseRev = (d["baseRev"] as? NSNumber)?.intValue ?? 0
+            guard storedBaseRev == 0 else { continue }
+            if healSettingsBaseline(entityType: et, serverItem: d["serverItem"] as? [String: Any], baselinePayload: &nextBaseline, itemRevs: &nextRevs) {
+                healedKeys.insert("\(et):\(id)")
+            }
+        }
+        guard !healedKeys.isEmpty else { return 0 }
+        saveCloudBaseline(payload: nextBaseline, itemRevs: nextRevs)
+        clearCloudConflictDetails(keys: healedKeys)
+        if loadCloudConflictDetails().isEmpty && (cloudConfig.conflictVersion ?? 0) > 0 {
+            var cfg = cloudConfig
+            cfg.conflictVersion = 0
+            cfg.lastPushError = ""
+            saveCloudConfig(cfg)
+        }
+        return healedKeys.count
+    }
+
+    /// 手动同步：先拉后推。存量 settings 缺基线冲突在 pull/push 开始时自愈清除，
+    /// 返回剩余冲突条数（>0 时 UI 才弹冲突窗）。
+    @discardableResult
+    func cloudManualSync() async -> Int {
+        let pullRes = await cloudIncrementalPull()
+        guard pullRes.ok, !isCloudReadOnly else {
+            return (cloudConfig.conflictVersion ?? 0) > 0 ? 1 : 0
+        }
+        let pushRes = await cloudIncrementalPush()
+        return pushRes.conflictCount
+    }
+
     private func applyIncrementalItems(
         _ items: [[String: Any]],
         itemRevs: [String: Int],
         baselinePayload: [String: Any],
         dirtyKeys: Set<String>
-    ) -> (changed: Bool, itemRevs: [String: Int], baselinePayload: [String: Any], skippedDirtyCount: Int) {
-        guard !items.isEmpty else { return (false, itemRevs, baselinePayload, 0) }
+    ) -> (changed: Bool, itemRevs: [String: Int], baselinePayload: [String: Any], skippedDirtyCount: Int, skippedDirtyDetails: [[String: Any]], appliedKeys: Set<String>) {
+        guard !items.isEmpty else { return (false, itemRevs, baselinePayload, 0, [], []) }
         var nextRevs = itemRevs
         var nextBaseline = baselinePayload
         var changed = false
         var skippedDirtyCount = 0
-        guard var draft = buildCloudPayload() else { return (false, itemRevs, baselinePayload, 0) }
+        var skippedDirtyDetails: [[String: Any]] = []
+        var appliedKeys = Set<String>()
+        guard var draft = buildCloudPayload() else { return (false, itemRevs, baselinePayload, 0, [], []) }
 
         for row in items {
             guard let entityType = row["entityType"] as? String,
@@ -1549,9 +1807,25 @@ extension ShopStore {
                   !entityType.isEmpty, !itemId.isEmpty else { continue }
             let revKey = "\(entityType):\(itemId)"
             if dirtyKeys.contains(revKey) {
+                // settings 缺基线 rev 时自愈补记（见 healSettingsBaseline），
+                // 不应用云端设置到本地、不记冲突，本地设置下次推送带正确 baseRev 应用
+                if itemRevs[revKey] == nil,
+                   healSettingsBaseline(entityType: entityType, serverItem: row, baselinePayload: &nextBaseline, itemRevs: &nextRevs) {
+                    appliedKeys.insert(revKey)
+                    continue
+                }
+                // 本地 dirty 条目不应用云端数据，但记录服务端 rev 与 serverItem 到冲突存储，
+                // 避免游标越过后基线永远停在旧 rev、重试死循环且无明细可查
                 skippedDirtyCount += 1
+                skippedDirtyDetails.append([
+                    "entityType": entityType,
+                    "itemId": itemId,
+                    "baseRev": itemRevs[revKey] ?? 0,
+                    "serverItem": row
+                ])
                 continue
             }
+            appliedKeys.insert(revKey)
             let deleted = (row["deleted"] as? Bool) ?? false
             let rev = intValue(row["rev"], default: 0)
             nextRevs[revKey] = rev
@@ -1600,14 +1874,15 @@ extension ShopStore {
         if changed {
             applyCloudPayload(draft, storeName: cloudStore?.name, version: max(cloudConfig.brandRev ?? 0, cloudConfig.storeRev ?? 0))
         }
-        return (changed, nextRevs, nextBaseline, skippedDirtyCount)
+        return (changed, nextRevs, nextBaseline, skippedDirtyCount, skippedDirtyDetails, appliedKeys)
     }
 
     @discardableResult
     func cloudIncrementalPull(silent: Bool = false, preferRemote: Bool = false) async -> (ok: Bool, mode: String, message: String) {
         guard isCloudSignedIn else { return (false, "incremental", "请先登录门店云账号") }
-        if !silent { cloudSyncBusy = true }
-        defer { if !silent { cloudSyncBusy = false } }
+        await acquireCloudSyncGate()
+        defer { releaseCloudSyncGate() }
+        if !preferRemote { healStoredSettingsConflicts() }
 
         var brandSinceRev = preferRemote ? 0 : (cloudConfig.brandRev ?? 0)
         var brandSinceEntityType = ""
@@ -1640,6 +1915,8 @@ extension ShopStore {
         }
         var totalItems = 0
         var totalSkippedDirty = 0
+        var allSkippedDirtyDetails: [[String: Any]] = []
+        var allAppliedKeys = Set<String>()
 
         while (hasMoreBrand || hasMoreStore) && guardPages < 50 {
             guardPages += 1
@@ -1689,6 +1966,8 @@ extension ShopStore {
                 itemRevs = applied.itemRevs
                 nextBaseline = applied.baselinePayload
                 totalSkippedDirty += applied.skippedDirtyCount
+                allSkippedDirtyDetails.append(contentsOf: applied.skippedDirtyDetails)
+                allAppliedKeys.formUnion(applied.appliedKeys)
             }
 
             brandRev = max(brandRev, intValue(res.json["brandRev"], default: brandRev))
@@ -1735,8 +2014,14 @@ extension ShopStore {
         }
         if preferRemote {
             applyCloudPayload(nextBaseline, storeName: cloudStore?.name, version: max(brandRev, storeRev))
+            clearCloudConflictDetails()
+        } else {
+            if !allSkippedDirtyDetails.isEmpty {
+                saveCloudConflictDetails(allSkippedDirtyDetails)
+            }
+            clearCloudConflictDetails(keys: allAppliedKeys)
         }
-        saveCloudBaseline(payload: nextBaseline, itemRevs: itemRevs)
+        saveCloudBaseline(payload: nextBaseline, itemRevs: itemRevs, mergeWithDisk: !preferRemote)
         let keepPending = !dirtyKeys.isEmpty
         var cfg = cloudConfig
         cfg.syncMode = "incremental"
@@ -1746,10 +2031,14 @@ extension ShopStore {
         cfg.dataVersion = max(brandRev, storeRev)
         cfg.lastSyncAt = DateHelper.formatDateTime(Date())
         cfg.pendingPush = keepPending
-        if !keepPending {
+        if totalSkippedDirty > 0 {
+            cfg.conflictVersion = max(brandRev, storeRev)
+            cfg.lastPushError = "\(totalSkippedDirty) 条记录存在并发冲突"
+        } else if !keepPending {
             cfg.pendingAt = ""
             cfg.lastPushError = ""
             cfg.conflictVersion = 0
+            clearCloudConflictDetails()
         }
         saveCloudConfig(cfg)
         cloudOfflineBanner = nil
@@ -1769,6 +2058,9 @@ extension ShopStore {
     func cloudIncrementalPush(silent: Bool = false, force: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
         guard isCloudSignedIn else { return (false, "incremental", 0, 0, "请先登录门店云账号") }
         guard !isCloudReadOnly else { return (false, "incremental", 0, 0, "当前为只读账号，无法推送数据") }
+        await acquireCloudSyncGate()
+        defer { releaseCloudSyncGate() }
+        if !force { healStoredSettingsConflicts() }
         guard let currentPayload = buildCloudPayload() else {
             return (false, "incremental", 0, 0, "序列化门店数据失败")
         }
@@ -1795,12 +2087,10 @@ extension ShopStore {
             cfg.lastPushError = ""
             cfg.conflictVersion = 0
             saveCloudConfig(cfg)
+            clearCloudConflictDetails()
             cloudOfflineBanner = nil
             return (true, "incremental", 0, 0, "无本地变更")
         }
-
-        if !silent { cloudSyncBusy = true }
-        defer { if !silent { cloudSyncBusy = false } }
 
         var nextRevs = baseline.itemRevs
         var nextBaseline = baseline.payload ?? emptyBaselinePayload()
@@ -1809,6 +2099,8 @@ extension ShopStore {
         var totalApplied = 0
         var totalConflicts = 0
         var totalRejected = 0
+        var allConflictDetails: [[String: Any]] = []
+        var allAppliedKeys = Set<String>()
         let clientId = getCloudClientId()
 
         var offset = 0
@@ -1826,8 +2118,10 @@ extension ShopStore {
                 "clientId": clientId,
                 "changes": batch
             ])
-            if !res.ok && (res.json["code"] as? String) == "SYNC_BUSY" {
-                try? await Task.sleep(nanoseconds: 700_000_000)
+            // SYNC_BUSY 退避重试：0.7 / 1.5 / 3 秒（silent 失败不弹红条，见下方 toast 条件）
+            for delayMs in [700, 1500, 3000] {
+                guard !res.ok && (res.json["code"] as? String) == "SYNC_BUSY" else { break }
+                try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
                 res = await cloudPost(action: "syncPush", body: [
                     "clientId": clientId,
                     "changes": batch
@@ -1867,8 +2161,74 @@ extension ShopStore {
                 let sentData = batchByKey[revKey]?["data"] as? [String: Any]
                 applyItemToBaselinePayload(&nextBaseline, entityType: et, itemId: id, deleted: deleted, data: sentData)
             }
-            let conflicts = (res.json["conflicts"] as? [[String: Any]]) ?? []
+            var conflicts = (res.json["conflicts"] as? [[String: Any]]) ?? []
             let rejected = (res.json["rejected"] as? [[String: Any]]) ?? []
+            for a in appliedList {
+                if let et = a["entityType"] as? String, let id = a["itemId"] as? String {
+                    allAppliedKeys.insert("\(et):\(id)")
+                }
+            }
+            // settings 缺基线 rev 的冲突自愈：补记服务端 rev/基线后带正确 baseRev 重试一次，
+            // 避免存量用户必须手动强制覆盖。游标已越过该条时拉取补不到，只能在推送侧补。
+            if !force && !conflicts.isEmpty {
+                var healable: [[String: Any]] = []
+                var remaining: [[String: Any]] = []
+                for c in conflicts {
+                    let key = "\((c["entityType"] as? String) ?? ""):\((c["itemId"] as? String) ?? "")"
+                    if let et = c["entityType"] as? String,
+                       let sent = batchByKey[key], sent["baseRev"] == nil,
+                       healSettingsBaseline(entityType: et, serverItem: c["serverItem"] as? [String: Any], baselinePayload: &nextBaseline, itemRevs: &nextRevs) {
+                        var retry = sent
+                        retry["baseRev"] = intValue((c["serverItem"] as? [String: Any])?["rev"], default: 0)
+                        healable.append(retry)
+                    } else {
+                        remaining.append(c)
+                    }
+                }
+                if !healable.isEmpty {
+                    var retryRes = await cloudPost(action: "syncPush", body: [
+                        "clientId": clientId,
+                        "changes": healable
+                    ])
+                    // 自愈重试同样走 SYNC_BUSY 退避，避免繁忙一次就把冲突留给弹窗
+                    for delayMs in [700, 1500, 3000] {
+                        guard !retryRes.ok && (retryRes.json["code"] as? String) == "SYNC_BUSY" else { break }
+                        try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                        retryRes = await cloudPost(action: "syncPush", body: [
+                            "clientId": clientId,
+                            "changes": healable
+                        ])
+                    }
+                    if retryRes.ok {
+                        let retryApplied = (retryRes.json["applied"] as? [[String: Any]]) ?? []
+                        for a in retryApplied {
+                            guard let et = a["entityType"] as? String,
+                                  let id = a["itemId"] as? String else { continue }
+                            let revKey = "\(et):\(id)"
+                            let rev = intValue(a["rev"], default: 0)
+                            if rev > 0 { nextRevs[revKey] = rev }
+                            allAppliedKeys.insert(revKey)
+                            let deleted = (a["deleted"] as? Bool) ?? false
+                            let sentData = batchByKey[revKey]?["data"] as? [String: Any]
+                            applyItemToBaselinePayload(&nextBaseline, entityType: et, itemId: id, deleted: deleted, data: sentData)
+                        }
+                        totalApplied += retryApplied.count
+                        brandRev = max(brandRev, intValue(retryRes.json["brandRev"], default: brandRev))
+                        storeRev = max(storeRev, intValue(retryRes.json["storeRev"], default: storeRev))
+                        conflicts = remaining + ((retryRes.json["conflicts"] as? [[String: Any]]) ?? [])
+                    }
+                    // 重试失败（网络等）：基线已补记，下次推送自然带正确 baseRev；
+                    // 本次保留原冲突明细与待推送状态（conflicts 不变）
+                }
+            }
+            for c in conflicts {
+                var detail = c
+                if let et = c["entityType"] as? String, let id = c["itemId"] as? String,
+                   let localData = batchByKey["\(et):\(id)"]?["data"] as? [String: Any] {
+                    detail["localData"] = localData
+                }
+                allConflictDetails.append(detail)
+            }
             totalApplied += appliedList.count
             totalConflicts += conflicts.count
             totalRejected += rejected.count
@@ -1896,6 +2256,12 @@ extension ShopStore {
         }
         cfg.conflictVersion = totalConflicts == 0 ? 0 : max(brandRev, storeRev)
         saveCloudConfig(cfg)
+        if totalConflicts > 0 {
+            saveCloudConflictDetails(allConflictDetails)
+            clearCloudConflictDetails(keys: allAppliedKeys)
+        } else {
+            clearCloudConflictDetails()
+        }
         if totalConflicts == 0 { cloudOfflineBanner = nil }
         if !silent {
             if totalConflicts > 0 {
@@ -1918,6 +2284,9 @@ extension ShopStore {
         cfg.pendingAt = DateHelper.formatDateTime(Date())
         saveCloudConfig(cfg)
         guard cloudConfig.autoSync else { return }
+        // 已有冲突未处理时不盲推同一批条目（只标 pendingPush，等用户在冲突弹窗处理；
+        // 手动同步/强制覆盖不受此限）
+        guard (cloudConfig.conflictVersion ?? 0) == 0 else { return }
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)

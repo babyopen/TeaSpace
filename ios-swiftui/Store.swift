@@ -308,6 +308,8 @@ final class ShopStore: ObservableObject {
     @Published var cloudStores: [CloudStoreInfo] = []
     @Published var cloudPermissions: [String] = []
     @Published var cloudSyncBusy: Bool = false
+    @Published var cloudConflictSummary: String = ""
+    var cloudSyncGateBusy: Bool = false
     @Published var offlineGuestMode: Bool = false
     @Published var cloudOfflineBanner: String? = nil
     var cloudAutoPushTask: Task<Void, Never>? = nil
@@ -551,9 +553,13 @@ final class ShopStore: ObservableObject {
 
     private func applyCustomBackground(_ marker: String?, uploadDataUrl: String? = nil) {
         if let marker {
+            // 账号级操作：抑制门店自动推送，避免误触发增量推送撞上积累差异
+            let prevSuppress = suppressCloudAutoPush
+            suppressCloudAutoPush = true
             state.settings.customBg = marker
             refreshCustomBgImage(from: marker)
-            saveNow()
+            saveNow(triggerCloudPush: false)
+            suppressCloudAutoPush = prevSuppress
             showToast("已更换自定义背景")
             if isCloudSignedIn, let uploadDataUrl, !uploadDataUrl.isEmpty {
                 markUserSyncPending("customBg")
@@ -573,9 +579,12 @@ final class ShopStore: ObservableObject {
     func clearCustomBackground() {
         Self.writeBgData(nil, storeId: activeStoreId)
         Self.clearLegacyBgKeys(defaults: defaults)
+        let prevSuppress = suppressCloudAutoPush
+        suppressCloudAutoPush = true
         state.settings.customBg = ""
         refreshCustomBgImage(from: "")
-        saveNow()
+        saveNow(triggerCloudPush: false)
+        suppressCloudAutoPush = prevSuppress
         showToast("已恢复默认氛围背景")
         if isCloudSignedIn {
             markUserSyncPending("customBg")
@@ -598,8 +607,11 @@ final class ShopStore: ObservableObject {
 
     private func applyAccountAvatar(_ dataUrl: String?) {
         if let dataUrl {
+            let prevSuppress = suppressCloudAutoPush
+            suppressCloudAutoPush = true
             state.account.avatar = dataUrl
-            saveNow()
+            saveNow(triggerCloudPush: false)
+            suppressCloudAutoPush = prevSuppress
             showToast("已更新头像")
             if isCloudSignedIn {
                 markUserSyncPending("avatar")
@@ -617,8 +629,11 @@ final class ShopStore: ObservableObject {
     }
 
     func clearAccountAvatar() {
+        let prevSuppress = suppressCloudAutoPush
+        suppressCloudAutoPush = true
         state.account.avatar = ""
-        saveNow()
+        saveNow(triggerCloudPush: false)
+        suppressCloudAutoPush = prevSuppress
         showToast("已恢复默认文字头像")
         if isCloudSignedIn {
             markUserSyncPending("avatar")

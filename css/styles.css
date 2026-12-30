@@ -10,7 +10,7 @@ html, body {
       -webkit-text-size-adjust: 100%;
       text-size-adjust: 100%;
       touch-action: manipulation;
-      overscroll-behavior-x: none;
+      overscroll-behavior: none;
       background: var(--bg-base);
       overflow-x: hidden;
     }
@@ -18,6 +18,13 @@ html, body {
     /* 手机端 / 触屏设备稳定化：避免聚焦输入框时系统自动放大，消除双击缩放 */
     button, a, .btn-tap, .tab-btn, .filter-pill, .cup-size-pill, .ios-switch {
       touch-action: manipulation;
+    }
+
+    /* 控件长按不选中文字、不弹 iOS callout（正文内容保持可选中） */
+    button, a, [role="button"], .tab-btn, .filter-pill {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     #modal-form {
@@ -640,6 +647,7 @@ html, body {
       display: flex;
       gap: 6px;
       overflow-x: auto;
+      overscroll-behavior-x: contain;
       padding: 2px 18px 4px 1px;
       scrollbar-width: none;
       -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
@@ -757,6 +765,11 @@ html, body {
     .modal-backdrop.is-open {
       opacity: 1;
     }
+    @media (max-width: 639px) {
+      #modal {
+        padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+      }
+    }
     .modal-backdrop.is-closing {
       opacity: 0;
       transition-duration: 0.2s;
@@ -773,6 +786,26 @@ html, body {
     }
     .modal-backdrop.is-closing .sheet-anim {
       animation: sheetExitMobile 0.2s cubic-bezier(0.4, 0, 1, 1) forwards;
+    }
+
+    /* 下拉关闭手势：把手/标题栏为抓取区，纵向拖拽归 JS、横向归浏览器 */
+    .modal-drag-zone {
+      touch-action: pan-x;
+      cursor: grab;
+    }
+    .modal-backdrop.is-dragging {
+      transition: none !important;
+    }
+    .sheet-anim.is-dragging {
+      animation: none !important;
+      transition: none !important;
+      will-change: transform;
+      cursor: grabbing;
+    }
+    .sheet-anim.is-settling {
+      animation: none !important;
+      transition: transform 0.24s cubic-bezier(0.165, 0.84, 0.44, 1);
+      will-change: transform;
     }
     @keyframes sheetEnterMobile {
       from { opacity: 0; transform: translateY(34px) scale(0.96); }
@@ -1011,6 +1044,7 @@ html, body {
       align-items: center;
       flex-wrap: nowrap;
       overflow-x: auto;
+      overscroll-behavior-x: contain;
       scrollbar-width: none;
       gap: 6px;
       margin-top: 8px;
@@ -2191,6 +2225,7 @@ html, body {
       backdrop-filter: blur(28px) saturate(160%);
       -webkit-backdrop-filter: blur(28px) saturate(160%);
       overflow-y: auto;
+      overscroll-behavior: contain;
     }
     .auth-gate-card {
       width: 100%;

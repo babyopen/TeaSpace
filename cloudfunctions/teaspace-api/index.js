@@ -934,19 +934,51 @@ async function tryAcquireSyncLock(containerId, owner) {
       rev: 0,
       updatedAt: nowIso()
     });
-  const updated = (casRes && casRes.stats && casRes.stats.updated !== undefined)
-    ? casRes.stats.updated
-    : 0;
-  return updated === 1;
+  // SDK 的 update 返回形状不稳定：新版为顶层 {updated}，旧版为
+  // {stats:{updated}}（与上方邮箱验证码消费的双路兜底一致）。
+  // 只认 stats 会把已成功的 CAS 误判为失败并毒化锁（2026-12-30 线上事故）。
+  const updated = Number(
+    (casRes && casRes.stats && casRes.stats.updated !== undefined)
+      ? casRes.stats.updated
+      : (casRes && casRes.updated !== undefined ? casRes.updated : 0)
+  );
+  console.log('[sync-lock] cas', JSON.stringify({
+    scope: containerId.startsWith('brand_') ? 'brand' : 'store',
+    keys: casRes && typeof casRes === 'object' ? Object.keys(casRes) : [],
+    statsKeys: casRes && casRes.stats && typeof casRes.stats === 'object' ? Object.keys(casRes.stats) : [],
+    updated
+  }));
+  if (updated === 1) return true;
+  // 兜底核实：owner 为本次请求唯一值，若锁文档已写成自己即确已持锁，
+  // 不受返回值形状影响。
+  const verifyRes = await db.collection('store_items')
+    .where({ storeId: containerId, entityType: SYNC_LOCK_ENTITY, itemId: SYNC_LOCK_ITEM_ID })
+    .limit(1)
+    .get()
+    .catch(() => null);
+  const verified = verifyRes && verifyRes.data && verifyRes.data[0];
+  return Boolean(verified && verified.lockOwner === owner
+    && Number(verified.lockExpiresAt || 0) > Date.now());
 }
 
 async function acquireSyncLock(containerId, owner) {
   const deadline = Date.now() + SYNC_LOCK_WAIT_MS;
-  for (;;) {
-    if (await tryAcquireSyncLock(containerId, owner)) return true;
-    if (Date.now() >= deadline) return false;
-    await sleepMs(80);
+  try {
+    for (;;) {
+      if (await tryAcquireSyncLock(containerId, owner)) return true;
+      if (Date.now() >= deadline) break;
+      await sleepMs(80);
+    }
+  } catch (err) {
+    // 异常路径同样不能残留自己续上的锁
+    await releaseSyncLock(containerId, owner);
+    throw err;
   }
+  // 超时失败：若锁文档属主是自己（CAS 已写入但判定失败等），先释放再返回，
+  // 避免毒化残留到 TTL 到期、期间挡住所有推送。release 按 owner 条件更新，
+  // 不会误放他人的锁。
+  await releaseSyncLock(containerId, owner);
+  return false;
 }
 
 async function releaseSyncLock(containerId, owner) {
@@ -958,7 +990,12 @@ async function releaseSyncLock(containerId, owner) {
       lockOwner: owner
     })
     .update({ lockOwner: '', lockExpiresAt: 0, rev: 0, updatedAt: nowIso() })
-    .catch(() => {});
+    .catch((err) => {
+      console.warn('[sync-lock] release failed', JSON.stringify({
+        scope: containerId.startsWith('brand_') ? 'brand' : 'store',
+        error: String((err && err.message) || err || '').slice(0, 200)
+      }));
+    });
 }
 
 // 按复合游标分页拉取单个 storeId 容器（brand_<brandId> 或真实 storeId）
@@ -1840,6 +1877,11 @@ exports.main = async (event) => {
       const lockedContainers = [];
       const needBrandLock = validChanges.some((e) => e.rule.scope === 'brand');
       const needStoreLock = validChanges.some((e) => e.rule.scope === 'store');
+      const lockWaitStart = Date.now();
+      let lockAcquiredAt = 0;
+      // try/finally 覆盖加锁阶段：第二把锁失败/抛异常时 finally 释放第一把，
+      // 不再泄漏到 TTL。
+      try {
       if (needBrandLock) {
         if (!(await acquireSyncLock(brandContainerId(brandId), lockOwner))) {
           return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
@@ -1848,13 +1890,16 @@ exports.main = async (event) => {
       }
       if (needStoreLock) {
         if (!(await acquireSyncLock(storeId, lockOwner))) {
-          for (const c of lockedContainers) await releaseSyncLock(c, lockOwner);
           return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
         }
         lockedContainers.push(storeId);
       }
+      lockAcquiredAt = Date.now();
+      console.log('[sync-lock] acquired', JSON.stringify({
+        locks: lockedContainers.length,
+        waitMs: lockAcquiredAt - lockWaitStart
+      }));
 
-      try {
       // 锁内重读最新 dataVersion，登录快照可能已被其他推送推进
       if (needBrandLock) {
         const freshBrandRes = await db.collection('brands').where({ brandId }).limit(1).get();
@@ -2055,6 +2100,12 @@ exports.main = async (event) => {
         await Promise.all(salvage);
         throw pushErr;
       } finally {
+        if (lockAcquiredAt) {
+          console.log('[sync-lock] hold', JSON.stringify({
+            locks: lockedContainers.length,
+            holdMs: Date.now() - lockAcquiredAt
+          }));
+        }
         for (const c of lockedContainers) await releaseSyncLock(c, lockOwner);
       }
     }

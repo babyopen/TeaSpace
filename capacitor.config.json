@@ -5,11 +5,11 @@
   "android": {
     "path": "capacitor-android",
     "allowMixedContent": false,
-    "backgroundColor": "#F4EDE6"
+    "backgroundColor": "#F2F2F7"
   },
   "ios": {
     "path": "capacitor-ios",
-    "backgroundColor": "#F4EDE6",
+    "backgroundColor": "#F2F2F7",
     "contentInset": "never"
   },
   "plugins": {

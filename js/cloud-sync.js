@@ -144,6 +144,7 @@ function getCloudSyncMetaKey(storeId) {
 
 function clearCloudBaseline(storeId) {
   try { localStorage.removeItem(getCloudBaselineKey(storeId)); } catch (e) {}
+  try { localStorage.removeItem(getCloudConflictsKey(storeId)); } catch (e) {}
 }
 
 function persistCurrentCloudMeta(storeId) {
@@ -1271,13 +1272,140 @@ function loadCloudBaseline(storeId) {
   }
 }
 
-function saveCloudBaseline(payload, itemRevs, storeId) {
+function mergeCloudBaselinePayload(diskPayload, incomingPayload, diskRevs, incomingRevs) {
+  const merged = incomingPayload && typeof incomingPayload === 'object'
+    ? JSON.parse(JSON.stringify(incomingPayload))
+    : createEmptyCloudBaselinePayload();
+  if (!diskPayload || typeof diskPayload !== 'object') return merged;
+  CLOUD_ENTITY_MAP.forEach((map) => {
+    if (!Array.isArray(merged[map.key])) merged[map.key] = [];
+    const diskArr = Array.isArray(diskPayload[map.key]) ? diskPayload[map.key] : [];
+    diskArr.forEach((item) => {
+      if (!item || !item.id) return;
+      const origin = item.origin === 'store' ? 'store' : 'brand';
+      if (map.originFilter && origin !== map.originFilter) return;
+      const revKey = `${map.entityType}:${item.id}`;
+      // 磁盘 rev 更高才用磁盘数据；incoming rev 更高（含已删除）保持 incoming
+      if (Number((diskRevs || {})[revKey] || 0) <= Number((incomingRevs || {})[revKey] || 0)) return;
+      const idx = merged[map.key].findIndex((x) => {
+        if (!x || String(x.id) !== String(item.id)) return false;
+        if (!map.originFilter) return true;
+        return (x.origin === 'store' ? 'store' : 'brand') === map.originFilter;
+      });
+      if (idx !== -1) merged[map.key][idx] = item;
+      else merged[map.key].push(item);
+    });
+  });
+  const diskSettings = diskPayload.settings && typeof diskPayload.settings === 'object' ? diskPayload.settings : {};
+  if (!merged.settings || typeof merged.settings !== 'object') merged.settings = {};
+  [['brand_settings', BRAND_SETTING_KEYS], ['store_settings', STORE_SETTING_KEYS]].forEach(([entityType, keys]) => {
+    const revKey = `${entityType}:${entityType}`;
+    if (Number((diskRevs || {})[revKey] || 0) > Number((incomingRevs || {})[revKey] || 0)) {
+      Object.assign(merged.settings, sanitizeScopedSettings(diskSettings, keys));
+    }
+  });
+  return merged;
+}
+
+// 基线写回只增不减：与磁盘现有基线合并，itemRevs 逐键取 max，
+// payload 中 rev 更高一侧优先，防止旧快照覆盖新基线导致 baseRev 回退。
+// preferRemote 全量重建时传 { merge: false }。
+function saveCloudBaseline(payload, itemRevs, storeId, opts = {}) {
   try {
+    let finalPayload = payload || null;
+    let finalRevs = itemRevs && typeof itemRevs === 'object' ? { ...itemRevs } : {};
+    if (!opts || opts.merge !== false) {
+      const disk = loadCloudBaseline(storeId);
+      Object.entries(disk.itemRevs || {}).forEach(([key, rev]) => {
+        finalRevs[key] = Math.max(Number(finalRevs[key] || 0), Number(rev || 0));
+      });
+      if (disk.payload && finalPayload) {
+        finalPayload = mergeCloudBaselinePayload(disk.payload, finalPayload, disk.itemRevs, itemRevs || {});
+      } else if (disk.payload && !finalPayload) {
+        finalPayload = disk.payload;
+      }
+    }
     localStorage.setItem(getCloudBaselineKey(storeId), JSON.stringify({
-      payload: payload || null,
-      itemRevs: itemRevs && typeof itemRevs === 'object' ? itemRevs : {}
+      payload: finalPayload,
+      itemRevs: finalRevs
     }));
   } catch (e) {}
+}
+
+// ---- 同步串行门：push/pull 同一时刻只跑一个，后到触发排队等待 ----
+let __cloudSyncGateBusy = false;
+async function acquireCloudSyncGate() {
+  while (__cloudSyncGateBusy) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  __cloudSyncGateBusy = true;
+}
+function releaseCloudSyncGate() {
+  __cloudSyncGateBusy = false;
+}
+
+// ---- 冲突明细持久化 ----
+function getCloudConflictsKey(storeId) {
+  const sid = typeof sanitizeStoreIdForKey === 'function'
+    ? sanitizeStoreIdForKey(storeId || (typeof getActiveStoreId === 'function' ? getActiveStoreId() : 'guest'))
+    : String(storeId || 'guest').replace(/[^A-Za-z0-9_-]/g, '_');
+  return `teaspace_cloud_conflicts_${sid}_v1`;
+}
+function loadCloudConflictDetails(storeId) {
+  try {
+    const raw = localStorage.getItem(getCloudConflictsKey(storeId));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    return [];
+  }
+}
+function persistCloudConflictDetails(details, storeId) {
+  try {
+    if (!details || details.length === 0) localStorage.removeItem(getCloudConflictsKey(storeId));
+    else localStorage.setItem(getCloudConflictsKey(storeId), JSON.stringify(details));
+  } catch (e) {}
+}
+function saveCloudConflictDetails(incoming, storeId) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const byKey = new Map();
+  loadCloudConflictDetails(storeId).forEach((d) => {
+    if (d && d.entityType && d.itemId) byKey.set(`${d.entityType}:${d.itemId}`, d);
+  });
+  incoming.forEach((d) => {
+    if (d && d.entityType && d.itemId) byKey.set(`${d.entityType}:${d.itemId}`, d);
+  });
+  persistCloudConflictDetails(Array.from(byKey.values()), storeId);
+}
+function clearCloudConflictDetails(keys, storeId) {
+  if (!keys) {
+    persistCloudConflictDetails([], storeId);
+    return;
+  }
+  const keySet = keys instanceof Set ? keys : new Set(keys);
+  if (keySet.size === 0) return;
+  persistCloudConflictDetails(
+    loadCloudConflictDetails(storeId).filter((d) => d && !keySet.has(`${d.entityType}:${d.itemId}`)),
+    storeId
+  );
+}
+const CLOUD_ENTITY_LABELS = {
+  recipe: '品牌配方', storeRecipe: '门店配方', sopDoc: '品牌SOP', storeSopDoc: '门店SOP',
+  materialCatalog: '物料目录', inventory: '原料', batch: '效期批次', stocktakeLog: '盘点记录',
+  brand_settings: '品牌设置', store_settings: '门店设置'
+};
+function cloudConflictSummaryLines(details) {
+  const list = Array.isArray(details) ? details : loadCloudConflictDetails();
+  return list.slice(0, 12).map((d) => {
+    const serverData = d && d.serverItem && d.serverItem.data ? d.serverItem.data : {};
+    const localData = d && d.localData ? d.localData : {};
+    const name = localData.name || serverData.name || localData.title || serverData.title || (d && d.itemId) || '';
+    const baseRevText = (d && d.baseRev !== null && d.baseRev !== undefined)
+      ? `本地基于 r${Number(d.baseRev)}` : '本地无基线记录';
+    const serverRev = Number((d && d.serverItem && d.serverItem.rev) || 0);
+    const deletedNote = d && d.serverItem && d.serverItem.deleted ? '，云端已删除' : '';
+    return `· ${CLOUD_ENTITY_LABELS[d.entityType] || d.entityType}「${name}」${baseRevText}，云端 r${serverRev}${deletedNote}`;
+  });
 }
 
 function isUnknownCloudActionError(res) {
@@ -1485,9 +1613,62 @@ function applyItemToCloudBaseline(baselinePayload, entityType, itemId, deleted, 
   }
 }
 
+// settings 基线自愈：brand/store_settings 是整包覆盖实体。若基线 itemRevs 缺键
+// （存量数据：基线 payload 有 settings 但从未记录 rev），推送必因 baseRev 缺失冲突，
+// 拉取又因 dirty 跳过永远补不上 rev、游标越过后死循环。此时用服务端 serverItem
+// 补记 rev 并把基线 settings 对齐为服务端版本，本地当前设置保留，下一次推送
+// 带着正确 baseRev 正常应用（settings 按 last-write-wins）。仅限缺键场景：
+// baseRev 已存在但落后于服务端的是真并发，仍走冲突弹窗，不自动覆盖。
+function healSettingsBaselineFromServerItem(baselinePayload, nextRevs, entityType, serverItem) {
+  if (entityType !== 'brand_settings' && entityType !== 'store_settings') return false;
+  if (!baselinePayload || typeof baselinePayload !== 'object') return false;
+  if (!serverItem || serverItem.deleted || !serverItem.data || typeof serverItem.data !== 'object') return false;
+  const serverRev = Number(serverItem.rev || 0);
+  if (!(serverRev > 0)) return false;
+  const keys = entityType === 'brand_settings' ? BRAND_SETTING_KEYS : STORE_SETTING_KEYS;
+  if (!baselinePayload.settings || typeof baselinePayload.settings !== 'object') baselinePayload.settings = {};
+  // 基线该作用域键先清后填，与服务端版本严格一致，避免残留旧键造成假差异
+  keys.forEach((k) => { delete baselinePayload.settings[k]; });
+  Object.assign(baselinePayload.settings, sanitizeScopedSettings(serverItem.data, keys));
+  const revKey = `${entityType}:${entityType}`;
+  nextRevs[revKey] = Math.max(Number(nextRevs[revKey] || 0), serverRev);
+  return true;
+}
+
+
+// 存量冲突明细自愈：上一版已记录的 settings 缺基线冲突（明细 baseRev 缺失/0、
+// serverItem 带服务端 rev），游标已越过该条、拉取补不到，推送自愈也可能因
+// 重试失败没清掉。手动同步（pull/push）开始时先用明细里的 serverItem 补记
+// 基线并清除明细，随后推送带正确 baseRev 应用，不再报冲突。
+// 明细 baseRev > 0 的是真并发，不动，仍走冲突处理。
+function healStoredSettingsConflicts(storeId) {
+  const details = loadCloudConflictDetails(storeId);
+  if (!details.length) return 0;
+  const baseline = loadCloudBaseline(storeId);
+  const nextBaseline = baseline.payload && typeof baseline.payload === 'object'
+    ? JSON.parse(JSON.stringify(baseline.payload))
+    : createEmptyCloudBaselinePayload();
+  const nextRevs = { ...(baseline.itemRevs || {}) };
+  const healedKeys = new Set();
+  details.forEach((d) => {
+    if (!d || (d.entityType !== 'brand_settings' && d.entityType !== 'store_settings') || !d.itemId) return;
+    if (Number(d.baseRev || 0) !== 0) return;
+    if (healSettingsBaselineFromServerItem(nextBaseline, nextRevs, d.entityType, d.serverItem)) {
+      healedKeys.add(`${d.entityType}:${d.itemId}`);
+    }
+  });
+  if (!healedKeys.size) return 0;
+  saveCloudBaseline(nextBaseline, nextRevs, storeId);
+  clearCloudConflictDetails(healedKeys, storeId);
+  if (loadCloudConflictDetails(storeId).length === 0 && Number(loadCloudConfig().conflictVersion || 0) > 0) {
+    saveCloudConfig({ conflictVersion: 0, lastPushError: '' });
+  }
+  return healedKeys.size;
+}
+
 function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys) {
   if (!Array.isArray(items) || items.length === 0) {
-    return { changed: false, itemRevs, baselinePayload, skippedDirtyCount: 0 };
+    return { changed: false, itemRevs, baselinePayload, skippedDirtyCount: 0, skippedDirtyDetails: [], appliedKeys: new Set() };
   }
   const nextRevs = { ...(itemRevs || {}) };
   const nextBaseline = baselinePayload && typeof baselinePayload === 'object'
@@ -1496,6 +1677,8 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
   const dirty = dirtyKeys instanceof Set ? dirtyKeys : new Set();
   let changed = false;
   let skippedDirtyCount = 0;
+  const skippedDirtyDetails = [];
+  const appliedKeys = new Set();
 
   const typeToMap = {};
   CLOUD_ENTITY_MAP.forEach((m) => { typeToMap[m.entityType] = m; });
@@ -1517,9 +1700,25 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
 
     const revKey = `${entityType}:${itemId}`;
     if (dirty.has(revKey)) {
+      // settings 缺基线 rev 时自愈补记（见 healSettingsBaselineFromServerItem），
+      // 不应用云端设置到本地、不记冲突，本地设置下次推送带正确 baseRev 应用
+      if ((itemRevs || {})[revKey] === undefined
+        && healSettingsBaselineFromServerItem(nextBaseline, nextRevs, entityType, row)) {
+        appliedKeys.add(revKey);
+        continue;
+      }
+      // 本地 dirty 条目不应用云端数据，但记录服务端 rev 与 serverItem 到冲突存储，
+      // 避免游标越过后基线永远停在旧 rev、重试死循环且无明细可查
       skippedDirtyCount += 1;
+      skippedDirtyDetails.push({
+        entityType,
+        itemId,
+        baseRev: Number((itemRevs || {})[revKey] || 0),
+        serverItem: row
+      });
       continue;
     }
+    appliedKeys.add(revKey);
 
     nextRevs[revKey] = Number(row.rev || 0);
     applyItemToCloudBaseline(nextBaseline, entityType, itemId, Boolean(row.deleted), row.data);
@@ -1581,11 +1780,21 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
       __skipCloudAutoPush = false;
     }
   }
-  return { changed, itemRevs: nextRevs, baselinePayload: nextBaseline, skippedDirtyCount };
+  return { changed, itemRevs: nextRevs, baselinePayload: nextBaseline, skippedDirtyCount, skippedDirtyDetails, appliedKeys };
 }
 
 async function cloudIncrementalPull(opts = {}) {
+  await acquireCloudSyncGate();
+  try {
+    return await cloudIncrementalPullInner(opts);
+  } finally {
+    releaseCloudSyncGate();
+  }
+}
+
+async function cloudIncrementalPullInner(opts = {}) {
   const preferRemote = Boolean(opts && opts.preferRemote);
+  if (!preferRemote) healStoredSettingsConflicts();
   const cfg = loadCloudConfig();
   let brandSinceRev = preferRemote ? 0 : Number(cfg.brandRev || 0);
   let brandSinceEntityType = '';
@@ -1597,6 +1806,8 @@ async function cloudIncrementalPull(opts = {}) {
   let hasMoreStore = true;
   let totalItems = 0;
   let totalSkippedDirty = 0;
+  const allSkippedDirtyDetails = [];
+  const allAppliedKeys = new Set();
   let currentBrandRev = brandSinceRev;
   let currentStoreRev = storeSinceRev;
   let storeName = cfg.store && cfg.store.name ? cfg.store.name : '';
@@ -1650,6 +1861,8 @@ async function cloudIncrementalPull(opts = {}) {
       itemRevs = applied.itemRevs;
       nextBaseline = applied.baselinePayload;
       totalSkippedDirty += applied.skippedDirtyCount;
+      (applied.skippedDirtyDetails || []).forEach((d) => allSkippedDirtyDetails.push(d));
+      (applied.appliedKeys || []).forEach((k) => allAppliedKeys.add(k));
     }
 
     currentBrandRev = Math.max(currentBrandRev, Number(res.brandRev || 0));
@@ -1702,8 +1915,12 @@ async function cloudIncrementalPull(opts = {}) {
   }
   if (preferRemote) {
     applyCloudSyncPayload(nextBaseline);
+    clearCloudConflictDetails();
+  } else {
+    if (allSkippedDirtyDetails.length > 0) saveCloudConflictDetails(allSkippedDirtyDetails);
+    clearCloudConflictDetails(allAppliedKeys);
   }
-  saveCloudBaseline(nextBaseline, itemRevs);
+  saveCloudBaseline(nextBaseline, itemRevs, undefined, { merge: !preferRemote });
   const keepPending = dirtyKeys.size > 0;
   saveCloudConfig({
     syncMode: 'incremental',
@@ -1716,12 +1933,16 @@ async function cloudIncrementalPull(opts = {}) {
     store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentStoreRev },
     lastSyncAt: formatCloudTime(new Date().toISOString()),
     pendingPush: keepPending,
-    ...(keepPending ? {} : {
+    ...(totalSkippedDirty > 0 ? {
+      conflictVersion: Math.max(currentBrandRev, currentStoreRev),
+      lastPushError: `${totalSkippedDirty} 条记录存在并发冲突`
+    } : (keepPending ? {} : {
       pendingAt: '',
       lastPushError: '',
       conflictVersion: 0
-    })
+    }))
   });
+  if (!keepPending && totalSkippedDirty === 0) clearCloudConflictDetails();
   if (typeof applyReadOnlyChrome === 'function') applyReadOnlyChrome();
   if (!keepPending) hideCloudOfflineBanner();
   return {
@@ -1737,15 +1958,22 @@ async function cloudIncrementalPull(opts = {}) {
 }
 
 async function cloudIncrementalPush(opts = {}) {
+  await acquireCloudSyncGate();
+  try {
+    return await cloudIncrementalPushInner(opts);
+  } finally {
+    releaseCloudSyncGate();
+  }
+}
+
+async function cloudIncrementalPushInner(opts = {}) {
   const force = Boolean(opts && opts.force);
   if (isCloudReadOnly()) {
     return { ok: false, error: '当前为只读账号，无权推送数据' };
   }
-  if (__cloudPushInFlight) {
-    return { ok: false, error: '正在同步中，请稍候' };
-  }
   __cloudPushInFlight = true;
   try {
+    if (!force) healStoredSettingsConflicts();
     const cfg = loadCloudConfig();
     const baseline = loadCloudBaseline();
     const currentPayload = buildCloudSyncPayload();
@@ -1760,6 +1988,7 @@ async function cloudIncrementalPush(opts = {}) {
 
     if (changes.length === 0) {
       saveCloudConfig({ pendingPush: false, pendingAt: '', lastPushError: '', conflictVersion: 0 });
+      clearCloudConflictDetails();
       hideCloudOfflineBanner();
       return { ok: true, mode: 'incremental', brandRev: Number(cfg.brandRev || 0), storeRev: Number(cfg.storeRev || cfg.syncRev || 0), dataVersion: Number(cfg.storeRev || cfg.syncRev || 0), appliedCount: 0, conflicts: [] };
     }
@@ -1789,8 +2018,10 @@ async function cloudIncrementalPush(opts = {}) {
         clientId,
         changes: batch
       });
-      if (!res.ok && res.code === 'SYNC_BUSY') {
-        await new Promise((resolve) => setTimeout(resolve, 700));
+      // SYNC_BUSY 退避重试：0.7 / 1.5 / 3 秒
+      for (const delayMs of [700, 1500, 3000]) {
+        if (res.ok || res.code !== 'SYNC_BUSY') break;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         res = await cloudCall('syncPush', {
           clientId,
           changes: batch
@@ -1825,10 +2056,57 @@ async function cloudIncrementalPush(opts = {}) {
         applyItemToCloudBaseline(nextBaseline, a.entityType, a.itemId, Boolean(a.deleted), sent ? sent.data : null);
       });
 
-      const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+      let conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
       const rejected = Array.isArray(res.rejected) ? res.rejected : [];
       totalApplied += appliedList.length;
-      allConflicts.push(...conflicts);
+      // settings 缺基线 rev 的冲突自愈：补记服务端 rev/基线后带正确 baseRev 重试一次，
+      // 避免存量用户必须手动强制覆盖。游标已越过该条时拉取补不到，只能在推送侧补。
+      if (!force && conflicts.length > 0) {
+        const healable = [];
+        const remaining = [];
+        conflicts.forEach((c) => {
+          const sent = c && batchByKey.get(`${c.entityType}:${c.itemId}`);
+          const healableItem = sent && sent.baseRev === undefined
+            && healSettingsBaselineFromServerItem(nextBaseline, nextRevs, c.entityType, c.serverItem);
+          if (healableItem) {
+            healable.push({ ...sent, baseRev: Number(c.serverItem.rev) });
+          } else {
+            remaining.push(c);
+          }
+        });
+        if (healable.length > 0) {
+          let retryRes = await cloudCall('syncPush', { clientId, changes: healable });
+          // 自愈重试同样走 SYNC_BUSY 退避，避免繁忙一次就把冲突留给用户处理
+          for (const delayMs of [700, 1500, 3000]) {
+            if (!retryRes || retryRes.ok || retryRes.code !== 'SYNC_BUSY') break;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            retryRes = await cloudCall('syncPush', { clientId, changes: healable });
+          }
+          if (retryRes && retryRes.ok) {
+            const retryApplied = Array.isArray(retryRes.applied) ? retryRes.applied : [];
+            retryApplied.forEach((a) => {
+              if (!a || !a.entityType || !a.itemId) return;
+              const revKey = `${a.entityType}:${a.itemId}`;
+              nextRevs[revKey] = Number(a.rev || 0);
+              const sent = batchByKey.get(revKey);
+              applyItemToCloudBaseline(nextBaseline, a.entityType, a.itemId, Boolean(a.deleted), sent ? sent.data : null);
+            });
+            totalApplied += retryApplied.length;
+            currentBrandRev = Math.max(currentBrandRev, Number(retryRes.brandRev || 0));
+            currentStoreRev = Math.max(currentStoreRev, Number(retryRes.storeRev || retryRes.currentRev || 0));
+            conflicts = remaining.concat(Array.isArray(retryRes.conflicts) ? retryRes.conflicts : []);
+          } else {
+            // 重试失败（网络等）：基线已补记，下次推送自然带正确 baseRev；本次仍报冲突保留待推送
+            conflicts = remaining.concat(conflicts.filter((c) => !remaining.includes(c)));
+          }
+        }
+      }
+      conflicts.forEach((c) => {
+        const detail = { ...c };
+        const sent = c && batchByKey.get(`${c.entityType}:${c.itemId}`);
+        if (sent && sent.data) detail.localData = sent.data;
+        allConflicts.push(detail);
+      });
       allRejected.push(...rejected);
       currentBrandRev = Math.max(currentBrandRev, Number(res.brandRev || 0));
       currentStoreRev = Math.max(currentStoreRev, Number(res.storeRev || res.currentRev || 0));
@@ -1856,8 +2134,13 @@ async function cloudIncrementalPush(opts = {}) {
       pendingPush: hasIssues,
       pendingAt: hasIssues ? (cfg.pendingAt || new Date().toISOString()) : '',
       lastPushError: pushErrMsg,
-      conflictVersion: allConflicts.length > 0 ? currentStoreRev : 0
+      conflictVersion: allConflicts.length > 0 ? Math.max(currentBrandRev, currentStoreRev) : 0
     });
+    if (allConflicts.length > 0) {
+      saveCloudConflictDetails(allConflicts);
+    } else {
+      clearCloudConflictDetails();
+    }
     if (!hasIssues) hideCloudOfflineBanner();
     return {
       ok: true,
@@ -1885,6 +2168,9 @@ function scheduleCloudAutoPush() {
     pendingAt: new Date().toISOString()
   });
   if (!cfg.autoSync) return;
+  // 已有冲突未处理时不盲推同一批条目（只标 pendingPush，等用户处理冲突；
+  // 手动同步/强制覆盖不受此限）
+  if (Number(cfg.conflictVersion || 0) > 0) return;
   if (__cloudAutoPushTimer !== null) clearTimeout(__cloudAutoPushTimer);
   __cloudAutoPushTimer = setTimeout(() => {
     __cloudAutoPushTimer = null;
@@ -2142,7 +2428,7 @@ function openCloudSyncModal(initialTab) {
         <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">品牌 v${brandRev} · 门店 v${storeRev}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
-      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到版本冲突（云端 v${Number(cfg.conflictVersion)}）：请选择保留哪一端的数据。</p><div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>` : ''}
+      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? (() => { const details = loadCloudConflictDetails(); const lines = cloudConflictSummaryLines(details); return `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到 ${details.length > 0 ? details.length : ''} 条记录并发冲突：请选择保留哪一端的数据（建议先导出 JSON 备份）。</p>${lines.length > 0 ? `<div class="text-[11.5px] leading-relaxed" style="color: var(--muted);">${lines.map((l) => escapeHtml(l)).join('<br>')}${details.length > lines.length ? `<br>· 其余 ${details.length - lines.length} 条略` : ''}</div>` : ''}<div class="grid grid-cols-2 gap-2"><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>`; })() : ''}
       ${canPush && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
       ${!canPush ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>
@@ -2198,7 +2484,7 @@ function openCloudCreateMemberModal() {
     </div>
     <div>
       <label class="field-label">初始密码（至少 8 位）*</label>
-      <input name="password" type="password" required minlength="6" placeholder="请输入初始密码" class="glass-input w-full text-[13.5px]" />
+      <input name="password" type="password" required minlength="8" placeholder="请输入初始密码" class="glass-input w-full text-[13.5px]" />
     </div>
     <div>
       <label class="field-label">账号权限</label>
@@ -2237,7 +2523,7 @@ function openCloudChangePasswordModal() {
     </div>
     <div>
       <label class="field-label">新密码（至少 8 位）*</label>
-      <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" class="glass-input w-full text-[13.5px]" />
+      <input name="newPassword" type="password" required minlength="8" autocomplete="new-password" class="glass-input w-full text-[13.5px]" />
     </div>
     <div class="grid grid-cols-2 gap-2.5">
       <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
@@ -2505,7 +2791,7 @@ function renderAuthGate() {
           </div>
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 8 位）*</label>
-            <input name="password" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入密码" class="glass-input" />
+            <input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="请输入密码" class="glass-input" />
           </div>
         ` : loginMode === 'password' ? `
           <div>
@@ -2513,7 +2799,7 @@ function renderAuthGate() {
             <input name="username" required value="${escapeHtml(rememberedUsername)}" autocomplete="username" autocapitalize="none" placeholder="例如：owner01" class="glass-input" />
           </div>
           <div>
-            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码（至少 8 位）*</label>
+            <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">密码 *</label>
             <input name="password" type="password" required minlength="6" autocomplete="current-password" placeholder="请输入密码" class="glass-input" />
           </div>
           <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
@@ -2550,7 +2836,7 @@ function renderAuthGate() {
           </div>
           <div>
             <label class="block text-[12px] font-semibold mb-1.5" style="color: var(--muted);">新密码（至少 8 位）*</label>
-            <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="请输入新密码" class="glass-input" />
+            <input name="newPassword" type="password" required minlength="8" autocomplete="new-password" placeholder="请输入新密码" class="glass-input" />
           </div>
           <div class="flex items-center justify-between text-[12px] px-0.5" style="color: var(--muted);">
             <button type="button" data-gate-action="mode" data-mode="password" class="btn-tap underline">返回密码登录</button>

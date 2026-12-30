@@ -11,7 +11,6 @@ struct ProfileView: View {
     @State private var showAISettingsSheet = false
     @State private var activeCategoryDomain: CategoryDomainSheet?
     @State private var showSyncConflictAlert = false
-    @State private var conflictRemoteVersion: Int? = nil
     @State private var showWebDAVSheet = false
     @State private var showExportSheet = false
     @State private var includePrinterSecret = false
@@ -170,7 +169,15 @@ struct ProfileView: View {
                 // 常规与外观
                 Section("常规与外观") {
                     LabeledContent {
-                        Picker("", selection: $store.state.settings.themeMode) {
+                        Picker("", selection: Binding(
+                            get: { store.state.settings.themeMode },
+                            set: { newMode in
+                                let prevSuppress = store.suppressCloudAutoPush
+                                store.suppressCloudAutoPush = true
+                                store.state.settings.themeMode = newMode
+                                store.suppressCloudAutoPush = prevSuppress
+                            }
+                        )) {
                             Text("自动").tag("auto")
                             Text("浅色").tag("light")
                             Text("深色").tag("dark")
@@ -234,7 +241,9 @@ struct ProfileView: View {
                             Spacer(minLength: 4)
                             if !store.state.settings.accentColor.isEmpty {
                                 Button("恢复默认") {
+                                    store.suppressCloudAutoPush = true
                                     store.state.settings.accentColor = ""
+                                    store.suppressCloudAutoPush = false
                                     store.showToast("已恢复默认主题色")
                                     if store.isCloudSignedIn {
                                         store.markUserSyncPending("accentColor")
@@ -251,7 +260,9 @@ struct ProfileView: View {
                                     set: { newColor in
                                         let hex = newColor.toHexString
                                         if !hex.isEmpty {
+                                            store.suppressCloudAutoPush = true
                                             store.state.settings.accentColor = hex
+                                            store.suppressCloudAutoPush = false
                                             if store.isCloudSignedIn {
                                                 store.markUserSyncPending("accentColor")
                                                 Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
@@ -268,7 +279,9 @@ struct ProfileView: View {
                             ForEach(accentPresets, id: \.hex) { preset in
                                 let isSelected = AppTheme.sanitizeHex(store.state.settings.accentColor) == preset.hex
                                 Button {
+                                    store.suppressCloudAutoPush = true
                                     store.state.settings.accentColor = preset.hex
+                                    store.suppressCloudAutoPush = false
                                     store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
                                     if store.isCloudSignedIn {
                                         store.markUserSyncPending("accentColor")
@@ -354,8 +367,14 @@ struct ProfileView: View {
                         HStack(spacing: 12) {
                             Button {
                                 if hasConflict {
-                                    conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
-                                    showSyncConflictAlert = true
+                                    // 先手动同步一次：存量 settings 缺基线冲突会自动自愈清零，
+                                    // 仍有真并发冲突才弹窗处理
+                                    Task {
+                                        if await store.cloudManualSync() > 0 {
+                                            store.refreshCloudConflictSummary()
+                                            showSyncConflictAlert = true
+                                        }
+                                    }
                                 } else {
                                     let detail = lastSync.isEmpty ? "尚未完成首次同步" : "上次同步：\(store.cloudConfig.lastSyncAt)"
                                     store.showToast(detail)
@@ -385,13 +404,8 @@ struct ProfileView: View {
                             HStack(spacing: 6) {
                                 Button {
                                     Task {
-                                        let pullRes = await store.cloudIncrementalPull()
-                                        if pullRes.ok && !store.isCloudReadOnly {
-                                            let pushRes = await store.cloudIncrementalPush()
-                                            if pushRes.conflictCount > 0 {
-                                                conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
-                                                showSyncConflictAlert = true
-                                            }
+                                        if await store.cloudManualSync() > 0 {
+                                            showSyncConflictAlert = true
                                         }
                                     }
                                 } label: {
@@ -422,7 +436,6 @@ struct ProfileView: View {
                                             Task {
                                                 let r = await store.cloudIncrementalPush()
                                                 if r.conflictCount > 0 {
-                                                    conflictRemoteVersion = store.cloudConfig.conflictVersion.flatMap { $0 > 0 ? $0 : nil }
                                                     showSyncConflictAlert = true
                                                 }
                                             }
@@ -569,10 +582,13 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            let remoteVer = conflictRemoteVersion.flatMap { $0 > 0 ? "v\($0)" : nil } ?? "更高版本"
+            let summary = store.cloudConflictSummary.trimmingCharacters(in: .whitespacesAndNewlines)
             let detail = (store.cloudConfig.lastPushError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let suffix = detail.isEmpty ? "" : "（\(detail)）"
-            Text("云端数据已更新为 \(remoteVer)，本地仍基于 v\(store.cloudConfig.dataVersion)\(suffix)。请选择采用最新云端数据，或强制用本机冲突项覆盖云端。")
+            if !summary.isEmpty {
+                Text("以下记录本地与云端不一致：\n\(summary)\n\n采用云端将丢弃这些记录的本地修改；强制覆盖将用本机版本覆盖云端。建议先导出 JSON 备份。")
+            } else {
+                Text("\(detail.isEmpty ? "部分记录存在并发冲突" : detail)。请选择采用最新云端数据，或强制用本机冲突项覆盖云端。建议先导出 JSON 备份。")
+            }
         }
         .sheet(isPresented: $showWebDAVSheet) {
             WebDAVSettingsSheet()

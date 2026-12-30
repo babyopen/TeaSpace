@@ -480,15 +480,21 @@ function escapeHtml(str) {
       const modal = document.getElementById('modal');
       if (!modal) return;
       clearTimeout(__modalCloseTimer);
+      if (typeof __resetModalDrag === 'function') __resetModalDrag();
       modal.classList.remove('hidden', 'is-closing');
       void modal.offsetWidth;
       modal.classList.add('is-open');
     }
 
-    function closeModal() {
+    function closeModal(instant) {
       const modal = document.getElementById('modal');
       if (!modal || modal.classList.contains('hidden')) return;
       clearTimeout(__modalCloseTimer);
+      if (instant === true) {
+        modal.classList.add('hidden');
+        modal.classList.remove('is-open', 'is-closing');
+        return;
+      }
       modal.classList.remove('is-open');
       modal.classList.add('is-closing');
       const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -498,3 +504,133 @@ function escapeHtml(str) {
       }, prefersReduced ? 0 : 210);
     }
 
+    // ===== 弹窗下拉关闭手势（gestures：跟手 1:1、松手按距离/速度判定、遮罩跟进度）=====
+    let __resetModalDrag = null;
+    (function initModalSheetDrag() {
+      const modal = document.getElementById('modal');
+      if (!modal) return;
+      const sheet = modal.querySelector('.sheet-anim');
+      const zones = modal.querySelectorAll('.modal-drag-zone');
+      if (!sheet || !zones.length) return;
+      const mobileQuery = window.matchMedia ? window.matchMedia('(max-width: 639px)') : null;
+      const reducedQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+      let drag = null;
+      let settleTimer = null;
+
+      function clearDragStyles() {
+        sheet.classList.remove('is-dragging', 'is-settling');
+        modal.classList.remove('is-dragging');
+        sheet.style.removeProperty('transform');
+        sheet.style.removeProperty('transition-duration');
+        modal.style.removeProperty('opacity');
+      }
+      __resetModalDrag = function () {
+        drag = null;
+        clearTimeout(settleTimer);
+        clearDragStyles();
+      };
+
+      function currentOffsetY() {
+        const t = window.getComputedStyle(sheet).transform;
+        if (!t || t === 'none') return 0;
+        const m = /matrix\(([^)]+)\)/.exec(t);
+        if (!m) return 0;
+        const parts = m[1].split(',').map(Number);
+        return parts.length === 6 ? parts[5] : 0;
+      }
+
+      function applyOffset(offsetY) {
+        const displayY = offsetY >= 0 ? offsetY : offsetY * 0.2; // 向上拖橡皮筋阻尼
+        sheet.style.setProperty('transform', 'translateY(' + displayY + 'px)', 'important');
+        const progress = Math.min(1, Math.max(0, displayY / Math.max(1, sheet.offsetHeight)));
+        modal.style.setProperty('opacity', String(1 - progress * 0.85), 'important');
+        return displayY;
+      }
+
+      function settle(dismiss, velocityY, fromY) {
+        const reduced = Boolean(reducedQuery && reducedQuery.matches);
+        const targetY = dismiss ? sheet.offsetHeight + 48 : 0;
+        const distance = Math.abs(targetY - fromY);
+        let duration = reduced ? 0 : Math.round(Math.min(320, Math.max(160, distance / Math.max(0.9, Math.abs(velocityY) / 1000))));
+        if (!dismiss && !reduced) duration = Math.min(duration, 260); // 回弹要快
+        sheet.classList.remove('is-dragging');
+        modal.classList.remove('is-dragging');
+        sheet.classList.add('is-settling');
+        sheet.style.setProperty('transition-duration', duration + 'ms');
+        // 先让浏览器认下当前帧，再写目标值，transition 才成立
+        void sheet.offsetWidth;
+        sheet.style.setProperty('transform', 'translateY(' + targetY + 'px)', 'important');
+        if (dismiss) {
+          modal.style.setProperty('opacity', '0', 'important');
+          const active = document.activeElement;
+          if (active && modal.contains(active) && typeof active.blur === 'function') active.blur();
+        } else {
+          modal.style.removeProperty('opacity');
+        }
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          clearDragStyles();
+          if (dismiss) closeModal(true);
+        }, duration);
+      }
+
+      zones.forEach((zone) => {
+        zone.addEventListener('pointerdown', (e) => {
+          if (drag) return;
+          if (e.isPrimary === false) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          if (mobileQuery && !mobileQuery.matches) return; // 桌面居中弹窗不启用
+          if (modal.classList.contains('hidden') || modal.classList.contains('is-closing')) return;
+          if (e.target.closest('button, a, input, select, textarea, [data-no-drag]')) return;
+          clearTimeout(settleTimer);
+          drag = {
+            pointerId: e.pointerId,
+            startY: e.clientY,
+            startOffsetY: currentOffsetY(), // 入场/回弹中途也能抓住
+            displayY: 0,
+            active: false,
+            samples: [{ y: e.clientY, t: performance.now() }],
+          };
+          drag.displayY = drag.startOffsetY;
+        });
+
+        zone.addEventListener('pointermove', (e) => {
+          if (!drag || e.pointerId !== drag.pointerId) return;
+          const dy = e.clientY - drag.startY;
+          if (!drag.active) {
+            if (Math.abs(dy) < 4) return; // 区分点击与拖拽
+            drag.active = true;
+            sheet.classList.remove('is-settling');
+            sheet.classList.add('is-dragging');
+            modal.classList.add('is-dragging');
+            try { zone.setPointerCapture(e.pointerId); } catch (err) {}
+          }
+          e.preventDefault();
+          const now = performance.now();
+          drag.samples.push({ y: e.clientY, t: now });
+          while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
+          drag.displayY = applyOffset(drag.startOffsetY + dy);
+        });
+
+        const finish = (e, cancelled) => {
+          if (!drag || e.pointerId !== drag.pointerId) return;
+          const wasActive = drag.active;
+          const displayY = drag.displayY;
+          const samples = drag.samples;
+          let velocityY = 0;
+          if (samples.length >= 2) {
+            const first = samples[0];
+            const last = samples[samples.length - 1];
+            const dt = Math.max(1, last.t - first.t);
+            velocityY = ((last.y - first.y) / dt) * 1000; // px/s
+          }
+          drag = null;
+          if (!wasActive) return;
+          const threshold = Math.min(160, Math.max(90, sheet.offsetHeight * 0.35));
+          const dismiss = !cancelled && (displayY > threshold || (velocityY > 500 && displayY > 24));
+          settle(dismiss, velocityY, displayY);
+        };
+        zone.addEventListener('pointerup', (e) => finish(e, false));
+        zone.addEventListener('pointercancel', (e) => finish(e, true));
+      });
+    })();

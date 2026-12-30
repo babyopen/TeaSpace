@@ -590,7 +590,7 @@
               </span>
               <span class="text-[14px] font-semibold">手机号</span>
             </div>
-            <input id="account-phone-input" name="phone" value="${escapeHtml(acc.phone || '')}" placeholder="例如：138****6620" class="account-row-input" />
+            <input id="account-phone-input" name="phone" type="tel" inputmode="tel" autocomplete="tel" value="${escapeHtml(acc.phone || '')}" placeholder="例如：138****6620" class="account-row-input" />
           </div>
         </div>
 
@@ -964,7 +964,7 @@
         ${canEditBinding ? `<div id="printer-direct-panel" class="hidden variant-editor-card space-y-2.5">
           <div>
             <label class="field-label">USER</label>
-            <input name="user" value="${escapeHtml(cfg.user)}" placeholder="飞鹅云账号" autocomplete="off" class="glass-input w-full text-[13px]" />
+            <input name="user" value="${escapeHtml(cfg.user)}" placeholder="飞鹅云账号" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" class="glass-input w-full text-[13px]" />
           </div>
           <div>
             <label class="field-label">UKEY</label>
@@ -1086,7 +1086,7 @@
         </div>
         <div>
           <label class="field-label">模型名称</label>
-          <input name="model" value="${escapeHtml(cfg.model)}" placeholder="gemini-2.5-flash / gpt-4o-mini" class="glass-input w-full" />
+          <input name="model" value="${escapeHtml(cfg.model)}" placeholder="gemini-2.5-flash / gpt-4o-mini" autocapitalize="none" autocorrect="off" spellcheck="false" class="glass-input w-full" />
         </div>
         <div>
           <label class="field-label">API Key</label>
@@ -1887,7 +1887,7 @@
         </div>
         <div>
           <label class="field-label">账号 / 用户名 *</label>
-          <input name="username" required value="${escapeHtml(cfg.username)}" placeholder="坚果云邮箱或 NAS 用户名" autocomplete="off" class="glass-input w-full text-[13px]" />
+          <input name="username" required value="${escapeHtml(cfg.username)}" placeholder="坚果云邮箱或 NAS 用户名" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" class="glass-input w-full text-[13px]" />
         </div>
         <div>
           <label class="field-label">密码 / 应用密码 *</label>
