@@ -1404,7 +1404,9 @@ function cloudConflictSummaryLines(details) {
       ? `本地基于 r${Number(d.baseRev)}` : '本地无基线记录';
     const serverRev = Number((d && d.serverItem && d.serverItem.rev) || 0);
     const deletedNote = d && d.serverItem && d.serverItem.deleted ? '，云端已删除' : '';
-    return `· ${CLOUD_ENTITY_LABELS[d.entityType] || d.entityType}「${name}」${baseRevText}，云端 r${serverRev}${deletedNote}`;
+    const diffNote = (d && d.localData && serverData && !(d.serverItem && d.serverItem.deleted))
+      ? `\n  ${cloudConflictFieldDiffLines(localData, serverData)}` : '';
+    return `· ${CLOUD_ENTITY_LABELS[d.entityType] || d.entityType}「${name}」${baseRevText}，云端 r${serverRev}${deletedNote}${diffNote}`;
   });
 }
 
@@ -1425,18 +1427,86 @@ const SYNCED_SETTING_KEYS = [
   'printer'
 ];
 
-function stableStringify(val) {
-  if (val === null || val === undefined || typeof val !== 'object') {
-    return JSON.stringify(val);
+// 跨端语义归一：Web/iOS 对同一条数据的 JSON 表示不完全一致（origin 盖章、
+// variants 合成、trim、默认值补齐、updatedAt 缺失补今天），语法级 canonical
+// 会把语义等价判成差异，形成假 dirty 并轮流推送冲突。比对前先归一：
+// - origin/updatedAt 不参与比对（origin 由 entityType 决定；updatedAt 只是
+//   编辑时间戳，内容差异会体现在其他字段）
+// - 缺失/null/空字符串/空数组/空对象等价，字符串 trim 后比对
+// - favorite/isNew 的 false 与缺失等价
+// - variants 只有一条且与顶层 size/ingredients/steps 等价时视为无 variants
+//   （存量 Web 合成数据与 iOS 空 variants 收敛）
+// iOS canonicalJSON 使用同一套规则。
+function normalizeForCloudCompare(val, key) {
+  if (key === 'origin' || key === 'updatedAt') return undefined;
+  if (val === null || val === undefined) return undefined;
+  if (typeof val === 'string') {
+    const t = val.trim();
+    return t === '' ? undefined : t;
   }
+  if (typeof val === 'boolean') {
+    if ((key === 'favorite' || key === 'isNew') && val === false) return undefined;
+    return val;
+  }
+  if (typeof val !== 'object') return val;
   if (Array.isArray(val)) {
-    return '[' + val.map((item) => stableStringify(item)).join(',') + ']';
+    const arr = val.map((item) => normalizeForCloudCompare(item)).filter((x) => x !== undefined);
+    return arr.length === 0 ? undefined : arr;
   }
-  const keys = Object.keys(val).sort();
-  return '{' + keys
-    .filter((k) => val[k] !== undefined)
-    .map((k) => `${JSON.stringify(k)}:${stableStringify(val[k])}`)
-    .join(',') + '}';
+  const out = {};
+  Object.keys(val).forEach((k) => {
+    const nv = normalizeForCloudCompare(val[k], k);
+    if (nv !== undefined) out[k] = nv;
+  });
+  if (Array.isArray(out.variants) && out.variants.length === 1) {
+    const v = out.variants[0];
+    if (v && typeof v === 'object'
+      && (v.size || undefined) === (out.size || undefined)
+      && (v.ingredients || undefined) === (out.ingredients || undefined)
+      && (v.steps || undefined) === (out.steps || undefined)) {
+      delete out.variants;
+    }
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+function stableStringify(val) {
+  const norm = normalizeForCloudCompare(val);
+  const encode = (v) => {
+    if (v === null || v === undefined || typeof v !== 'object') {
+      return JSON.stringify(v === undefined ? null : v);
+    }
+    if (Array.isArray(v)) {
+      return '[' + v.map((item) => encode(item)).join(',') + ']';
+    }
+    const keys = Object.keys(v).sort();
+    return '{' + keys
+      .filter((k) => v[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${encode(v[k])}`)
+      .join(',') + '}';
+  };
+  return encode(norm);
+}
+
+// 冲突字段级 diff：列出本地与云端语义归一后仍不一致的字段（最多 3 个），
+// 帮用户一眼区分假差异与真编辑。
+function cloudConflictFieldDiffLines(localData, serverData) {
+  const local = normalizeForCloudCompare(localData) || {};
+  const server = normalizeForCloudCompare(serverData) || {};
+  const keys = Array.from(new Set([...Object.keys(local), ...Object.keys(server)])).sort();
+  const fmt = (v) => {
+    if (v === undefined) return '（空）';
+    const s = typeof v === 'string' ? v : JSON.stringify(v);
+    return s.length > 24 ? s.slice(0, 24) + '…' : s;
+  };
+  const diffs = [];
+  keys.forEach((k) => {
+    if (stableStringify(local[k]) !== stableStringify(server[k])) {
+      diffs.push(`${k}：本地「${fmt(local[k])}」/ 云端「${fmt(server[k])}」`);
+    }
+  });
+  if (diffs.length === 0) return '差异字段：无（语义等价，疑似表示差异）';
+  return '差异字段：' + diffs.slice(0, 3).join('；') + (diffs.length > 3 ? ` 等 ${diffs.length} 个` : '');
 }
 
 function sanitizeSyncedSettings(raw) {
@@ -1512,7 +1582,7 @@ function computeCloudSyncChanges(baselinePayload, currentPayload, itemRevs) {
           scope: cfg.scope,
           entityType: cfg.entityType,
           itemId,
-          data: item,
+          data: cfg.originFilter ? { ...item, origin: cfg.originFilter } : item,
           deleted: false,
           baseRev: Number.isFinite(Number(revs[revKey])) ? Number(revs[revKey]) : undefined
         });
@@ -1710,11 +1780,21 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
       // 本地 dirty 条目不应用云端数据，但记录服务端 rev 与 serverItem 到冲突存储，
       // 避免游标越过后基线永远停在旧 rev、重试死循环且无明细可查
       skippedDirtyCount += 1;
+      const localMap = CLOUD_ENTITY_MAP.find((m) => m.entityType === entityType);
+      let localData = null;
+      if (entityType === 'brand_settings' || entityType === 'store_settings') {
+        localData = sanitizeScopedSettings(draft.settings || {},
+          entityType === 'brand_settings' ? BRAND_SETTING_KEYS : STORE_SETTING_KEYS);
+      } else if (localMap && Array.isArray(draft[localMap.key])) {
+        localData = draft[localMap.key].find((x) => x && String(x.id) === itemId
+          && (!localMap.originFilter || (x.origin === 'store' ? 'store' : 'brand') === localMap.originFilter)) || null;
+      }
       skippedDirtyDetails.push({
         entityType,
         itemId,
         baseRev: Number((itemRevs || {})[revKey] || 0),
-        serverItem: row
+        serverItem: row,
+        localData
       });
       continue;
     }
@@ -1986,6 +2066,19 @@ async function cloudIncrementalPushInner(opts = {}) {
         })
       : rawChanges;
 
+    // 自动补传熔断：一次自动推送出现 >5 条品牌数据差异，多半是跨端表示
+    // 差异或批量规范化，而非真实编辑；不自动推出去制造对端冲突，
+    // 保留 pendingPush 等用户手动同步（手动同步不受此限）。
+    if (opts && opts.auto && !force) {
+      const brandChangeCount = changes.filter((ch) => ch.scope === 'brand' && !ch.deleted).length;
+      if (brandChangeCount > 5) {
+        saveCloudConfig({
+          pendingPush: true,
+          lastPushError: `检测到 ${brandChangeCount} 条品牌数据差异，已暂停自动补传，请手动同步确认`
+        });
+        return { ok: true, mode: 'incremental', skippedAutoBrandBatch: brandChangeCount, appliedCount: 0, conflicts: [], dataVersion: Number(cfg.storeRev || cfg.syncRev || 0) };
+      }
+    }
     if (changes.length === 0) {
       saveCloudConfig({ pendingPush: false, pendingAt: '', lastPushError: '', conflictVersion: 0 });
       clearCloudConflictDetails();
@@ -2174,7 +2267,7 @@ function scheduleCloudAutoPush() {
   if (__cloudAutoPushTimer !== null) clearTimeout(__cloudAutoPushTimer);
   __cloudAutoPushTimer = setTimeout(() => {
     __cloudAutoPushTimer = null;
-    cloudIncrementalPush().then((res) => {
+    cloudIncrementalPush({ auto: true }).then((res) => {
       if (res && res.ok && Array.isArray(res.rejected) && res.rejected.length > 0) {
         if (typeof showToast === 'function') {
           showToast(res.error || `${res.rejected.length} 条记录被云端拒绝，请检查云函数版本或权限`, true);
@@ -2201,8 +2294,12 @@ async function flushPendingCloudPush(opts = {}) {
   if (Number(cfg.conflictVersion || 0) > 0 || (Number(cfg.storeRev || 0) === 0 && Number(cfg.brandRev || 0) === 0 && Number(cfg.syncRev || 0) === 0)) {
     return { ok: true, skipped: true, reason: 'awaiting_pull_or_resolution' };
   }
-  const res = await cloudIncrementalPush();
-  if (res.ok) {
+  const res = await cloudIncrementalPush({ auto: true });
+  if (res.ok && res.skippedAutoBrandBatch) {
+    if (!opts.silent && typeof showToast === 'function') {
+      showToast(`检测到 ${res.skippedAutoBrandBatch} 条品牌数据差异，已暂停自动补传，请手动同步确认`, true);
+    }
+  } else if (res.ok) {
     if (!opts.silent && typeof showToast === 'function') {
       showToast(`已自动补传本地改动（v${res.dataVersion || 0}）`);
     }

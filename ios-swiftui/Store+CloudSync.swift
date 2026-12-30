@@ -1254,11 +1254,20 @@ extension ShopStore {
         }
         let rawSettings = (obj["settings"] as? [String: Any]) ?? [:]
         let syncedSettings = sanitizeSyncedSettings(rawSettings)
+        // origin 统一盖章：模型 origin 为 nil 时编码省略该键，基线却带章，
+        // 表示不对称会恒判 dirty。payload 阶段统一补齐（store 保留，其余 brand）。
+        let stampOrigin: ([[String: Any]]) -> [[String: Any]] = { arr in
+            arr.map { item in
+                var copy = item
+                copy["origin"] = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                return copy
+            }
+        }
         return [
-            "recipes": (obj["recipes"] as? [[String: Any]]) ?? [],
+            "recipes": stampOrigin((obj["recipes"] as? [[String: Any]]) ?? []),
             "inventory": (obj["inventory"] as? [[String: Any]]) ?? [],
             "batches": (obj["batches"] as? [[String: Any]]) ?? [],
-            "sopDocs": (obj["sopDocs"] as? [[String: Any]]) ?? [],
+            "sopDocs": stampOrigin((obj["sopDocs"] as? [[String: Any]]) ?? []),
             "materialCatalog": (obj["materialCatalog"] as? [[String: Any]]) ?? [],
             "stocktakeLogs": (obj["stocktakeLogs"] as? [[String: Any]]) ?? [],
             "settings": syncedSettings
@@ -1451,7 +1460,11 @@ extension ShopStore {
             let baseRevText = (d["baseRev"] as? NSNumber).map { "本地基于 r\($0.intValue)" } ?? "本地无基线记录"
             let serverRev = (serverItem?["rev"] as? NSNumber)?.intValue ?? 0
             let deletedNote = ((serverItem?["deleted"] as? Bool) ?? false) ? "，云端已删除" : ""
-            return "· \(cloudEntityLabel(entityType))「\(name)」\(baseRevText)，云端 r\(serverRev)\(deletedNote)"
+            var diffNote = ""
+            if let localData, let serverData, !((serverItem?["deleted"] as? Bool) ?? false) {
+                diffNote = "\n  " + cloudConflictFieldDiffText(localData: localData, serverData: serverData)
+            }
+            return "· \(cloudEntityLabel(entityType))「\(name)」\(baseRevText)，云端 r\(serverRev)\(deletedNote)\(diffNote)"
         }
         var text = "共 \(details.count) 条：\n" + lines.joined(separator: "\n")
         if details.count > 12 {
@@ -1538,13 +1551,95 @@ extension ShopStore {
         return merged
     }
 
+    /// 跨端语义归一（与 Web normalizeForCloudCompare 同规则）：origin/updatedAt
+    /// 不参与比对；缺失/null/空字符串/空数组/空对象等价；字符串 trim；
+    /// favorite/isNew 的 false 与缺失等价；variants 仅一条且与顶层等价时
+    /// 视为无 variants。返回 nil 表示该值归一后为空（应省略）。
+    private static func normalizeForCloudCompare(_ value: Any?, key: String? = nil) -> Any? {
+        if key == "origin" || key == "updatedAt" { return nil }
+        guard let value, !(value is NSNull) else { return nil }
+        if let s = value as? String {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        if let num = value as? NSNumber {
+            // JSONSerialization 中 Bool 与数字同为 NSNumber，靠 objCType 区分
+            if String(cString: num.objCType) == "c" {
+                if (key == "favorite" || key == "isNew") && !num.boolValue { return nil }
+                return num.boolValue
+            }
+            return num
+        }
+        if let arr = value as? [Any] {
+            let mapped = arr.compactMap { normalizeForCloudCompare($0) }
+            return mapped.isEmpty ? nil : mapped
+        }
+        if let dict = value as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (k, v) in dict {
+                if let nv = normalizeForCloudCompare(v, key: k) {
+                    out[k] = nv
+                }
+            }
+            if let variants = out["variants"] as? [[String: Any]], variants.count == 1,
+               let v = variants.first,
+               (v["size"] as? String) == (out["size"] as? String),
+               (v["ingredients"] as? String) == (out["ingredients"] as? String),
+               (v["steps"] as? String) == (out["steps"] as? String) {
+                out.removeValue(forKey: "variants")
+            }
+            return out.isEmpty ? nil : out
+        }
+        return value
+    }
+
     private func canonicalJSON(_ obj: Any?) -> String {
-        guard let obj, JSONSerialization.isValidJSONObject(obj),
-              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+        let normalized = Self.normalizeForCloudCompare(obj) ?? NSNull()
+        guard JSONSerialization.isValidJSONObject(normalized),
+              let data = try? JSONSerialization.data(withJSONObject: normalized, options: [.sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
             return ""
         }
         return str
+    }
+
+    /// 冲突字段级 diff（最多 3 个字段），帮用户区分假差异与真编辑。
+    private static func cloudConflictFieldDiffText(localData: [String: Any], serverData: [String: Any]) -> String {
+        let local = (normalizeForCloudCompare(localData) as? [String: Any]) ?? [:]
+        let server = (normalizeForCloudCompare(serverData) as? [String: Any]) ?? [:]
+        let keys = Set(local.keys).union(server.keys).sorted()
+        func fmt(_ v: Any?) -> String {
+            guard let v else { return "（空）" }
+            let s: String
+            if let str = v as? String {
+                s = str
+            } else if JSONSerialization.isValidJSONObject(v),
+                      let data = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]),
+                      let str = String(data: data, encoding: .utf8) {
+                s = str
+            } else {
+                s = "\(v)"
+            }
+            return s.count > 24 ? String(s.prefix(24)) + "…" : s
+        }
+        func encode(_ v: Any?) -> String {
+            guard let v else { return "null" }
+            if let s = v as? String { return "\"" + s + "\"" }
+            if JSONSerialization.isValidJSONObject(v),
+               let data = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return "\(v)"
+        }
+        var diffs: [String] = []
+        for k in keys where encode(local[k]) != encode(server[k]) {
+            diffs.append("\(k)：本地「\(fmt(local[k]))」/ 云端「\(fmt(server[k]))」")
+        }
+        if diffs.isEmpty { return "差异字段：无（语义等价，疑似表示差异）" }
+        var text = "差异字段：" + diffs.prefix(3).joined(separator: "；")
+        if diffs.count > 3 { text += " 等 \(diffs.count) 个" }
+        return text
     }
 
     private func filterItemsByOrigin(_ arr: [[String: Any]], originFilter: String?) -> [[String: Any]] {
@@ -1585,7 +1680,7 @@ extension ShopStore {
                     var ch: [String: Any] = [
                         "entityType": map.entityType,
                         "itemId": itemId,
-                        "data": item,
+                        "data": stampedOriginData(item, originFilter: map.originFilter),
                         "deleted": false
                     ]
                     if let baseRev = itemRevs["\(map.entityType):\(itemId)"] {
@@ -1817,12 +1912,27 @@ extension ShopStore {
                 // 本地 dirty 条目不应用云端数据，但记录服务端 rev 与 serverItem 到冲突存储，
                 // 避免游标越过后基线永远停在旧 rev、重试死循环且无明细可查
                 skippedDirtyCount += 1
-                skippedDirtyDetails.append([
+                var detail: [String: Any] = [
                     "entityType": entityType,
                     "itemId": itemId,
                     "baseRev": itemRevs[revKey] ?? 0,
                     "serverItem": row
-                ])
+                ]
+                if entityType == "brand_settings" || entityType == "store_settings" {
+                    let scope = (entityType == "brand_settings") ? "brand" : "store"
+                    detail["localData"] = sanitizeScopedSettings((draft["settings"] as? [String: Any]) ?? [:], scope: scope)
+                } else if let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }),
+                          let arr = draft[map.key] as? [[String: Any]],
+                          let localItem = arr.first(where: { item in
+                              guard (item["id"] as? String) == itemId else { return false }
+                              if let originFilter = map.originFilter {
+                                  return (((item["origin"] as? String) == "store") ? "store" : "brand") == originFilter
+                              }
+                              return true
+                          }) {
+                    detail["localData"] = localItem
+                }
+                skippedDirtyDetails.append(detail)
                 continue
             }
             appliedKeys.insert(revKey)

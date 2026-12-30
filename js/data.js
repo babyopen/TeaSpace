@@ -19,7 +19,7 @@ const BG_STORAGE_KEY = 'teaspace_manager_bg_v1';
 
 const LEGACY_BG_STORAGE_KEYS = ['milktea_manager_bg_v1'];
 
-const APP_VERSION = '3.26.4';
+const APP_VERSION = '3.26.5';
 
 const APP_BUILD_DATE = '2026-12-30';
 

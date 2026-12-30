@@ -428,7 +428,7 @@ struct SopDoc: Identifiable, Codable, Equatable {
         tips = try c.decodeIfPresent(String.self, forKey: .tips) ?? ""
         yieldInfo = try c.decodeIfPresent(String.self, forKey: .yieldInfo) ?? ""
         variants = try c.decodeIfPresent([PrepVariant].self, forKey: .variants) ?? []
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? DateHelper.offsetDate(0)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? "" // 缺失保持缺失，不补今天（跨天补日期制造假差异）
         version = try c.decodeIfPresent(Int.self, forKey: .version)
         revisions = try c.decodeIfPresent([SopRevision].self, forKey: .revisions)
         origin = try c.decodeIfPresent(String.self, forKey: .origin)
@@ -803,7 +803,7 @@ struct ShopState: Codable, Equatable {
     static let legacyStorageKeys = ["milktea_manager_v1"]
     /// 旧版背景图存储键（茶铺管家时期），仅用于一次性数据迁移
     static let legacyBgStorageKeys = ["milktea_manager_bg_v1"]
-    static let appVersion = "3.26.4"
+    static let appVersion = "3.26.5"
     static let appBuildDate = "2026-12-30"
     static let cupSizePresets = ["中杯", "大杯", "霸王杯"]
     static let storageOptions = ["冷藏", "常温", "常温保温", "冷冻", "阴凉干燥"]

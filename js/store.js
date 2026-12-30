@@ -113,27 +113,21 @@ function normalizeRecipe(r) {
   const baseIng = String((r && r.ingredients) || '');
   const baseSteps = String((r && r.steps) || '');
   const rawVariants = Array.isArray(r && r.variants) ? r.variants : [];
+  // 不再合成 variants、不再用 variants[0] 回写顶层字段：那会让 Web 一加载就
+  // “改”了配方，与不做此变换的 iOS 表示分叉，形成跨端假 dirty。
+  // 展示层 getRecipeVariants 已有空 variants 兜底。
   const variants = rawVariants
     .filter(v => v && String(v.size || '').trim())
     .map(v => ({
       size: cleanCupSizeLabel(v.size),
-      ingredients: String(v.ingredients ?? baseIng),
-      steps: String(v.steps ?? baseSteps)
+      ingredients: String(v.ingredients ?? ''),
+      steps: String(v.steps ?? '')
     }));
-  if (variants.length === 0) {
-    return {
-      ...r,
-      size: baseSize,
-      ingredients: baseIng,
-      steps: baseSteps,
-      variants: [{ size: baseSize, ingredients: baseIng, steps: baseSteps }]
-    };
-  }
   return {
     ...r,
-    size: variants[0].size,
-    ingredients: variants[0].ingredients,
-    steps: variants[0].steps,
+    size: baseSize,
+    ingredients: baseIng,
+    steps: baseSteps,
     variants
   };
 }
@@ -244,7 +238,7 @@ function sanitizeState(parsed) {
                     yieldInfo: String(v.yieldInfo || '').trim()
                   }))
               : [],
-            updatedAt: String(doc.updatedAt || offsetDate(0)).trim(),
+            updatedAt: String(doc.updatedAt || '').trim(), // 缺失保持缺失，不补今天（跨天补日期会制造假差异）
             version: Number.isFinite(Number(doc.version)) && Number(doc.version) >= 1 ? Math.round(Number(doc.version)) : undefined,
             revisions: Array.isArray(doc.revisions) ? sanitizeSopRevisions(doc.revisions) : undefined
           }))
