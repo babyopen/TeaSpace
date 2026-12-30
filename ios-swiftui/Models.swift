@@ -1,6 +1,6 @@
 import Foundation
 
-// Tea Space 数据模型（配方/仓库/效期/备料）
+// Tea Space 数据模型：配方 / 仓库 / 效期 / 备料
 
 // MARK: - 配方与规格
 
