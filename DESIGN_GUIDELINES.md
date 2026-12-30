@@ -75,6 +75,7 @@
   - `prefers-reduced-motion: reduce`（减少动态效果）：禁用弹窗进出场缩放/位移过渡动画。
   - `viewport` 允许用户双指缩放（已移除 `user-scalable=no` 与 `maximum-scale=1.0`）。
   - 最小推荐触控热区：`44×44pt`（弹窗单行表单控件均已达标；后续可继续扩大 `.cup-size-pill` 与 `.search-clear` 等小按钮的隐形点击热区）。
+  - **SwiftUI 圆形图标按钮热区规范**：所有 `Image(systemName:)` 圆形/无边框图标按钮（以及自定义圆形 `PhotosPicker`、发送按钮、清除按钮等）必须显式声明 `.contentShape(Circle())`（并在视觉尺寸偏小时用 `.frame(minWidth: 28, minHeight: 28)` 或更大点击帧包裹，置于 `.contentShape(...)` 之前），避免仅符号笔画可点导致误触或点击无响应；若按钮本身为胶囊或圆角矩形，对应使用 `.contentShape(Capsule())` 或 `.contentShape(RoundedRectangle(...))`。
 
 ---
 

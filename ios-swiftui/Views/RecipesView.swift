@@ -535,6 +535,7 @@ struct RecipesView: View {
                 PrepView { active in
                     isPrepBatchMode = active
                 }
+                .hideTabBarWhenPushed()
             }
             .onChange(of: showPrep) { _, visible in
                 if !visible {
@@ -1265,6 +1266,7 @@ struct RecipeEditorSheet: View {
                 .foregroundStyle(AppTheme.brand(for: scheme))
                 .frame(width: 28, height: 28)
                 .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1385,6 +1387,7 @@ struct RecipeEditorSheet: View {
                             .foregroundStyle(AppTheme.brand(for: scheme))
                             .frame(width: 28, height: 28)
                             .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("添加自定义杯型")

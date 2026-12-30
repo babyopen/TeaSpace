@@ -1,0 +1,1211 @@
+/* Tea Space · 页面与组件专属样式（自 css/styles.css 拆分，需紧随 styles.css 之后加载） */
+
+    /* ========== 「我的」页面分组排版与自适应 ========== */
+    .profile-section-title {
+      font-size: var(--fs-footnote);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      padding: 0 8px;
+      color: var(--muted);
+    }
+
+    /* 对齐 iOS 统一横向统计卡片 */
+    .profile-stats-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 12px;
+    }
+    .profile-stat-col {
+      flex: 1;
+      min-width: 0;
+      text-align: center;
+    }
+    .profile-stat-divider {
+      width: 1px;
+      height: 30px;
+      background: var(--divider);
+      flex-shrink: 0;
+    }
+
+    /* iOS 风格三段外观主题切换器（自动 / 浅色 / 深色） */
+    .theme-segmented {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 10px;
+      background: rgba(120, 120, 128, 0.14);
+      flex-shrink: 0;
+    }
+    .theme-seg-btn {
+      min-width: 48px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: var(--muted);
+      background: transparent;
+      border: none;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .theme-seg-btn.is-active {
+      background: #FFFFFF;
+      color: var(--ink);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10), 0 0 1px rgba(0, 0, 0, 0.06);
+    }
+    html[data-theme="dark"] .theme-segmented {
+      background: rgba(118, 118, 128, 0.28);
+    }
+    html[data-theme="dark"] .theme-seg-btn.is-active {
+      background: #636366;
+      color: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+
+    #view-profile:not(.hidden) {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    #view-profile > * {
+      margin-top: 0 !important;
+    }
+
+    /* 手机与平板竖屏：按使用频率垂直排列 */
+    #view-profile > :nth-child(1) { order: 1; }
+    #view-profile > :nth-child(2) { order: 2; }
+    #view-profile > .profile-group-general { order: 3; }
+    #view-profile > .profile-group-category { order: 4; }
+    #view-profile > .profile-group-printer { order: 5; }
+    #view-profile > .profile-group-data { order: 6; }
+    #view-profile > .profile-group-about { order: 7; }
+
+    /* 自定义主题色圆形色块 */
+    .accent-swatch {
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      border: 2px solid rgba(255, 255, 255, 0.85);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .accent-swatch.is-active {
+      box-shadow: 0 0 0 2px var(--ink), 0 3px 8px rgba(0, 0, 0, 0.22);
+      transform: scale(1.1);
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      .glass,
+      .glass-strong,
+      .card.glass,
+      .glass-chip,
+      .filter-pill,
+      .modal-backdrop {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .glass,
+      .glass-strong,
+      .card.glass {
+        background: #FFFBF7 !important;
+      }
+      .modal-backdrop {
+        background: rgba(34, 24, 18, 0.56) !important;
+      }
+      html[data-theme="dark"] .glass,
+      html[data-theme="dark"] .glass-strong,
+      html[data-theme="dark"] .card.glass {
+        background: #221B17 !important;
+      }
+      html[data-theme="dark"] .modal-backdrop {
+        background: rgba(0, 0, 0, 0.72) !important;
+      }
+    }
+
+    @media (prefers-contrast: more) {
+      :root {
+        --muted: rgba(38, 26, 18, 0.86);
+        --glass-border: rgba(92, 56, 30, 0.34);
+      }
+      html[data-theme="dark"] {
+        --muted: rgba(245, 236, 228, 0.88);
+        --glass-border: rgba(255, 255, 255, 0.42);
+      }
+      .glass-input,
+      .select-shell {
+        border-color: rgba(92, 56, 30, 0.42) !important;
+      }
+      html[data-theme="dark"] .glass-input,
+      html[data-theme="dark"] .select-shell {
+        border-color: rgba(255, 255, 255, 0.48) !important;
+      }
+    }
+
+    /* ========== 敏感操作二次确认弹窗（Liquid Glass Alert） ========== */
+    .confirm-card-anim {
+      opacity: 0;
+      transform: scale(0.92) translateY(10px);
+      will-change: transform, opacity;
+    }
+    .modal-backdrop.is-open .confirm-card-anim {
+      animation: confirmPopIn 0.28s cubic-bezier(0.22, 1.12, 0.36, 1) forwards;
+    }
+    .modal-backdrop.is-closing .confirm-card-anim {
+      animation: confirmPopOut 0.16s cubic-bezier(0.4, 0, 1, 1) forwards;
+    }
+    @keyframes confirmPopIn {
+      from { opacity: 0; transform: scale(0.92) translateY(10px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes confirmPopOut {
+      from { opacity: 1; transform: scale(1) translateY(0); }
+      to { opacity: 0; transform: scale(0.95) translateY(6px); }
+    }
+    .confirm-icon-badge {
+      background: rgba(254, 226, 226, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.8);
+      color: var(--danger);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    }
+    html[data-theme="dark"] .confirm-icon-badge {
+      background: rgba(220, 38, 38, 0.22);
+      border-color: rgba(248, 113, 113, 0.32);
+      color: #FCA5A5;
+    }
+    .confirm-danger-btn {
+      background: var(--danger);
+      border: 1px solid rgba(255, 255, 255, 0.42);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.42),
+        0 8px 18px -6px rgba(200, 30, 30, 0.48);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .modal-backdrop.is-open .confirm-card-anim,
+      .modal-backdrop.is-closing .confirm-card-anim {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
+      }
+    }
+
+
+    /* ========== 配方收藏按钮 ========== */
+    .fav-btn {
+      color: var(--muted);
+    }
+    .fav-btn.is-fav {
+      color: #FF2D55;
+      background: rgba(255, 228, 230, 0.85);
+      border-color: rgba(255, 255, 255, 0.85);
+    }
+    .fav-btn.is-fav svg {
+      fill: #E11D48;
+      stroke: #E11D48;
+    }
+    html[data-theme="dark"] .fav-btn.is-fav {
+      color: #FB7185;
+      background: rgba(225, 29, 72, 0.22);
+      border-color: rgba(251, 113, 133, 0.35);
+    }
+    html[data-theme="dark"] .fav-btn.is-fav svg {
+      fill: #FB7185;
+      stroke: #FB7185;
+    }
+
+    /* ========== AI 助手聊天视图 ========== */
+    #view-ai:not(.hidden) {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-bottom: 18px;
+    }
+    .ai-attachment-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 54px) /* 快捷 dock 之上，避免重叠 */;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 18px;
+      background: rgba(30, 26, 24, 0.84);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #fff;
+      font-size: 12px;
+      pointer-events: auto;
+      box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.35);
+    }
+    .ai-attachment-bar.hidden {
+      display: none;
+    }
+    .ai-msg-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      width: 100%;
+    }
+    .ai-msg-row.is-user {
+      justify-content: flex-end;
+    }
+    .ai-msg-bubble {
+      max-width: 86%;
+      padding: 12px 15px;
+      border-radius: 20px;
+      font-size: 14px;
+      line-height: 1.56;
+      word-break: break-word;
+      box-sizing: border-box;
+    }
+    .ai-msg-bubble.is-ai {
+      width: auto;
+      max-width: 100%;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.36) 100%);
+      backdrop-filter: blur(18px) saturate(170%);
+      -webkit-backdrop-filter: blur(18px) saturate(170%);
+      border: none;
+      color: var(--ink);
+      border-top-left-radius: 8px;
+      box-shadow: 0 8px 22px -10px rgba(84, 50, 26, 0.12);
+    }
+    .ai-msg-bubble.is-ai.has-cards {
+      width: 100%;
+    }
+    html[data-theme="dark"] body:not(.has-custom-bg) .ai-msg-bubble.is-ai {
+      background: #1C1C1E;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .ai-msg-bubble.is-user {
+      white-space: pre-wrap;
+      background: var(--accent);
+      border: 1px solid rgba(255, 255, 255, 0.42);
+      color: var(--accent-ink);
+      border-top-right-radius: 8px;
+      box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .ai-mode-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 9999px;
+      background: rgba(120, 120, 128, 0.14);
+      flex-shrink: 0;
+    }
+    .ai-mode-pill {
+      padding: 4px 10px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: var(--muted);
+      background: transparent;
+      border: none;
+      transition: background 0.16s ease, color 0.16s ease, transform 0.12s ease;
+    }
+    .ai-mode-pill.is-active {
+      color: var(--accent-ink);
+      background: var(--accent);
+      box-shadow: 0 3px 8px -3px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    html[data-theme="dark"] .ai-mode-switch {
+      background: rgba(255, 255, 255, 0.10);
+    }
+    .ai-quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    /* AI 快捷词底部常驻 dock（与 iOS aiBottomDock 对齐，不随消息流滚动） */
+    .ai-quick-dock {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 8px);
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 2px 2px 4px;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+      pointer-events: auto;
+    }
+    .ai-quick-dock::-webkit-scrollbar { display: none; }
+    .ai-quick-dock .filter-pill { flex-shrink: 0; white-space: nowrap; }
+    .ai-quick-dock:empty { display: none; }
+    @media (max-width: 767px), (pointer: coarse) {
+      .ai-input-field {
+        font-size: 16px !important;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bottom-nav-wrap.is-ai-mode .bottom-nav-ai {
+        animation: none !important;
+      }
+    }
+
+    /* ========== 无白边磨砂状态徽章与语义色（自动适配深浅主题） ========== */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      border: none;
+      border-radius: 9999px;
+    }
+    .status-danger {
+      background: color-mix(in srgb, var(--danger) 14%, transparent);
+      color: var(--danger);
+    }
+    .status-warning {
+      background: color-mix(in srgb, var(--warning) 14%, transparent);
+      color: var(--warning);
+    }
+    .status-ok {
+      background: color-mix(in srgb, var(--success) 14%, transparent);
+      color: var(--success);
+    }
+    .status-muted {
+      background: rgba(229, 231, 235, 0.68);
+      color: #4B5563;
+    }
+    .btn-danger-soft {
+      border: none;
+      background: color-mix(in srgb, var(--danger) 14%, transparent);
+      color: var(--danger);
+    }
+    .num-danger { color: var(--danger); }
+    .num-warning { color: var(--warning); }
+    .num-ok { color: var(--success); }
+
+    html[data-theme="dark"] .status-danger { background: color-mix(in srgb, var(--danger) 20%, transparent); }
+    html[data-theme="dark"] .status-warning { background: color-mix(in srgb, var(--warning) 20%, transparent); }
+    html[data-theme="dark"] .status-ok { background: color-mix(in srgb, var(--success) 20%, transparent); }
+    html[data-theme="dark"] .status-muted {
+      background: rgba(255, 255, 255, 0.12);
+      color: rgba(245, 236, 228, 0.76);
+    }
+    html[data-theme="dark"] .btn-danger-soft {
+      background: rgba(239, 68, 68, 0.20);
+      color: #FCA5A5;
+    }
+    html[data-theme="dark"] .num-danger { color: #F87171; }
+    html[data-theme="dark"] .num-warning { color: #FBBF24; }
+    html[data-theme="dark"] .num-ok { color: #34D399; }
+
+    /* ========== 效期贴保质期选择面板（无白边磨砂半透） ========== */
+    .expiry-panel {
+      background: rgba(255, 255, 255, 0.34);
+      border-radius: 18px;
+      padding: 12px 14px;
+      border: none;
+    }
+    html[data-theme="dark"] .expiry-panel {
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .expiry-radio-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--ink);
+      background: transparent;
+      border: none;
+      padding: 2px 0;
+    }
+    .expiry-radio-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.55);
+      box-shadow: inset 0 0 0 1.5px rgba(92, 56, 30, 0.24);
+      transition: background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    html[data-theme="dark"] .expiry-radio-dot {
+      background: rgba(255, 255, 255, 0.08);
+      box-shadow: inset 0 0 0 1.5px rgba(245, 236, 228, 0.32);
+    }
+    .expiry-radio-row.is-active .expiry-radio-dot {
+      background: var(--accent);
+      box-shadow: 0 4px 10px -4px rgba(176, 86, 26, 0.5);
+    }
+    .expiry-radio-row.is-active .expiry-radio-dot::after {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: #FFFFFF;
+    }
+    .expiry-unit-pill {
+      height: 36px;
+      border-radius: 9999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.42);
+      border: none;
+      transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+    }
+    html[data-theme="dark"] .expiry-unit-pill {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+    .expiry-unit-pill.is-active,
+    html[data-theme="dark"] .expiry-unit-pill.is-active {
+      color: var(--accent-ink);
+      background: var(--accent);
+      box-shadow: 0 4px 10px -4px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    #expiry-duration-controls.is-disabled {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    /* ========== 分类卡片拖拽排序样式 ========== */
+    .cat-drag-item {
+      position: relative;
+      transition: transform 0.14s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+    }
+    .cat-drag-handle {
+      width: 28px;
+      height: 36px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 10px;
+      color: var(--muted);
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .cat-drag-handle:active {
+      cursor: grabbing;
+      color: var(--accent-deep);
+    }
+    .cat-drag-item.is-dragging {
+      z-index: 20;
+      opacity: 0.94;
+      cursor: grabbing;
+      transition: none;
+      background: rgba(255, 255, 255, 0.72);
+      box-shadow: 0 14px 28px -8px rgba(84, 50, 26, 0.24);
+    }
+    html[data-theme="dark"] .cat-drag-item.is-dragging {
+      background: rgba(58, 46, 38, 0.86);
+      box-shadow: 0 16px 32px -8px rgba(0, 0, 0, 0.62);
+    }
+    body.cat-dragging-lock {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* ========== 制作步骤行首关键字高亮（与 iOS RecipesView 对齐） ========== */
+    .step-kw {
+      font-weight: 700;
+    }
+    .step-kw-cyan { color: #0891B2; }
+    .step-kw-blue { color: #2563EB; }
+    .step-kw-orange { color: #EA580C; }
+    .step-kw-amber { color: #D97706; }
+    .step-kw-green { color: #16A34A; }
+    .step-kw-purple { color: #7C3AED; }
+    .step-kw-pink { color: #DB2777; }
+    .step-kw-accent { color: var(--accent-deep); }
+
+    html[data-theme="dark"] .step-kw-cyan { color: #22D3EE; }
+    html[data-theme="dark"] .step-kw-blue { color: #60A5FA; }
+    html[data-theme="dark"] .step-kw-orange { color: #FB923C; }
+    html[data-theme="dark"] .step-kw-amber { color: #FBBF24; }
+    html[data-theme="dark"] .step-kw-green { color: #4ADE80; }
+    html[data-theme="dark"] .step-kw-purple { color: #C084FC; }
+    html[data-theme="dark"] .step-kw-pink { color: #F472B6; }
+
+    /* 配方与备料卡片展开正文（Apple Inset Grouped 风格） */
+    .recipe-card-body {
+      border-top: 1px solid rgba(60, 60, 67, 0.10);
+    }
+    html[data-theme="dark"] .recipe-card-body {
+      border-top-color: rgba(255, 255, 255, 0.10);
+    }
+    .recipe-card-footer {
+      border-top: 1px solid rgba(60, 60, 67, 0.08);
+      padding-top: 12px;
+      margin-top: 2px;
+    }
+    html[data-theme="dark"] .recipe-card-footer {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
+
+    /* 原料配比双列对齐与 Inset Grouped 分隔线（对齐 iOS HIG） */
+    .recipe-ing-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .recipe-ing-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+    }
+    .recipe-ing-row + .recipe-ing-row,
+    .recipe-ing-row + .recipe-ing-plain,
+    .recipe-ing-plain + .recipe-ing-row,
+    .recipe-ing-row + .recipe-ing-tip,
+    .recipe-ing-tip + .recipe-ing-row,
+    .recipe-ing-row + .recipe-block-header,
+    .recipe-block-header + .recipe-ing-row {
+      border-top: 1px solid rgba(60, 60, 67, 0.08);
+    }
+    html[data-theme="dark"] .recipe-ing-row + .recipe-ing-row,
+    html[data-theme="dark"] .recipe-ing-row + .recipe-ing-plain,
+    html[data-theme="dark"] .recipe-ing-plain + .recipe-ing-row,
+    html[data-theme="dark"] .recipe-ing-row + .recipe-ing-tip,
+    html[data-theme="dark"] .recipe-ing-tip + .recipe-ing-row,
+    html[data-theme="dark"] .recipe-ing-row + .recipe-block-header,
+    html[data-theme="dark"] .recipe-block-header + .recipe-ing-row {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
+    .recipe-ing-key {
+      min-width: 56px;
+      flex-shrink: 0;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .recipe-ing-val {
+      flex: 1;
+      min-width: 0;
+      text-align: right;
+      font-size: 13.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
+      color: var(--ink);
+      word-break: break-word;
+    }
+    .recipe-ing-plain {
+      padding: 9px 14px;
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+    .recipe-ing-tip {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 9px 14px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .recipe-ing-tip svg {
+      margin-top: 2px;
+    }
+    .recipe-blocks {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .recipe-block {
+      border-radius: 16px;
+      padding: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .recipe-block-neutral {
+      background: rgba(120, 120, 128, 0.07);
+    }
+    html[data-theme="dark"] .recipe-block-neutral {
+      background: rgba(118, 118, 128, 0.16);
+    }
+    .recipe-block-slush {
+      background: rgba(6, 182, 212, 0.08);
+    }
+    html[data-theme="dark"] .recipe-block-slush {
+      background: rgba(34, 211, 238, 0.12);
+    }
+    .recipe-block-noice {
+      background: rgba(59, 130, 246, 0.08);
+    }
+    html[data-theme="dark"] .recipe-block-noice {
+      background: rgba(96, 165, 250, 0.12);
+    }
+    .recipe-block-hot {
+      background: rgba(249, 115, 22, 0.08);
+    }
+    html[data-theme="dark"] .recipe-block-hot {
+      background: rgba(251, 146, 60, 0.12);
+    }
+    .recipe-block-note {
+      background: rgba(234, 179, 8, 0.10);
+    }
+    html[data-theme="dark"] .recipe-block-note {
+      background: rgba(250, 204, 21, 0.13);
+    }
+    .recipe-block-header {
+      display: flex;
+      align-items: center;
+      padding: 10px 14px 8px;
+    }
+    .recipe-block-header.is-inline-next {
+      padding-top: 10px;
+    }
+
+    /* 制作步骤 Inset Grouped 容器与徽章行 */
+    .recipe-steps-card {
+      border-radius: 16px;
+      overflow: hidden;
+      background: rgba(120, 120, 128, 0.07);
+    }
+    html[data-theme="dark"] .recipe-steps-card {
+      background: rgba(118, 118, 128, 0.16);
+    }
+    .recipe-step-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 14px;
+    }
+    .recipe-step-row + .recipe-step-row {
+      border-top: 1px solid rgba(60, 60, 67, 0.08);
+    }
+    html[data-theme="dark"] .recipe-step-row + .recipe-step-row {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
+    .recipe-step-badge {
+      flex-shrink: 0;
+      white-space: nowrap;
+      font-size: 11.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      padding: 3px 8px;
+      border-radius: 7px;
+      margin-top: 1px;
+      background: rgba(120, 120, 128, 0.14);
+    }
+    .recipe-step-badge.step-kw-cyan { background: rgba(6, 182, 212, 0.14); color: #0891B2; }
+    .recipe-step-badge.step-kw-blue { background: rgba(59, 130, 246, 0.14); color: #2563EB; }
+    .recipe-step-badge.step-kw-orange { background: rgba(249, 115, 22, 0.14); color: #EA580C; }
+    .recipe-step-badge.step-kw-amber { background: rgba(234, 179, 8, 0.16); color: #B45309; }
+    .recipe-step-badge.step-kw-green { background: rgba(22, 163, 74, 0.14); color: #15803D; }
+    .recipe-step-badge.step-kw-purple { background: rgba(124, 58, 237, 0.14); color: #7C3AED; }
+    .recipe-step-badge.step-kw-pink { background: rgba(219, 39, 119, 0.14); color: #BE185D; }
+    .recipe-step-badge.step-kw-accent { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-deep); }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-cyan { background: rgba(34, 211, 238, 0.18); color: #67E8F9; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-blue { background: rgba(96, 165, 250, 0.18); color: #93C5FD; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-orange { background: rgba(251, 146, 60, 0.18); color: #FDBA74; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-amber { background: rgba(250, 204, 21, 0.18); color: #FDE047; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-green { background: rgba(74, 222, 128, 0.18); color: #86EFAC; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-purple { background: rgba(192, 132, 252, 0.18); color: #D8B4FE; }
+    html[data-theme="dark"] .recipe-step-badge.step-kw-pink { background: rgba(244, 114, 182, 0.18); color: #F9A8D4; }
+    .recipe-step-text {
+      flex: 1;
+      min-width: 0;
+      font-size: 13.5px;
+      line-height: 1.58;
+      color: var(--ink);
+      word-break: break-word;
+    }
+    .recipe-block-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .recipe-block-pill.recipe-block-slush {
+      color: #0891B2;
+      background: rgba(6, 182, 212, 0.14);
+    }
+    html[data-theme="dark"] .recipe-block-pill.recipe-block-slush {
+      color: #22D3EE;
+      background: rgba(34, 211, 238, 0.22);
+    }
+    .recipe-block-pill.recipe-block-noice {
+      color: #2563EB;
+      background: rgba(59, 130, 246, 0.14);
+    }
+    html[data-theme="dark"] .recipe-block-pill.recipe-block-noice {
+      color: #60A5FA;
+      background: rgba(96, 165, 250, 0.22);
+    }
+    .recipe-block-pill.recipe-block-hot {
+      color: #EA580C;
+      background: rgba(249, 115, 22, 0.14);
+    }
+    html[data-theme="dark"] .recipe-block-pill.recipe-block-hot {
+      color: #FB923C;
+      background: rgba(251, 146, 60, 0.22);
+    }
+    .recipe-block-pill.recipe-block-note {
+      color: #B45309;
+      background: rgba(234, 179, 8, 0.18);
+    }
+    html[data-theme="dark"] .recipe-block-pill.recipe-block-note {
+      color: #FACC15;
+      background: rgba(250, 204, 21, 0.22);
+    }
+    .recipe-block-pill.recipe-block-neutral {
+      color: var(--accent-deep);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+    html[data-theme="dark"] .recipe-block-pill.recipe-block-neutral {
+      color: var(--accent-deep);
+      background: color-mix(in srgb, var(--accent) 22%, transparent);
+    }
+
+    /* ========== 备料卡片详情排版（与配方页对齐） ========== */
+    .prep-section-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      padding-left: 4px;
+      margin-bottom: 7px;
+      color: var(--accent-deep);
+    }
+    .prep-kv-card {
+      border-radius: 16px;
+      overflow: hidden;
+      padding: 0;
+    }
+    .prep-kv-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+    }
+    .prep-kv-row + .prep-kv-row,
+    .prep-kv-row + .prep-kv-plain,
+    .prep-kv-plain + .prep-kv-row,
+    .prep-kv-plain + .prep-kv-plain {
+      border-top: 1px solid rgba(60, 60, 67, 0.08);
+    }
+    html[data-theme="dark"] .prep-kv-row + .prep-kv-row,
+    html[data-theme="dark"] .prep-kv-row + .prep-kv-plain,
+    html[data-theme="dark"] .prep-kv-plain + .prep-kv-row,
+    html[data-theme="dark"] .prep-kv-plain + .prep-kv-plain {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
+    .prep-kv-key {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+      min-width: 72px;
+      flex-shrink: 0;
+    }
+    .prep-kv-val {
+      font-size: 13.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      color: var(--ink);
+      flex: 1;
+      min-width: 0;
+      word-break: break-word;
+    }
+    .prep-kv-plain {
+      padding: 9px 14px;
+      font-size: 13.5px;
+      color: var(--ink);
+      line-height: 1.5;
+    }
+
+    /* ========== 门店与账号弹窗（Apple Account 风格） ========== */
+    .account-hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 6px 0 8px;
+    }
+    .account-avatar-btn {
+      position: relative;
+      width: 92px;
+      height: 92px;
+      border-radius: 9999px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    .account-avatar-lg {
+      width: 92px;
+      height: 92px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 36px;
+      font-weight: 700;
+      color: var(--accent-ink);
+      overflow: hidden;
+      box-shadow: 0 12px 26px -10px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .account-avatar-cam-badge {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 2px solid var(--bg-base);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+    }
+    .account-group-card {
+      border-radius: 20px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.42);
+      border: 1px solid rgba(92, 56, 30, 0.08);
+    }
+    html[data-theme="dark"] .account-group-card {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: rgba(255, 255, 255, 0.09);
+    }
+    .account-group-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      min-height: 52px;
+    }
+    .account-group-row + .account-group-row {
+      border-top: 1px solid var(--divider);
+    }
+    .account-row-label-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .account-row-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #FFFFFF;
+      flex-shrink: 0;
+    }
+    .account-row-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      outline: none;
+      background: transparent;
+      text-align: right;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 500;
+      padding: 6px 0;
+    }
+    .account-row-input::placeholder {
+      color: var(--muted);
+    }
+    .account-row-select-wrap {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .account-row-select-wrap .select-shell {
+      width: auto;
+      min-width: 110px;
+      height: 36px;
+      min-height: 36px;
+      padding: 0 8px 0 10px;
+      border-radius: 12px;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+    }
+    .account-row-select-wrap .select-shell-label {
+      text-align: right;
+      font-weight: 500;
+    }
+    .account-logout-link {
+      width: 100%;
+      padding: 11px 16px;
+      border-radius: 9999px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #DC2626;
+      background: transparent;
+      border: none;
+      text-align: center;
+    }
+    html[data-theme="dark"] .account-logout-link {
+      color: #F87171;
+    }
+
+    /* ========== 效期表单 · 备料联想下拉列表 ========== */
+    .expiry-sop-suggestions {
+      margin-top: 6px;
+      border-radius: 16px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(92, 56, 30, 0.10);
+      box-shadow: 0 12px 24px -10px rgba(84, 50, 26, 0.18);
+    }
+    html[data-theme="dark"] .expiry-sop-suggestions {
+      background: rgba(38, 32, 28, 0.94);
+      border-color: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 14px 28px -10px rgba(0, 0, 0, 0.52);
+    }
+    .expiry-sop-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      text-align: left;
+      background: transparent;
+      border: none;
+    }
+    .expiry-sop-item + .expiry-sop-item {
+      border-top: 1px solid var(--divider);
+    }
+    .expiry-sop-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .expiry-sop-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    /* ========== 仓库盘点模式 ========== */
+    .stocktake-summary-card,
+    .stocktake-span-full,
+    #stocktake-list-container {
+      grid-column: 1 / -1;
+    }
+    .stocktake-row {
+      min-height: 76px;
+    }
+    .stocktake-input {
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .stocktake-input:focus {
+      border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+    .stocktake-input.is-diff-gain {
+      border-color: rgba(16, 185, 129, 0.55);
+      background-color: rgba(16, 185, 129, 0.10);
+    }
+    .stocktake-input.is-diff-loss {
+      border-color: rgba(239, 68, 68, 0.55);
+      background-color: rgba(239, 68, 68, 0.10);
+    }
+    .stocktake-input.is-diff-ok {
+      border-color: rgba(16, 185, 129, 0.32);
+    }
+    .stocktake-submit-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    /* ========== 只读成员模式（viewer）：隐藏写入入口并禁用库存直改 ========== */
+    body.is-readonly-mode #add-btn,
+    body.is-readonly-mode [data-action="edit-recipe"],
+    body.is-readonly-mode [data-action="delete-recipe"],
+    body.is-readonly-mode [data-action="edit-kb"],
+    body.is-readonly-mode [data-action="delete-kb"],
+    body.is-readonly-mode [data-action="edit-inventory"],
+    body.is-readonly-mode [data-action="edit-expiry"],
+    body.is-readonly-mode [data-action="dec-stock"],
+    body.is-readonly-mode [data-action="inc-stock"],
+    body.is-readonly-mode [data-action="start-stocktake"],
+    body.is-readonly-mode [data-action="resume-stocktake-draft"],
+    body.is-readonly-mode [data-action="discard-stocktake-draft"],
+    body.is-readonly-mode [data-action="remove-batch"],
+    body.is-readonly-mode [data-action="ai-confirm-expiry-draft"],
+    body.is-readonly-mode [data-action="ai-confirm-stock-draft"],
+    body.is-readonly-mode [data-action="ai-confirm-recipe-draft"],
+    body.is-readonly-mode [data-action="__readonly_hidden_placeholder"] {
+      display: none !important;
+    }
+    body.is-readonly-mode [data-action="edit-stock-qty"] {
+      pointer-events: none;
+      opacity: 0.92;
+    }
+
+    /* ========== Safari 自动填充背景修正（消除深色模式亮黄底色） ========== */
+    .glass-input:-webkit-autofill,
+    .glass-input:-webkit-autofill:hover,
+    .glass-input:-webkit-autofill:focus,
+    .glass-input:-webkit-autofill:active {
+      -webkit-text-fill-color: var(--ink) !important;
+      caret-color: var(--ink);
+      -webkit-box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.72) inset !important;
+      box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.72) inset !important;
+      transition: background-color 99999s ease-in-out 0s;
+    }
+    html[data-theme="dark"] .glass-input:-webkit-autofill,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:hover,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:focus,
+    html[data-theme="dark"] .glass-input:-webkit-autofill:active {
+      -webkit-text-fill-color: #F5F5F7 !important;
+      caret-color: #F5F5F7;
+      -webkit-box-shadow: 0 0 0 1000px #2C2C2E inset !important;
+      box-shadow: 0 0 0 1000px #2C2C2E inset !important;
+      transition: background-color 99999s ease-in-out 0s;
+    }
+
+    /* ========== 离线提示图标（收敛至「我的」账号卡片内，不遮挡各页面顶栏） ========== */
+    .cloud-offline-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #D97706;
+      background: rgba(245, 158, 11, 0.14);
+    }
+    html[data-theme="dark"] .cloud-offline-icon-btn {
+      color: #FCD34D;
+      background: rgba(245, 158, 11, 0.22);
+    }
+    .cloud-offline-banner {
+      display: none !important;
+    }
+
+    /* ========== 启动全屏登录墙（Liquid Glass Launch Login Gate） ========== */
+    body.is-auth-gate-open {
+      overflow: hidden;
+    }
+    .auth-gate-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: max(20px, env(safe-area-inset-top, 0px)) 20px max(24px, env(safe-area-inset-bottom, 0px));
+      background: radial-gradient(circle at 20% 10%, rgba(244, 162, 97, 0.22), transparent 55%),
+                  radial-gradient(circle at 85% 90%, rgba(130, 192, 174, 0.18), transparent 55%),
+                  var(--bg-base);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .auth-gate-card {
+      width: 100%;
+      max-width: 390px;
+      border-radius: 28px;
+      padding: 26px 22px 22px;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.46) 100%);
+      backdrop-filter: blur(28px) saturate(185%);
+      -webkit-backdrop-filter: blur(28px) saturate(185%);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      box-shadow: 0 24px 60px -18px rgba(74, 44, 22, 0.22);
+    }
+    html[data-theme="dark"] .auth-gate-card {
+      background: rgba(28, 28, 30, 0.88);
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.72);
+    }
+    .auth-gate-brand-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 12px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      box-shadow: 0 12px 24px -8px color-mix(in srgb, var(--accent) 48%, transparent);
+    }
+    .auth-gate-card input.glass-input {
+      box-sizing: border-box;
+      width: 100%;
+      height: 44px;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 16px;
+      font-size: 14px;
+    }
+    .auth-gate-skip-btn {
+      margin-top: 16px;
+      background: transparent;
+      border: none;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
+
+
+    [data-batch-item]:not(.is-expanded) {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    /* ========== 第 4 期：手机端字号阶梯对齐 iOS（桌面多列保持原密度） ==========
+       映射：caption 12 / footnote 13 / subheadline 15 / body·headline 17 / title3 20 */
+    @media (max-width: 767px) {
+      [class~="text-[10px]"] { font-size: 11px !important; }
+      [class~="text-[10.5px]"] { font-size: 11px !important; }
+      [class~="text-[11px]"] { font-size: var(--fs-caption) !important; }
+      [class~="text-[11.5px]"] { font-size: var(--fs-caption) !important; }
+      [class~="text-[12px]"] { font-size: var(--fs-footnote) !important; }
+      [class~="text-[12.5px]"] { font-size: var(--fs-footnote) !important; }
+      [class~="text-[13px]"] { font-size: 14px !important; }
+      [class~="text-[13.5px]"] { font-size: var(--fs-subheadline) !important; }
+      [class~="text-[14px]"] { font-size: var(--fs-subheadline) !important; }
+      [class~="text-[14.5px]"] { font-size: var(--fs-subheadline) !important; }
+      [class~="text-[15px]"] { font-size: 16px !important; }
+      [class~="text-[16px]"] { font-size: var(--fs-headline) !important; }
+      [class~="text-[17px]"] { font-size: 19px !important; }
+      [class~="text-[18px]"] { font-size: var(--fs-title3) !important; }
+      /* 底栏标签保持 iOS Tab 档，不随阶梯放大 */
+      .tab-btn [class~="text-[11px]"] { font-size: 11px !important; }
+    }

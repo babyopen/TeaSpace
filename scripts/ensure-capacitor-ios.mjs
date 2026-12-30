@@ -35,3 +35,15 @@ if (fs.existsSync(pbxprojPath)) {
     console.log(`Updated project.pbxproj IPHONEOS_DEPLOYMENT_TARGET to ${MIN_IOS_VERSION}`);
   }
 }
+
+// 同步原生工程的 AppIcon（含深色/着色图标）到 Capacitor iOS 壳工程，覆盖默认占位图标
+const iconSrcDir = path.join(process.cwd(), 'ios-swiftui', 'Resources', 'Assets.xcassets', 'AppIcon.appiconset');
+const assetsDir = path.join(iosDir, 'App', 'App', 'Assets.xcassets');
+const iconDestDir = path.join(assetsDir, 'AppIcon.appiconset');
+if (fs.existsSync(iconSrcDir) && fs.existsSync(assetsDir)) {
+  fs.rmSync(iconDestDir, { recursive: true, force: true });
+  fs.cpSync(iconSrcDir, iconDestDir, { recursive: true, force: true });
+  console.log('Synced iOS AppIcon.appiconset from ios-swiftui/Resources/Assets.xcassets/AppIcon.appiconset to capacitor-ios/App/App/Assets.xcassets/AppIcon.appiconset');
+} else {
+  console.warn(`Warning: Skipping AppIcon sync (src exists: ${fs.existsSync(iconSrcDir)}, assets dir exists: ${fs.existsSync(assetsDir)})`);
+}

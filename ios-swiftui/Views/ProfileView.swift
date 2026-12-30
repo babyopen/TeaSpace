@@ -2,12 +2,81 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+// MARK: - 设置页路由与统一骨架（参考 Coda SettingsView 分层）
+
+enum ProfileSettingsPage: Hashable {
+    case appearance
+    case account
+    case loginSecurity
+    case brandAndStores
+    case members
+    case materialCatalog
+}
+
+extension View {
+    @ViewBuilder
+    func hideTabBarWhenPushed() -> some View {
+        if #available(iOS 18.0, *) {
+            self.toolbarVisibility(.hidden, for: .tabBar)
+        } else {
+            self.toolbar(.hidden, for: .tabBar)
+        }
+    }
+}
+
+struct ProfileSettingsPageForm<Content: View>: View {
+    let hasCustomBg: Bool
+    var hidesTabBar: Bool = false
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if hidesTabBar {
+            List {
+                content
+            }
+            .listStyle(.insetGrouped)
+            .customBackgroundIfNeeded(hasCustomBg)
+            .hideTabBarWhenPushed()
+        } else {
+            List {
+                content
+            }
+            .listStyle(.insetGrouped)
+            .customBackgroundIfNeeded(hasCustomBg)
+        }
+    }
+}
+
+struct ProfileSettingsLink<Status: View>: View {
+    let page: ProfileSettingsPage
+    let icon: String
+    let color: Color
+    let title: LocalizedStringKey
+    @ViewBuilder var status: Status
+
+    var body: some View {
+        NavigationLink(value: page) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 28, height: 28)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                status
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+    }
+}
+
 struct ProfileView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
-    @AppStorage(AppTheme.cardOpacityStorageKey) private var storedCardOpacity: Double = 0
 
-    @State private var showAccountSheet = false
     @State private var showPrinterSheet = false
     @State private var showAISettingsSheet = false
     @State private var activeCategoryDomain: CategoryDomainSheet?
@@ -29,9 +98,6 @@ struct ProfileView: View {
     @State private var showResetConfirm = false
     @State private var showAbout = false
     @State private var showUpdateSheet = false
-    @State private var showMaterialCatalogSheet = false
-    @State private var pickedPhoto: PhotosPickerItem?
-
     private let warnOptions: [(label: String, minutes: Int)] = [
         ("15 分钟", 15),
         ("30 分钟", 30),
@@ -43,14 +109,13 @@ struct ProfileView: View {
         ("24 小时", 1440)
     ]
 
-    private let accentPresets: [(hex: String, color: Color, label: String)] = [
-        (hex: "", color: Color(red: 0.000, green: 0.478, blue: 1.000), label: "默认蓝"),
-        (hex: "#C86D2D", color: Color(red: 0.784, green: 0.427, blue: 0.176), label: "琥珀橙"),
-        (hex: "#2F7D5B", color: Color(red: 0.184, green: 0.490, blue: 0.357), label: "茶韵青"),
-        (hex: "#C2416C", color: Color(red: 0.761, green: 0.255, blue: 0.424), label: "洛神粉"),
-        (hex: "#6D4CC2", color: Color(red: 0.427, green: 0.298, blue: 0.761), label: "香芋紫"),
-        (hex: "#4A433D", color: Color(red: 0.290, green: 0.263, blue: 0.239), label: "焙茶灰")
-    ]
+    private var themeModeLabel: String {
+        switch store.state.settings.themeMode {
+        case "light": return "浅色"
+        case "dark": return "深色"
+        default: return "自动"
+        }
+    }
 
     private var signedInAccountRow: some View {
         let userName = store.state.account.userName.isEmpty
@@ -61,20 +126,19 @@ struct ProfileView: View {
         let accountText = store.cloudUser?.username
             ?? (store.state.account.phone.isEmpty ? "未绑定" : store.state.account.phone)
         let brandColor = AppTheme.brand(for: scheme)
+        let showStoreInSubtitle = store.availableCloudStores.count <= 1 && !store.currentCloudStoreName.isEmpty
 
         return HStack(spacing: 12) {
-            Button {
-                showAccountSheet = true
-            } label: {
-                HStack(spacing: 14) {
+            NavigationLink(value: ProfileSettingsPage.account) {
+                HStack(spacing: 12) {
                     AccountAvatarView(
                         avatarRaw: store.state.account.avatar,
                         fallbackName: store.state.account.userName,
-                        size: 56
+                        size: 52
                     )
 
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Text(userName)
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(.primary)
@@ -82,34 +146,25 @@ struct ProfileView: View {
                             Text(roleLabel)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(brandColor)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(brandColor.opacity(0.14), in: Capsule())
                         }
-                        Text("当前门店：\(store.currentCloudStoreName)")
+                        Text(showStoreInSubtitle ? "\(store.currentCloudStoreName) · \(accountText)" : accountText)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Text("账号：\(accountText)")
-                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
+
+                    if let offlineMsg = store.cloudOfflineBanner {
+                        offlineBadgeButton(offlineMsg)
+                    }
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
-            if let offlineMsg = store.cloudOfflineBanner {
-                offlineBadgeButton(offlineMsg)
-            }
-
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     private func offlineBadgeButton(_ offlineMsg: String) -> some View {
@@ -208,62 +263,156 @@ struct ProfileView: View {
         .adaptiveRowBackground(hasCustomBg)
     }
 
+    private func cloudSyncRow() -> some View {
+        let lastSync = formatShortSyncTime(store.cloudConfig.lastSyncAt)
+        let hasConflict = (store.cloudConfig.conflictVersion ?? 0) > 0
+        let pending = store.cloudConfig.hasPendingPush ? " · 待同步" : ""
+        let subtitle = hasConflict
+            ? "云端版本冲突 · 点击处理"
+            : "\(lastSync.isEmpty ? "尚未同步" : "上次 \(lastSync)")\(pending)"
+
+        return HStack(spacing: 12) {
+            Button {
+                if hasConflict {
+                    Task {
+                        if await store.cloudManualSync() > 0 {
+                            store.refreshCloudConflictSummary()
+                            showSyncConflictAlert = true
+                        }
+                    }
+                } else {
+                    let detail = lastSync.isEmpty ? "尚未完成首次同步" : "上次同步：\(store.cloudConfig.lastSyncAt)"
+                    store.showToast(detail)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    rowIcon(hasConflict ? "exclamationmark.icloud" : "arrow.triangle.2.circlepath.icloud", color: hasConflict ? .red : .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("云同步")
+                            .foregroundStyle(.primary)
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(
+                                hasConflict
+                                    ? Color(.systemRed)
+                                    : (store.cloudConfig.hasPendingPush ? AppTheme.statusWarning(for: scheme) : .secondary)
+                            )
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                Button {
+                    Task {
+                        if await store.cloudManualSync() > 0 {
+                            showSyncConflictAlert = true
+                        }
+                    }
+                } label: {
+                    if store.cloudSyncBusy {
+                        ProgressView()
+                            .scaleEffect(0.8)
+                            .frame(width: 44, height: 28)
+                    } else {
+                        Text("同步")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .softActionPill(tint: AppTheme.brand(for: scheme))
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.cloudSyncBusy)
+
+                Menu {
+                    Button {
+                        Task { _ = await store.cloudIncrementalPull() }
+                    } label: {
+                        Label("拉取云端增量", systemImage: "icloud.and.arrow.down")
+                    }
+                    if !store.isCloudReadOnly {
+                        Button {
+                            Task {
+                                let r = await store.cloudIncrementalPush()
+                                if r.conflictCount > 0 {
+                                    showSyncConflictAlert = true
+                                }
+                            }
+                        } label: {
+                            Label("推送本地变更", systemImage: "icloud.and.arrow.up")
+                        }
+                        Toggle(
+                            "自动推送（2 秒防抖）",
+                            isOn: Binding(
+                                get: { store.cloudConfig.autoSync },
+                                set: { enabled in
+                                    var cfg = store.cloudConfig
+                                    cfg.autoSync = enabled
+                                    store.saveCloudConfig(cfg)
+                                }
+                            )
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18, weight: .regular))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle().inset(by: -8))
+                }
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+                .accessibilityLabel("更多同步选项")
+            }
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+    }
+
     var body: some View {
         let hasCustomBg = !store.state.settings.customBg.isEmpty
         let isReadOnlyLocked = store.isCloudSignedIn && !store.isCloudOwner
+        let printerReady = !store.state.settings.printer.sn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let aiReady = store.state.settings.ai.enabled && !store.state.settings.ai.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let webdavCfg = store.loadWebDAVConfig().config
+        let webdavReady = !webdavCfg.serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !webdavCfg.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         NavigationStack {
-            List {
-                // 账号卡片
+            ProfileSettingsPageForm(hasCustomBg: hasCustomBg) {
                 accountSection(hasCustomBg: hasCustomBg)
 
-                // 门店数据概览
+                // 数据概览
                 Section {
                     HStack(spacing: 0) {
-                        statColumn(label: "配方数", value: store.state.recipes.count)
+                        statColumn(label: "配方", value: store.state.recipes.count)
                         Divider()
-                            .frame(height: 30)
-                        statColumn(label: "原料种数", value: store.state.inventory.count)
+                            .frame(height: 28)
+                        statColumn(label: "原料", value: store.state.inventory.count)
                         Divider()
-                            .frame(height: 30)
-                        statColumn(label: "效期批次", value: store.state.batches.count)
+                            .frame(height: 28)
+                        statColumn(label: "效期", value: store.state.batches.count)
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
-                // 常规与外观
+                // 偏好设置（复杂外观控件收进二级页，保持首屏清爽）
                 Section {
-                    LabeledContent {
-                        Picker("", selection: Binding(
-                            get: { store.state.settings.themeMode },
-                            set: { newMode in
-                                let prevSuppress = store.suppressCloudAutoPush
-                                store.suppressCloudAutoPush = true
-                                store.state.settings.themeMode = newMode
-                                store.suppressCloudAutoPush = prevSuppress
-                            }
-                        )) {
-                            Text("自动").tag("auto")
-                            Text("浅色").tag("light")
-                            Text("深色").tag("dark")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 156)
-                        .onChange(of: store.state.settings.themeMode) { _, newMode in
-                            if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
-                                store.markUserSyncPending("themeMode")
-                                Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            rowIcon("paintbrush", color: .blue)
-                            Text("外观主题")
-                        }
+                    ProfileSettingsLink(
+                        page: .appearance,
+                        icon: "paintbrush",
+                        color: .blue,
+                        title: "外观与主题"
+                    ) {
+                        Text(themeModeLabel)
+                            .font(.subheadline)
                     }
-                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
 
                     Picker(selection: $store.state.settings.expiryWarningMinutes) {
                         ForEach(warnOptions, id: \.minutes) { opt in
@@ -277,179 +426,65 @@ struct ProfileView: View {
                     }
                     .pickerStyle(.menu)
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
-
-                    HStack(spacing: 12) {
-                        PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                            HStack(spacing: 12) {
-                                rowIcon("photo", color: .indigo)
-                                Text("更换背景照片")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 4)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if !store.state.settings.customBg.isEmpty {
-                            Button("恢复默认") {
-                                store.clearCustomBackground()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
-
-                    if hasCustomBg {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
-                                rowIcon("circle.lefthalf.filled", color: .cyan)
-                                Text("卡片背景不透明度")
-                                Spacer(minLength: 4)
-                                Text("\(Int(round(AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) * 100)))%")
-                                    .font(.caption.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                if storedCardOpacity >= 0.40 {
-                                    Button("默认") {
-                                        storedCardOpacity = 0
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .buttonStyle(.borderless)
-                                }
-                            }
-                            Slider(
-                                value: Binding(
-                                    get: { AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) },
-                                    set: { storedCardOpacity = $0 }
-                                ),
-                                in: 0.45...0.95,
-                                step: 0.05
-                            )
-                            .padding(.leading, 40)
-                        }
-                        .padding(.vertical, 2)
-                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            rowIcon("paintpalette", color: .pink)
-                            Text("自定义主题色")
-                            Spacer(minLength: 4)
-                            if !store.state.settings.accentColor.isEmpty {
-                                Button("恢复默认") {
-                                    store.suppressCloudAutoPush = true
-                                    store.state.settings.accentColor = ""
-                                    store.suppressCloudAutoPush = false
-                                    store.showToast("已恢复默认主题色")
-                                    if store.isCloudSignedIn {
-                                        store.markUserSyncPending("accentColor")
-                                        Task { _ = await store.cloudUpdateUserPrefs(accentColor: "") }
-                                    }
-                                }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.borderless)
-                            }
-                            ColorPicker(
-                                "",
-                                selection: Binding(
-                                    get: { AppTheme.brand(for: scheme) },
-                                    set: { newColor in
-                                        let hex = newColor.toHexString
-                                        if !hex.isEmpty {
-                                            store.suppressCloudAutoPush = true
-                                            store.state.settings.accentColor = hex
-                                            store.suppressCloudAutoPush = false
-                                            if store.isCloudSignedIn {
-                                                store.markUserSyncPending("accentColor")
-                                                Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
-                                            }
-                                        }
-                                    }
-                                ),
-                                supportsOpacity: false
-                            )
-                            .labelsHidden()
-                        }
-
-                        HStack(spacing: 12) {
-                            ForEach(accentPresets, id: \.hex) { preset in
-                                let isSelected = AppTheme.sanitizeHex(store.state.settings.accentColor) == preset.hex
-                                Button {
-                                    store.suppressCloudAutoPush = true
-                                    store.state.settings.accentColor = preset.hex
-                                    store.suppressCloudAutoPush = false
-                                    store.showToast(preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
-                                    if store.isCloudSignedIn {
-                                        store.markUserSyncPending("accentColor")
-                                        Task { _ = await store.cloudUpdateUserPrefs(accentColor: preset.hex) }
-                                    }
-                                } label: {
-                                    Circle()
-                                        .fill(preset.color)
-                                        .frame(width: 24, height: 24)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(
-                                                    scheme == .dark ? Color.white : Color.primary.opacity(0.65),
-                                                    lineWidth: isSelected ? 2 : 0
-                                                )
-                                        )
-                                        .overlay(
-                                            Circle()
-                                                .stroke(preset.color.opacity(0.65), lineWidth: isSelected ? 2 : 0)
-                                                .padding(-3)
-                                        )
-                                        .contentShape(Circle().inset(by: -6))
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel(preset.label)
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                            }
-                            Spacer()
-                        }
-                        .padding(.leading, 40)
-                    }
-                    .padding(.vertical, 2)
-                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
                 } header: {
-                    AdaptiveSectionHeader(title: "常规与外观", hasCustomBg: hasCustomBg)
+                    AdaptiveSectionHeader(title: "偏好设置", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
-                // 分类设置
+                // 门店与分类
                 Section {
-                    menuRow(icon: "book.closed", color: .brown, title: "配方设置 · 分类管理") {
+                    if store.isCloudSignedIn {
+                        ProfileSettingsLink(
+                            page: .brandAndStores,
+                            icon: "building.2",
+                            color: .blue,
+                            title: "品牌与门店"
+                        ) {
+                            Text("\(store.cloudStores.count) 家门店")
+                                .font(.subheadline)
+                        }
+                    }
+                    menuRow(icon: "book.closed", color: .brown, title: "配方分类") {
                         activeCategoryDomain = CategoryDomainSheet(domain: .recipe, title: "配方分类管理")
                     }
-                    menuRow(icon: "shippingbox", color: .teal, title: "仓库设置 · 分类管理") {
+                    menuRow(icon: "shippingbox", color: .teal, title: "仓库分类") {
                         activeCategoryDomain = CategoryDomainSheet(domain: .inventory, title: "仓库分类管理")
                     }
-                    menuRow(icon: "tray.full", color: .indigo, title: "备料设置 · 分类管理") {
+                    menuRow(icon: "tray.full", color: .indigo, title: "备料分类") {
                         activeCategoryDomain = CategoryDomainSheet(domain: .prep, title: "备料分类管理")
                     }
                     if store.isCloudSignedIn && store.hasCloudPermission("brandSettingsWrite") {
-                        menuRow(
+                        ProfileSettingsLink(
+                            page: .materialCatalog,
                             icon: "shippingbox.and.arrow.backward",
                             color: .cyan,
-                            title: "总部物料库",
-                            subtitle: "已维护 \((store.state.materialCatalog ?? []).count) 项 · 修改对全店生效"
+                            title: "总部物料库"
                         ) {
-                            showMaterialCatalogSheet = true
+                            Text("\((store.state.materialCatalog ?? []).count) 项")
+                                .font(.subheadline)
                         }
                     }
                 } header: {
-                    AdaptiveSectionHeader(title: "分类设置", hasCustomBg: hasCustomBg)
+                    AdaptiveSectionHeader(title: "门店与分类", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
                 // 打印与 AI
                 Section {
-                    menuRow(icon: "printer", color: .blue, title: "飞鹅云标签打印") {
+                    menuRow(
+                        icon: "printer",
+                        color: .blue,
+                        title: "飞鹅云标签打印",
+                        trailingValue: printerReady ? "已配置" : "未配置"
+                    ) {
                         showPrinterSheet = true
                     }
-                    menuRow(icon: "sparkles", color: .purple, title: "AI 助手与模型") {
+                    menuRow(
+                        icon: "sparkles",
+                        color: .purple,
+                        title: "AI 助手与模型",
+                        trailingValue: aiReady ? "已开启" : "未配置"
+                    ) {
                         showAISettingsSheet = true
                     }
                 } header: {
@@ -457,129 +492,18 @@ struct ProfileView: View {
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
-                // 数据管理
+                // 数据与备份
                 Section {
                     if store.isCloudSignedIn {
-                        let lastSync = formatShortSyncTime(store.cloudConfig.lastSyncAt)
-                        let hasConflict = (store.cloudConfig.conflictVersion ?? 0) > 0
-                        let pending = store.cloudConfig.hasPendingPush ? " · 待同步" : ""
-                        let verLabel = "品牌v\(store.cloudConfig.brandRev ?? 0) · 门店v\(store.cloudConfig.storeRev ?? store.cloudConfig.dataVersion)"
-                        let subtitle = hasConflict
-                            ? "云端版本冲突 · 点击处理"
-                            : "\(verLabel) · \(lastSync.isEmpty ? "尚未同步" : lastSync)\(pending)"
-
-                        HStack(spacing: 12) {
-                            Button {
-                                if hasConflict {
-                                    // 先手动同步一次：存量 settings 缺基线冲突会自动自愈清零，
-                                    // 仍有真并发冲突才弹窗处理
-                                    Task {
-                                        if await store.cloudManualSync() > 0 {
-                                            store.refreshCloudConflictSummary()
-                                            showSyncConflictAlert = true
-                                        }
-                                    }
-                                } else {
-                                    let detail = lastSync.isEmpty ? "尚未完成首次同步" : "上次同步：\(store.cloudConfig.lastSyncAt)"
-                                    store.showToast(detail)
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    rowIcon(hasConflict ? "exclamationmark.icloud" : "arrow.triangle.2.circlepath.icloud", color: hasConflict ? .red : .orange)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("云同步")
-                                            .foregroundStyle(.primary)
-                                        Text(subtitle)
-                                            .font(.caption)
-                                            .foregroundStyle(
-                                                hasConflict
-                                                    ? Color(.systemRed)
-                                                    : (store.cloudConfig.hasPendingPush ? AppTheme.statusWarning(for: scheme) : .secondary)
-                                            )
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.9)
-                                    }
-                                    Spacer(minLength: 4)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            HStack(spacing: 6) {
-                                Button {
-                                    Task {
-                                        if await store.cloudManualSync() > 0 {
-                                            showSyncConflictAlert = true
-                                        }
-                                    }
-                                } label: {
-                                    if store.cloudSyncBusy {
-                                        ProgressView()
-                                            .scaleEffect(0.8)
-                                            .frame(width: 44, height: 28)
-                                    } else {
-                                        Text("同步")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(AppTheme.brand(for: scheme))
-                                            .padding(.horizontal, 12)
-                                            .frame(height: 28)
-                                            .softActionPill(tint: AppTheme.brand(for: scheme))
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(store.cloudSyncBusy)
-
-                                Menu {
-                                    Button {
-                                        Task { _ = await store.cloudIncrementalPull() }
-                                    } label: {
-                                        Label("立即拉取云端增量", systemImage: "icloud.and.arrow.down")
-                                    }
-                                    if !store.isCloudReadOnly {
-                                        Button {
-                                            Task {
-                                                let r = await store.cloudIncrementalPush()
-                                                if r.conflictCount > 0 {
-                                                    showSyncConflictAlert = true
-                                                }
-                                            }
-                                        } label: {
-                                            Label("立即推送本地变更", systemImage: "icloud.and.arrow.up")
-                                        }
-                                        Toggle(
-                                            "自动推送（2 秒防抖）",
-                                            isOn: Binding(
-                                                get: { store.cloudConfig.autoSync },
-                                                set: { enabled in
-                                                    var cfg = store.cloudConfig
-                                                    cfg.autoSync = enabled
-                                                    store.saveCloudConfig(cfg)
-                                                }
-                                            )
-                                        )
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: 18, weight: .regular))
-                                        .symbolRenderingMode(.monochrome)
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 28, height: 28)
-                                        .contentShape(Rectangle().inset(by: -8))
-                                }
-                                .buttonStyle(.borderless)
-                                .tint(.secondary)
-                                .accessibilityLabel("更多同步选项")
-                            }
-                        }
-                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+                        cloudSyncRow()
                     }
 
-                    let webdavLast = store.loadWebDAVConfig().config.lastBackupAt
                     menuRow(
                         icon: "icloud.and.arrow.up",
                         color: .indigo,
                         title: "WebDAV 云备份",
-                        subtitle: webdavLast.isEmpty ? nil : "上次备份：\(webdavLast)"
+                        subtitle: webdavCfg.lastBackupAt.isEmpty ? nil : "上次备份 \(webdavCfg.lastBackupAt)",
+                        trailingValue: webdavReady ? "已配置" : "未配置"
                     ) {
                         showWebDAVSheet = true
                     }
@@ -588,7 +512,7 @@ struct ProfileView: View {
                         includeCustomBg = false
                         showExportSheet = true
                     }
-                    menuRow(icon: "doc.badge.plus", color: .teal, title: "增量导入数据", isLocked: isReadOnlyLocked) {
+                    menuRow(icon: "doc.badge.plus", color: .teal, title: "增量导入", isLocked: isReadOnlyLocked) {
                         if isReadOnlyLocked {
                             store.showToast("当前为只读成员，无权修改门店数据", isError: true)
                             return
@@ -599,7 +523,7 @@ struct ProfileView: View {
                         importMode = .merge
                         showImporter = true
                     }
-                    menuRow(icon: "square.and.arrow.down", color: .indigo, title: "恢复数据备份（覆盖）", isLocked: isReadOnlyLocked) {
+                    menuRow(icon: "square.and.arrow.down", color: .indigo, title: "覆盖恢复备份", isLocked: isReadOnlyLocked) {
                         if isReadOnlyLocked {
                             store.showToast("当前为只读成员，无权修改门店数据", isError: true)
                             return
@@ -611,11 +535,24 @@ struct ProfileView: View {
                         showImporter = true
                     }
                 } header: {
-                    AdaptiveSectionHeader(title: "数据管理", hasCustomBg: hasCustomBg)
+                    AdaptiveSectionHeader(title: "数据与备份", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
-                // 危险操作（独立分组 + 原生页脚说明）
+                // 关于
+                Section {
+                    menuRow(icon: "arrow.triangle.2.circlepath", color: .mint, title: "检查新版本") {
+                        showUpdateSheet = true
+                    }
+                    menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
+                        showAbout = true
+                    }
+                } header: {
+                    AdaptiveSectionHeader(title: "关于", hasCustomBg: hasCustomBg)
+                }
+                .adaptiveRowBackground(hasCustomBg)
+
+                // 危险操作（置底，符合 Apple HIG 惯例）
                 Section {
                     menuRow(icon: "trash", color: .red, title: "清空所有数据", isDestructive: true, isLocked: isReadOnlyLocked) {
                         if isReadOnlyLocked {
@@ -632,37 +569,28 @@ struct ProfileView: View {
                     )
                 }
                 .adaptiveRowBackground(hasCustomBg)
-
-                // 关于
-                Section {
-                    menuRow(icon: "arrow.triangle.2.circlepath", color: .mint, title: "检查新版本") {
-                        showUpdateSheet = true
-                    }
-                    menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
-                        showAbout = true
-                    }
-                } header: {
-                    AdaptiveSectionHeader(title: "关于", hasCustomBg: hasCustomBg)
-                }
-                .adaptiveRowBackground(hasCustomBg)
             }
-            .listStyle(.insetGrouped)
-            .customBackgroundIfNeeded(hasCustomBg)
             .navigationTitle("我的")
-        }
-        .onChange(of: pickedPhoto) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    store.setCustomBackground(data)
+            .navigationDestination(for: ProfileSettingsPage.self) { page in
+                Group {
+                    switch page {
+                    case .appearance:
+                        AppearanceSettingsView()
+                    case .account:
+                        AccountSettingsPage(account: $store.state.account)
+                    case .loginSecurity:
+                        LoginSecuritySettingsPage()
+                    case .brandAndStores:
+                        BrandAndStoresSettingsPage()
+                    case .members:
+                        MembersSettingsPage()
+                    case .materialCatalog:
+                        MaterialCatalogSettingsPage()
+                    }
                 }
-                pickedPhoto = nil
+                .environmentObject(store)
+                .hideTabBarWhenPushed()
             }
-        }
-        .sheet(isPresented: $showAccountSheet) {
-            AccountEditorSheet(account: $store.state.account)
-                .glassSheetStyle()
-                .tint(AppTheme.brand(for: scheme))
         }
         .sheet(isPresented: $showPrinterSheet) {
             PrinterSettingsSheet(printer: $store.state.settings.printer) {
@@ -711,10 +639,6 @@ struct ProfileView: View {
                 .presentationDetents([.medium, .large])
                 .glassSheetStyle()
                 .tint(AppTheme.brand(for: scheme))
-        }
-        .sheet(isPresented: $showMaterialCatalogSheet) {
-            MaterialCatalogManagerSheet()
-                .environmentObject(store)
         }
         .sheet(isPresented: $showUpdateSheet) {
             AppUpdateSheet()
@@ -825,6 +749,7 @@ struct ProfileView: View {
         color: Color,
         title: String,
         subtitle: String? = nil,
+        trailingValue: String? = nil,
         isDestructive: Bool = false,
         isLocked: Bool = false,
         action: @escaping () -> Void
@@ -843,6 +768,12 @@ struct ProfileView: View {
                     }
                 }
                 Spacer(minLength: 4)
+                if let trailingValue, !trailingValue.isEmpty {
+                    Text(trailingValue)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Image(systemName: isLocked ? "lock.fill" : "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -946,8 +877,7 @@ private struct JSONDocumentPicker: UIViewControllerRepresentable {
 
 
 
-private struct MaterialCatalogManagerSheet: View {
-    @Environment(\.dismiss) private var dismiss
+private struct MaterialCatalogSettingsPage: View {
     @EnvironmentObject private var store: ShopStore
 
     @State private var name = ""
@@ -957,6 +887,10 @@ private struct MaterialCatalogManagerSheet: View {
     @State private var shelfLife = ""
     @State private var minQtyText = "3"
     @State private var note = ""
+
+    private var hasCustomBg: Bool {
+        !store.state.settings.customBg.isEmpty
+    }
 
     private var catalog: [MaterialCatalogItem] {
         store.state.materialCatalog ?? []
@@ -968,79 +902,80 @@ private struct MaterialCatalogManagerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Label(store.brandDataEditNotice, systemImage: "building.2")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section("新增总部标准物料") {
-                    TextField("物料名称 *", text: $name)
-                    Picker("分类", selection: $category) {
-                        ForEach(categories, id: \.self) { cat in
-                            Text(cat).tag(cat)
-                        }
-                    }
-                    TextField("单位（如：袋/瓶/盒）", text: $unit)
-                    TextField("规格（选填）", text: $spec)
-                    TextField("保质期（选填）", text: $shelfLife)
-                    HStack {
-                        Text("建议预警值")
-                        Spacer()
-                        TextField("3", text: $minQtyText)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    TextField("备注（选填）", text: $note)
-                    Button {
-                        addItem()
-                    } label: {
-                        Text("添加到总部物料库")
-                            .frame(maxWidth: .infinity)
-                            .fontWeight(.semibold)
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+            Section {
+                Label(store.brandDataEditNotice, systemImage: "building.2")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .adaptiveRowBackground(hasCustomBg)
 
-                Section("已维护物料（\(catalog.count)）") {
-                    if catalog.isEmpty {
-                        Text("暂无标准物料。添加后，各门店可在仓库中一键拉取与导入。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(catalog) { item in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(item.name)
-                                        .font(.body.weight(.semibold))
-                                    Spacer()
-                                    Text(item.category)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(.secondary.opacity(0.14), in: Capsule())
-                                }
-                                Text(metaLine(for: item))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .onDelete(perform: deleteItems)
+            Section {
+                TextField("物料名称 *", text: $name)
+                Picker("分类", selection: $category) {
+                    ForEach(categories, id: \.self) { cat in
+                        Text(cat).tag(cat)
                     }
                 }
-            }
-            .navigationTitle("总部物料库")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                TextField("单位（如：袋/瓶/盒）", text: $unit)
+                TextField("规格（选填）", text: $spec)
+                TextField("保质期（选填）", text: $shelfLife)
+                HStack {
+                    Text("建议预警值")
+                    Spacer()
+                    TextField("3", text: $minQtyText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
                 }
-            }
-            .onAppear {
-                if category.isEmpty {
-                    category = categories.first ?? "小料"
+                TextField("备注（选填）", text: $note)
+                Button {
+                    addItem()
+                } label: {
+                    Text("添加到总部物料库")
+                        .frame(maxWidth: .infinity)
+                        .fontWeight(.semibold)
                 }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                AdaptiveSectionHeader(title: "新增总部标准物料", hasCustomBg: hasCustomBg)
+            }
+            .adaptiveRowBackground(hasCustomBg)
+
+            Section {
+                if catalog.isEmpty {
+                    Text("暂无标准物料。添加后，各门店可在仓库中一键拉取与导入。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(catalog) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(item.name)
+                                    .font(.body.weight(.semibold))
+                                Spacer()
+                                Text(item.category)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(.secondary.opacity(0.14), in: Capsule())
+                            }
+                            Text(metaLine(for: item))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete(perform: deleteItems)
+                }
+            } header: {
+                AdaptiveSectionHeader(title: "已维护物料（\(catalog.count)）", hasCustomBg: hasCustomBg)
+            }
+            .adaptiveRowBackground(hasCustomBg)
+        }
+        .navigationTitle("总部物料库")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if category.isEmpty {
+                category = categories.first ?? "小料"
             }
         }
     }
@@ -1086,5 +1021,194 @@ private struct MaterialCatalogManagerSheet: View {
         store.state.materialCatalog = list
         store.saveNow(triggerCloudPush: true)
         store.showToast("已删除总部物料")
+    }
+}
+
+// MARK: - 外观与主题二级页（纯原生 SwiftUI Inset Grouped Form）
+
+private struct AppearanceSettingsView: View {
+    @EnvironmentObject private var store: ShopStore
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(AppTheme.cardOpacityStorageKey) private var storedCardOpacity: Double = 0
+    @State private var pickedPhoto: PhotosPickerItem?
+
+    private let accentPresets: [(hex: String, color: Color, label: String)] = [
+        (hex: "", color: Color(red: 0.000, green: 0.478, blue: 1.000), label: "默认蓝"),
+        (hex: "#C86D2D", color: Color(red: 0.784, green: 0.427, blue: 0.176), label: "琥珀橙"),
+        (hex: "#2F7D5B", color: Color(red: 0.184, green: 0.490, blue: 0.357), label: "茶韵青"),
+        (hex: "#C2416C", color: Color(red: 0.761, green: 0.255, blue: 0.424), label: "洛神粉"),
+        (hex: "#6D4CC2", color: Color(red: 0.427, green: 0.298, blue: 0.761), label: "香芋紫"),
+        (hex: "#4A433D", color: Color(red: 0.290, green: 0.263, blue: 0.239), label: "焙茶灰")
+    ]
+
+    private var hasCustomBg: Bool {
+        !store.state.settings.customBg.isEmpty
+    }
+
+    var body: some View {
+        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+            Section {
+                Picker("外观模式", selection: Binding(
+                    get: { store.state.settings.themeMode },
+                    set: { newMode in
+                        let prevSuppress = store.suppressCloudAutoPush
+                        store.suppressCloudAutoPush = true
+                        store.state.settings.themeMode = newMode
+                        store.suppressCloudAutoPush = prevSuppress
+                    }
+                )) {
+                    Text("自动").tag("auto")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: store.state.settings.themeMode) { _, newMode in
+                    if store.isCloudSignedIn && !store.isApplyingCloudPull && newMode != (store.cloudUser?.prefs?.themeMode ?? "") {
+                        store.markUserSyncPending("themeMode")
+                        Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
+                    }
+                }
+            } header: {
+                AdaptiveSectionHeader(title: "外观模式", hasCustomBg: hasCustomBg)
+            }
+            .adaptiveRowBackground(hasCustomBg)
+
+            Section {
+                HStack(spacing: 12) {
+                    Text("自定义主题色")
+                    Spacer()
+                    if !store.state.settings.accentColor.isEmpty {
+                        Button("恢复默认") {
+                            applyAccent("", toast: "已恢复默认主题色")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                    }
+                    ColorPicker(
+                        "",
+                        selection: Binding(
+                            get: { AppTheme.brand(for: scheme) },
+                            set: { newColor in
+                                let hex = newColor.toHexString
+                                if !hex.isEmpty {
+                                    applyAccent(hex, toast: nil)
+                                }
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .labelsHidden()
+                }
+
+                HStack(spacing: 14) {
+                    ForEach(accentPresets, id: \.hex) { preset in
+                        let isSelected = AppTheme.sanitizeHex(store.state.settings.accentColor) == preset.hex
+                        Button {
+                            applyAccent(preset.hex, toast: preset.hex.isEmpty ? "已恢复默认主题色" : "已更换主题色")
+                        } label: {
+                            Circle()
+                                .fill(preset.color)
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            scheme == .dark ? Color.white : Color.primary.opacity(0.65),
+                                            lineWidth: isSelected ? 2 : 0
+                                        )
+                                )
+                                .overlay(
+                                    Circle()
+                                        .stroke(preset.color.opacity(0.65), lineWidth: isSelected ? 2 : 0)
+                                        .padding(-3)
+                                )
+                                .contentShape(Circle().inset(by: -6))
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(preset.label)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+            } header: {
+                AdaptiveSectionHeader(title: "主题色", hasCustomBg: hasCustomBg)
+            }
+            .adaptiveRowBackground(hasCustomBg)
+
+            Section {
+                HStack {
+                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                        Label("更换背景照片", systemImage: "photo")
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if hasCustomBg {
+                        Button("恢复默认") {
+                            store.clearCustomBackground()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                if hasCustomBg {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("卡片背景不透明度")
+                            Spacer()
+                            Text("\(Int(round(AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) * 100)))%")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            if storedCardOpacity >= 0.40 {
+                                Button("默认") {
+                                    storedCardOpacity = 0
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme) },
+                                set: { storedCardOpacity = $0 }
+                            ),
+                            in: 0.45...0.95,
+                            step: 0.05
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                AdaptiveSectionHeader(title: "背景照片", hasCustomBg: hasCustomBg)
+            } footer: {
+                Text("仅在使用自定义背景照片时可调节卡片背景不透明度。")
+            }
+            .adaptiveRowBackground(hasCustomBg)
+        }
+        .navigationTitle("外观与主题")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    store.setCustomBackground(data)
+                }
+                pickedPhoto = nil
+            }
+        }
+    }
+
+    private func applyAccent(_ hex: String, toast: String?) {
+        let prevSuppress = store.suppressCloudAutoPush
+        store.suppressCloudAutoPush = true
+        store.state.settings.accentColor = hex
+        store.suppressCloudAutoPush = prevSuppress
+        if let toast { store.showToast(toast) }
+        if store.isCloudSignedIn {
+            store.markUserSyncPending("accentColor")
+            Task { _ = await store.cloudUpdateUserPrefs(accentColor: hex) }
+        }
     }
 }

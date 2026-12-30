@@ -293,6 +293,7 @@ struct AIAssistantView: View {
                                     AppTheme.brand(for: scheme).opacity(canSend ? 1 : 0.42),
                                     in: Circle()
                                 )
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!canSend)
