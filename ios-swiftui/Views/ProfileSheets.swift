@@ -54,7 +54,7 @@ struct ExportBackupSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     Toggle("包含自定义背景图（Base64）", isOn: $includeCustomBg)
                     Toggle("包含飞鹅云打印机密钥（UKEY）", isOn: $includePrinterSecret)
@@ -75,14 +75,14 @@ struct ExportBackupSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("导出 JSON 备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("复制") {
                         UIPasteboard.general.string = cachedJson
                         store.showToast("已复制 JSON 备份")
@@ -237,7 +237,7 @@ struct CategoryManagerSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .environment(\.editMode, $editMode)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -301,7 +301,7 @@ struct PrinterSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     Toggle("启用标签打印", isOn: $printer.enabled)
                         .disabled(!canEditBinding)
@@ -431,7 +431,7 @@ struct PrinterSettingsSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("飞鹅云标签打印")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -515,7 +515,7 @@ struct AppUpdateSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("当前版本") {
                     LabeledContent("Tea Space iOS") {
                         Text("v\(currentVersion)\(currentBuild > 0 ? " (b\(currentBuild))" : "")")
@@ -604,12 +604,12 @@ struct AppUpdateSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("检查新版本")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
             }
             .task {

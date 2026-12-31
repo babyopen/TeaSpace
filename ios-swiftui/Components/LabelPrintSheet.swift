@@ -56,7 +56,7 @@ struct LabelPrintSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("标签预览（\(printer.paperWidth)×\(printer.paperHeight)mm）") {
                     labelPreviewCard
                         .frame(maxWidth: .infinity)
@@ -134,7 +134,7 @@ struct LabelPrintSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("打印标签")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

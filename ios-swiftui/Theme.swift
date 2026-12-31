@@ -578,21 +578,38 @@ struct StatusBadge: View {
 }
 
 
+enum InsetSheetLayout {
+    static let separatorInset: CGFloat = 16
+    static let sectionSpacing: CGFloat = 16
+    static let cardBackground = Color(.secondarySystemGroupedBackground)
+    static let sheetBackground = Color(.systemGroupedBackground)
+}
+
 extension View {
     func glassSheetStyle() -> some View {
         self
             .presentationDragIndicator(.visible)
-            .presentationBackground(Color(.systemGroupedBackground))
+            .presentationBackground(InsetSheetLayout.sheetBackground)
     }
 
     func glassSheetRowBackground() -> some View {
-        listRowBackground(GlassSheetRowBackground())
+        self
+            .listRowBackground(GlassSheetRowBackground())
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + InsetSheetLayout.separatorInset }
+            .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - InsetSheetLayout.separatorInset }
+    }
+
+    func insetGroupedSheetList() -> some View {
+        self
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(InsetSheetLayout.sectionSpacing)
+            .scrollContentBackground(.hidden)
     }
 }
 
 struct GlassSheetRowBackground: View {
     var body: some View {
         Rectangle()
-            .fill(Color(.secondarySystemGroupedBackground))
+            .fill(InsetSheetLayout.cardBackground)
     }
 }

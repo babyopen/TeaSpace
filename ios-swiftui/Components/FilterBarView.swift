@@ -294,7 +294,7 @@ struct BatchMoveCategorySheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

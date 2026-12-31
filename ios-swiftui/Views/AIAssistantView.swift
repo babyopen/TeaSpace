@@ -960,7 +960,7 @@ struct AISettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("回复模式") {
                     Picker("回复模式", selection: Binding(
                         get: { (ai.replyMode == "local" || ai.replyMode == "cloud") ? ai.replyMode : "auto" },
@@ -1008,7 +1008,7 @@ struct AISettingsSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("AI 助手与模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1065,7 +1065,7 @@ private struct AIRecipeCategoryPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     Text("未能自动识别「\(recipeName)」所属分类，请选择已有分类或新建分类后入库。")
                         .font(.subheadline)
@@ -1113,7 +1113,7 @@ private struct AIRecipeCategoryPickerSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("选择配方分类")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

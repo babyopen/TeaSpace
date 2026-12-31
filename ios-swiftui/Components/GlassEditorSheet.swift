@@ -20,7 +20,7 @@ struct GlassEditorSheet<Content: View>: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 content()
 
                 if let deleteTitle, onDelete != nil {
@@ -32,7 +32,7 @@ struct GlassEditorSheet<Content: View>: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

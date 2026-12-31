@@ -23,7 +23,7 @@ struct WebDAVSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("服务器配置（密码存储于 Keychain）") {
                     TextField("https://dav.jianguoyun.com/dav/", text: $config.serverUrl)
                         .textInputAutocapitalization(.never)
@@ -258,7 +258,7 @@ struct WebDAVSettingsSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("WebDAV 云备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -447,7 +447,7 @@ struct CloudCreateMemberSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("所属门店") {
                     if store.isCloudBrandOwner && store.cloudStores.count > 1 {
                         Picker("门店", selection: $selectedStoreId) {
@@ -487,7 +487,7 @@ struct CloudCreateMemberSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("新增成员")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -554,7 +554,7 @@ struct CloudMemberPermissionsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     HStack {
                         Text(member.displayName)
@@ -601,7 +601,7 @@ struct CloudMemberPermissionsSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("配置成员权限")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -670,7 +670,7 @@ struct CloudCreateStoreSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     TextField("新门店名称（如：静安寺店）", text: $storeName)
                 } header: {
@@ -689,7 +689,7 @@ struct CloudCreateStoreSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("新建门店")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -732,7 +732,7 @@ struct CloudTransferBrandOwnerSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     if isLoading {
                         HStack(spacing: 8) {
@@ -770,7 +770,7 @@ struct CloudTransferBrandOwnerSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("转移总账号")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -843,7 +843,7 @@ struct CloudDeleteAccountSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 if store.isCloudBrandOwner {
                     Section("注销方式") {
                         Picker("方式", selection: $mode) {
@@ -883,7 +883,7 @@ struct CloudDeleteAccountSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("注销账号")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -927,7 +927,7 @@ struct CloudChangePasswordSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("修改当前账号密码") {
                     SecureField("原密码", text: $oldPassword)
                     SecureField("新密码（至少 8 位）", text: $newPassword)
@@ -943,7 +943,7 @@ struct CloudChangePasswordSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("修改密码")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -996,7 +996,7 @@ struct CloudBindEmailSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 if let current = currentVerifiedEmail {
                     Section("当前已绑定邮箱") {
                         Text(current)
@@ -1035,7 +1035,7 @@ struct CloudBindEmailSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle(currentVerifiedEmail == nil ? "绑定邮箱" : "更换邮箱")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1087,7 +1087,7 @@ struct CloudAddMembershipSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     TextField("已有账号用户名", text: $username)
                         .textInputAutocapitalization(.never)
@@ -1123,7 +1123,7 @@ struct CloudAddMembershipSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("已有账号加店")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1172,7 +1172,7 @@ struct CloudDeletedStoresSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 if isLoading {
                     Section {
                         HStack(spacing: 8) {
@@ -1223,14 +1223,14 @@ struct CloudDeletedStoresSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("已删除门店")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Task { await load() }
                     } label: {
@@ -1268,7 +1268,7 @@ struct CloudAuditLogsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 if logs.isEmpty && !isLoading {
                     Section {
                         Text(errorMsg.isEmpty ? "暂无审计日志。" : errorMsg)
@@ -1330,14 +1330,14 @@ struct CloudAuditLogsSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("审计日志")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Task { await reload() }
                     } label: {

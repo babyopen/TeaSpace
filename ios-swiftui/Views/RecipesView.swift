@@ -172,7 +172,7 @@ struct HiddenBrandItemsSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .insetGroupedSheetList()
             .navigationTitle("已隐藏的总部条目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

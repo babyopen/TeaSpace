@@ -1084,7 +1084,7 @@ private struct StocktakeSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("仓库盘点")
             .navigationBarTitleDisplayMode(.inline)
