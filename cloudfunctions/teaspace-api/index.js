@@ -1394,6 +1394,13 @@ exports.main = async (event) => {
         return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
       }
 
+      const emailCodeIpKey = `email-code-ip:${getClientIp(event)}`;
+      const emailCodeWindowMs = 15 * 60 * 1000;
+      const emailIpLimit = await checkRateLimit(emailCodeIpKey, 20, emailCodeWindowMs);
+      if (emailIpLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `发送过于频繁，请 ${emailIpLimit.retryAfterSec} 秒后重试` }, 429, httpMode);
+      }
+
       if (purpose === 'bind') {
         const bindAuth = await requireAuth(input.token);
         if (bindAuth.error) {
@@ -1426,6 +1433,8 @@ exports.main = async (event) => {
           return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode);
         }
       }
+
+      await recordRateAttempt(emailCodeIpKey, emailCodeWindowMs);
 
       if (purpose === 'reset' || purpose === 'login') {
         const uRes = await db.collection('users')
