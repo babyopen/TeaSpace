@@ -183,6 +183,9 @@ enum KeychainHelper {
 final class ShopStore: ObservableObject {
     @Published var state: ShopState {
         didSet {
+            if !isApplyingCloudPull {
+                localStateRevision &+= 1
+            }
             if oldValue.settings.accentColor != state.settings.accentColor {
                 AppTheme.customAccentHex = state.settings.accentColor
             }
@@ -249,6 +252,27 @@ final class ShopStore: ObservableObject {
         "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_baseline_v1"
     }
 
+    func cloudBaselinePendingKey(for sid: String? = nil, accountKey: String? = nil) -> String {
+        let storePart = Self.sanitizeStoreId(sid ?? activeStoreId)
+        let rawAccount = accountKey ?? cloudUser?.userId ?? cloudUser?.username ?? cloudUser?.email ?? "default"
+        let trimmed = rawAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountPart = Self.sanitizeStoreId(trimmed.isEmpty ? "default" : trimmed)
+        return "teaspace_account_\(accountPart)_store_\(storePart)_cloud_baseline_pending_v1"
+    }
+
+    var isCloudBaselineCommitPending: Bool {
+        defaults.bool(forKey: cloudBaselinePendingKey())
+    }
+
+    func setCloudBaselineCommitPending(_ pending: Bool, key: String? = nil) {
+        let targetKey = key ?? cloudBaselinePendingKey()
+        if pending {
+            defaults.set(true, forKey: targetKey)
+        } else {
+            defaults.removeObject(forKey: targetKey)
+        }
+    }
+
     func cloudSyncMetaKey(for sid: String? = nil) -> String {
         "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_meta_v1"
     }
@@ -310,6 +334,8 @@ final class ShopStore: ObservableObject {
     @Published var cloudSyncBusy: Bool = false
     @Published var cloudConflictSummary: String = ""
     var cloudSyncGateBusy: Bool = false
+    var localStateRevision: Int = 0
+    var cloudSessionGeneration: Int = 0
     @Published var offlineGuestMode: Bool = false
     @Published var cloudOfflineBanner: String? = nil
     /// guest 离线数据登录后导入提示（不自动合并，用户确认才导入当前店）
@@ -446,7 +472,7 @@ final class ShopStore: ObservableObject {
     // MARK: - 持久化（防抖保存 + Keychain 与背景图按需写入，消除主线程卡顿）
 
     private func scheduleSave() {
-        guard !isBootstrapping else { return }
+        guard !isBootstrapping, !isApplyingCloudPull else { return }
         // 在状态实际变更的当下捕获是否允许触发云端自动推送，
         // 避免 220ms 异步延迟后 isApplyingCloudPull/suppressCloudAutoPush 已被重置导致误标 pendingPush
         let shouldTriggerCloudPush = !isApplyingCloudPull && !suppressCloudAutoPush

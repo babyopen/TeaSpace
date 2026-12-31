@@ -174,11 +174,11 @@ extension ShopStore {
         return cloudRoleLabels[key] ?? (key.isEmpty ? "成员" : key)
     }
 
-    static let brandSettingKeys: Set<String> = [
+    nonisolated static let brandSettingKeys: Set<String> = [
         "recipeCategories", "inventoryCategories", "prepCategories",
         "ingredientSnippets", "stepSnippets"
     ]
-    static let storeSettingKeys: Set<String> = [
+    nonisolated static let storeSettingKeys: Set<String> = [
         "expiryWarningMinutes", "expiryWarningDays",
         "hiddenBrandRecipeIds", "hiddenBrandSopIds",
         "printer"
@@ -186,9 +186,9 @@ extension ShopStore {
     private static let userScopedSettingKeys: Set<String> = [
         "themeMode", "accentColor", "customBg", "ai", "ambientAnim"
     ]
-    static let syncedSettingKeys: Set<String> = brandSettingKeys.union(storeSettingKeys)
+    nonisolated static let syncedSettingKeys: Set<String> = brandSettingKeys.union(storeSettingKeys)
 
-    static let cloudEntityMap: [(key: String, entityType: String, originFilter: String?)] = [
+    nonisolated static let cloudEntityMap: [(key: String, entityType: String, originFilter: String?)] = [
         ("recipes", "recipe", "brand"),
         ("recipes", "storeRecipe", "store"),
         ("sopDocs", "sopDoc", "brand"),
@@ -212,7 +212,7 @@ extension ShopStore {
         "store_settings": "store"
     ]
 
-    static let cloudEntityPermMap: [String: String] = [
+    nonisolated static let cloudEntityPermMap: [String: String] = [
         "recipe": "recipeWrite",
         "sopDoc": "sopWrite",
         "materialCatalog": "brandSettingsWrite",
@@ -469,6 +469,7 @@ extension ShopStore {
 
     func switchToStoreSandbox(storeId: String, initializeEmpty: Bool) {
         let nextSid = Self.sanitizeStoreId(storeId)
+        cloudSessionGeneration &+= 1
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
         userAiPushTask?.cancel()
@@ -584,6 +585,10 @@ extension ShopStore {
             await self.flushPendingUserSyncFields()
             let meRes = await self.cloudRefreshSession()
             if meRes.ok {
+                if self.isCloudBaselineCommitPending {
+                    _ = await self.cloudIncrementalPull(silent: true)
+                    return
+                }
                 let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
                 let hasBaseline = (self.cloudConfig.brandRev ?? 0) > 0 || (self.cloudConfig.storeRev ?? 0) > 0 || (self.cloudConfig.syncRev ?? 0) > 0
                 if !self.isCloudReadOnly && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
@@ -600,6 +605,10 @@ extension ShopStore {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.flushPendingUserSyncFields()
+            if self.isCloudBaselineCommitPending {
+                _ = await self.cloudIncrementalPull(silent: true)
+                return
+            }
             let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
             let hasBaseline = (self.cloudConfig.brandRev ?? 0) > 0 || (self.cloudConfig.storeRev ?? 0) > 0 || (self.cloudConfig.syncRev ?? 0) > 0
             if !self.isCloudReadOnly && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
@@ -1025,6 +1034,7 @@ extension ShopStore {
     }
 
     func clearLocalCloudSessionState() {
+        cloudSessionGeneration &+= 1
         setCloudToken("")
         cloudBrand = nil
         cloudUser = nil
