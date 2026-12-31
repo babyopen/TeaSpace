@@ -95,11 +95,7 @@ struct InventoryView: View {
     }
 
     private func toggleSelection(_ id: String) {
-        if selectedIds.contains(id) {
-            selectedIds.remove(id)
-        } else {
-            selectedIds.insert(id)
-        }
+        selectedIds.toggleMembership(id)
     }
 
     private var filters: [String] {
