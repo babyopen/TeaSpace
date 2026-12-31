@@ -337,23 +337,30 @@ final class ShopStore: ObservableObject {
         let allowLegacyFallback = needsLegacyMigration && initialSid == "guest"
         let loadedData = Self.loadStoredState(for: initialSid, allowLegacy: allowLegacyFallback)
         if var decoded = loadedData {
+            // 落盘副本是否含明文密钥（旧版全局键迁移副本或存量沙盒残留），
+            // 决定下方是否必须立即以脱敏状态重写沙盒键
+            let storedHadPlaintextSecrets = !decoded.settings.printer.ukey.isEmpty
+                || !decoded.settings.ai.apiKey.isEmpty
+            // 密钥是否已确认进入 Keychain 主路径；未确认前不得剥离沙盒/删除旧键，
+            // 否则密钥只剩内存副本，重启即丢
+            var secretsSecured = true
             let pAcc = "feieyun_ukey_\(initialSid)"
             let aAcc = "ai_api_key_\(initialSid)"
             if let secureKey = KeychainHelper.read(account: pAcc), !secureKey.isEmpty {
                 decoded.settings.printer.ukey = secureKey
             } else if needsLegacyMigration, let legacyKey = KeychainHelper.read(account: legacyPrinterUKeyAccount), !legacyKey.isEmpty {
                 decoded.settings.printer.ukey = legacyKey
-                KeychainHelper.save(legacyKey, account: pAcc)
+                if !KeychainHelper.save(legacyKey, account: pAcc) { secretsSecured = false }
             } else if !decoded.settings.printer.ukey.isEmpty {
-                KeychainHelper.save(decoded.settings.printer.ukey, account: pAcc)
+                if !KeychainHelper.save(decoded.settings.printer.ukey, account: pAcc) { secretsSecured = false }
             }
             if let aiKey = KeychainHelper.read(account: aAcc), !aiKey.isEmpty {
                 decoded.settings.ai.apiKey = aiKey
             } else if needsLegacyMigration, let legacyAI = KeychainHelper.read(account: legacyAIApiKeyAccount), !legacyAI.isEmpty {
                 decoded.settings.ai.apiKey = legacyAI
-                KeychainHelper.save(legacyAI, account: aAcc)
+                if !KeychainHelper.save(legacyAI, account: aAcc) { secretsSecured = false }
             } else if !decoded.settings.ai.apiKey.isEmpty {
-                KeychainHelper.save(decoded.settings.ai.apiKey, account: aAcc)
+                if !KeychainHelper.save(decoded.settings.ai.apiKey, account: aAcc) { secretsSecured = false }
             }
             // 读取沙盒独立的 bg.jpg 文件；仅在一次性迁移阶段读取旧版 UserDefaults 背景图，迁移后清理旧键
             if let fileData = Self.readBgData(storeId: initialSid), !fileData.isEmpty {
@@ -376,12 +383,45 @@ final class ShopStore: ObservableObject {
             } else {
                 decoded.settings.customBg = ""
             }
-            if needsLegacyMigration {
-                Self.clearLegacyBgKeys(defaults: defaults)
-                KeychainHelper.save("", account: legacyPrinterUKeyAccount)
-                KeychainHelper.save("", account: legacyAIApiKeyAccount)
-                defaults.set(true, forKey: Self.legacyMigrationDoneKey)
+            // 旧版全局键残留（teaspace_manager_v1 / milktea_manager_v1，可能含明文密钥）：
+            // 本次迁移中，或往次迁移已置完成标记但旧键未删的存量，都在此清理。
+            // 前提是当前门店状态已成功解码（decoded 非空）；解码失败走 else 分支，
+            // 旧键原样保留等待下次重试，绝不先删后迁。
+            let hasLegacyGlobalKeys = defaults.object(forKey: ShopState.storageKey) != nil
+                || ShopState.legacyStorageKeys.contains { defaults.object(forKey: $0) != nil }
+            // init 内立即以脱敏状态同步重写沙盒键（apiKey/ukey 置空，与 saveNow 脱敏路径等价；
+            // customBg 保留原值，init 阶段 bg 文件可能尚未落盘成功，避免把原图写成空 sentinel，
+            // 后续 saveNow 会归一化），不等下一次状态变更触发 saveNow。
+            // 同步写入并回读校验，确认成功后才允许删旧键/置迁移完成标记。
+            var sandboxRewriteOK = true
+            if secretsSecured && (needsLegacyMigration || storedHadPlaintextSecrets || hasLegacyGlobalKeys) {
+                var sanitized = decoded
+                sanitized.settings.printer.ukey = ""
+                sanitized.settings.ai.apiKey = ""
+                let sandboxKey = Self.stateStorageKey(for: initialSid)
+                if let data = try? JSONEncoder().encode(sanitized) {
+                    defaults.set(data, forKey: sandboxKey)
+                    sandboxRewriteOK = defaults.data(forKey: sandboxKey) == data
+                } else {
+                    sandboxRewriteOK = false
+                }
             }
+            if secretsSecured && sandboxRewriteOK {
+                if needsLegacyMigration {
+                    Self.clearLegacyBgKeys(defaults: defaults)
+                    KeychainHelper.save("", account: legacyPrinterUKeyAccount)
+                    KeychainHelper.save("", account: legacyAIApiKeyAccount)
+                    defaults.set(true, forKey: Self.legacyMigrationDoneKey)
+                }
+                if hasLegacyGlobalKeys {
+                    defaults.removeObject(forKey: ShopState.storageKey)
+                    for legacyKey in ShopState.legacyStorageKeys {
+                        defaults.removeObject(forKey: legacyKey)
+                    }
+                }
+            }
+            // secretsSecured / sandboxRewriteOK 任一失败：保留旧键与未完成标记，
+            // 下次启动重新走迁移（沙盒副本未剥离，密钥仍可从落盘副本恢复）
             self.lastSavedUKey = decoded.settings.printer.ukey
             self.lastSavedAIApiKey = decoded.settings.ai.apiKey
             self.lastSavedBg = decoded.settings.customBg

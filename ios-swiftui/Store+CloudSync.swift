@@ -378,8 +378,15 @@ extension ShopStore {
     }
 
     func persistCloudSessionCache() {
-        if let user = cloudUser, let data = try? JSONEncoder().encode(user) {
-            defaults.set(data, forKey: Self.cloudUserCacheKey)
+        if var user = cloudUser {
+            // 脱敏落盘：aiConfig.apiKey 的真值只存 Keychain（state.settings.ai 路径），
+            // 会话缓存写入 UserDefaults 前剥离明文 Key；内存中的 cloudUser 不受影响。
+            user.aiConfig?.apiKey = ""
+            if let data = try? JSONEncoder().encode(user) {
+                defaults.set(data, forKey: Self.cloudUserCacheKey)
+            } else {
+                defaults.removeObject(forKey: Self.cloudUserCacheKey)
+            }
         } else {
             defaults.removeObject(forKey: Self.cloudUserCacheKey)
         }
@@ -400,9 +407,28 @@ extension ShopStore {
         }
     }
 
+    /// 读取会话缓存中的 cloudUser 并剥离 aiConfig.apiKey 明文；
+    /// 存量旧缓存含明文 Key 时立即以脱敏版重写 UserDefaults（编码失败则删除缓存，宁丢缓存不留明文）。
+    /// 仅处理落盘副本，不触碰内存中已有的 cloudUser。
+    @discardableResult
+    func loadSanitizedCachedCloudUser() -> CloudUser? {
+        guard let data = defaults.data(forKey: Self.cloudUserCacheKey),
+              var user = try? JSONDecoder().decode(CloudUser.self, from: data) else {
+            return nil
+        }
+        if let key = user.aiConfig?.apiKey, !key.isEmpty {
+            user.aiConfig?.apiKey = ""
+            if let clean = try? JSONEncoder().encode(user) {
+                defaults.set(clean, forKey: Self.cloudUserCacheKey)
+            } else {
+                defaults.removeObject(forKey: Self.cloudUserCacheKey)
+            }
+        }
+        return user
+    }
+
     func restoreCloudSessionCache() {
-        if let data = defaults.data(forKey: Self.cloudUserCacheKey),
-           let user = try? JSONDecoder().decode(CloudUser.self, from: data) {
+        if let user = loadSanitizedCachedCloudUser() {
             cloudUser = user
         }
         if let data = defaults.data(forKey: Self.cloudStoreCacheKey),
@@ -573,6 +599,8 @@ extension ShopStore {
     }
 
     func bootstrapCloudSession() {
+        // 启动即清理存量会话缓存中的明文 apiKey，不依赖登录态/token 是否存在
+        loadSanitizedCachedCloudUser()
         let cfg = loadCloudConfig()
         cloudConfig = cfg
         refreshCloudConflictSummary()

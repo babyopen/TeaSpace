@@ -84,16 +84,59 @@ const BRAND_SETTING_KEYS = new Set(['recipeCategories', 'inventoryCategories', '
 const STORE_SETTING_KEYS = new Set(['expiryWarningMinutes', 'expiryWarningDays', 'hiddenBrandRecipeIds', 'hiddenBrandSopIds', 'printer']);
 const PRINTER_SETTING_KEYS = new Set(['enabled', 'region', 'sn', 'paperWidth', 'paperHeight', 'direction', 'copies']);
 const SYNC_SECRET_KEYS = new Set(['ukey', 'apiKey', 'password', 'passwordHash', 'passwordSalt', 'token']);
+// 递归敏感键扫描（大小写/下划线/连字符不敏感）：顶层白名单挡不住嵌套在
+// revisions/printer 等子对象里的 apiKey/ukey/password/token，命中整条拒绝。
+const SYNC_SECRET_KEYS_NORMALIZED = new Set([
+  'apikey', 'ukey', 'password', 'passwordhash', 'passwordsalt',
+  'token', 'accesstoken', 'refreshtoken', 'secret', 'clientsecret', 'privatekey'
+]);
 const MAX_SYNC_ITEM_BYTES = 256 * 1024;
 const MAX_SYNC_BATCH_BYTES = 2 * 1024 * 1024;
+
+function findSyncSensitiveKey(value, depth) {
+  if (depth > 32) return '__too_deep__';
+  if (Array.isArray(value)) {
+    for (const v of value) {
+      const hit = findSyncSensitiveKey(v, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (SYNC_SECRET_KEYS_NORMALIZED.has(String(k).toLowerCase().replace(/[_-]/g, ''))) return k;
+      const hit = findSyncSensitiveKey(v, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+// 服务端数值字段校验：字段名按客户端实体实际结构（inventory qty/minQty、
+// batch shelfLifeValue 可为 null、stocktakeLog 计数与 diffs 明细）。
+// 客户端 sanitize 后均为 number，字符串数字严格拒绝；只校验存在的字段。
+const SYNC_NUMERIC_FIELDS = {
+  inventory: ['qty', 'minQty'],
+  batch: ['shelfLifeValue'],
+  stocktakeLog: ['total', 'counted', 'diffCount', 'gainCount', 'lossCount']
+};
+function checkSyncNumericField(obj, field, allowNull = false, min = 0) {
+  if (!(field in obj)) return null;
+  const v = obj[field];
+  if (v === null && allowNull) return null;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > 1e6) {
+    return `${field} 必须是 ${min}~1000000 范围内的有限数字`;
+  }
+  return null;
+}
 
 function validateSyncChangeData(entityType, itemId, deleted, data) {
   if (deleted) return null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return 'data 必须是对象';
   if (data.id !== undefined && String(data.id) !== itemId) return 'data.id 与 itemId 不一致';
-  for (const k of Object.keys(data)) {
-    if (SYNC_SECRET_KEYS.has(k)) return `不允许同步敏感字段 ${k}`;
-  }
+  const sensitiveKey = findSyncSensitiveKey(data, 0);
+  if (sensitiveKey === '__too_deep__') return 'data 嵌套层级过深';
+  if (sensitiveKey) return `不允许同步敏感字段 ${sensitiveKey}`;
   if (entityType === 'brand_settings' || entityType === 'store_settings') {
     if (itemId !== entityType) return 'settings 的 itemId 必须与 entityType 一致';
     const allowed = entityType === 'brand_settings' ? BRAND_SETTING_KEYS : STORE_SETTING_KEYS;
@@ -105,6 +148,23 @@ function validateSyncChangeData(entityType, itemId, deleted, data) {
           if (!PRINTER_SETTING_KEYS.has(pk)) return `printer 不允许字段 ${pk}`;
         }
       }
+    }
+  }
+  for (const field of (SYNC_NUMERIC_FIELDS[entityType] || [])) {
+    const numErr = checkSyncNumericField(data, field, entityType === 'batch');
+    if (numErr) return numErr;
+  }
+  if (entityType === 'stocktakeLog' && data.diffs !== undefined) {
+    if (!Array.isArray(data.diffs)) return 'diffs 必须是数组';
+    for (const d of data.diffs) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) return 'diffs 条目必须是对象';
+      for (const field of ['bookQty', 'actualQty']) {
+        const numErr = checkSyncNumericField(d, field);
+        if (numErr) return `diffs.${numErr}`;
+      }
+      // diffQty 为实盘-账面，盘亏为负，下限放宽到 -1e6
+      const diffErr = checkSyncNumericField(d, 'diffQty', false, -1e6);
+      if (diffErr) return `diffs.${diffErr}`;
     }
   }
   let bytes = 0;
@@ -679,7 +739,11 @@ function parseInput(event) {
 }
 
 // ===== 门店隔离定版：审计 / 会话吊销 / 上次门店 =====
-// audit_logs 集合未创建时 fail-open 打日志，不阻断主流程；部署必须建集合+索引。
+// audit_logs 集合未创建时默认 fail-open 打日志，不阻断主流程；部署必须建集合+索引。
+// 返回是否写入成功：高危操作（deleteAccount 删除前/transferBrandOwner/
+// disableAccount）据此中止或在响应中带 auditWarning。detail 不得含
+// 密码/Key/token/邮箱全文。auth 可为 {brand:{brandId}, user:{...}} 伪上下文
+// （login/register/reset 等未登录路径）。
 async function writeAuditLog(auth, action, targetType, targetId, storeId, detail) {
   try {
     await db.collection('audit_logs').add({
@@ -693,9 +757,11 @@ async function writeAuditLog(auth, action, targetType, targetId, storeId, detail
       detail: detail && typeof detail === 'object' ? detail : { note: String(detail || '') },
       createdAt: nowIso()
     });
+    return true;
   } catch (err) {
     console.error('[teaspace-api] audit log write failed (fail-open, 请确认 audit_logs 集合与索引已创建):',
       err && err.message ? err.message : err);
+    return false;
   }
 }
 
@@ -1088,6 +1154,35 @@ async function acquireSyncLock(containerId, owner) {
   return false;
 }
 
+// SDK update 返回形状不稳定（顶层 {updated} / 旧版 {stats:{updated}}），
+// 形状未知时返回 fallback，由调用方决定默认按成功还是失败处理。
+function getUpdateCount(res, fallback) {
+  if (res && res.stats && res.stats.updated !== undefined) return Number(res.stats.updated);
+  if (res && res.updated !== undefined) return Number(res.updated);
+  return fallback;
+}
+
+// 锁 fencing（最小版）：预留 dataVersion 前回读锁文档，确认自己仍是属主
+// 且未过期。锁 TTL 只有 5 秒，持锁期间若被他人接管，继续分配/预留 rev
+// 会与接管者的 rev 撞号，必须中止本次推送由客户端重试。查询失败按失效处理。
+async function verifySyncLock(containerId, owner) {
+  try {
+    const lockRes = await db.collection('store_items')
+      .where({ storeId: containerId, entityType: SYNC_LOCK_ENTITY, itemId: SYNC_LOCK_ITEM_ID })
+      .limit(1)
+      .get();
+    const lock = (lockRes.data && lockRes.data[0]) || null;
+    return Boolean(lock && lock.lockOwner === owner
+      && Number(lock.lockExpiresAt || 0) > Date.now());
+  } catch (err) {
+    console.warn('[sync-lock] verify failed', JSON.stringify({
+      scope: containerId.startsWith('brand_') ? 'brand' : 'store',
+      error: String((err && err.message) || err || '').slice(0, 200)
+    }));
+    return false;
+  }
+}
+
 async function releaseSyncLock(containerId, owner) {
   await db.collection('store_items')
     .where({
@@ -1315,6 +1410,11 @@ exports.main = async (event) => {
         permissionSet: new Set(permissions)
       };
       const session = await createSession(userDoc, ctx);
+      await writeAuditLog(
+        { brand: { brandId }, user: userDoc },
+        'account.registerOwner', 'user', userId, storeId,
+        { username, brandName, storeName }
+      );
 
       return formatResponse({
         ok: true,
@@ -1352,20 +1452,41 @@ exports.main = async (event) => {
       if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
         await recordRateAttempt(loginUserKey, loginWindowMs);
         await recordRateAttempt(loginIpKey, loginWindowMs);
+        // 登录失败审计（限流拦截不写，避免攻击者刷爆 audit_logs）
+        await writeAuditLog(
+          { brand: { brandId: user ? (user.brandId || '') : '' }, user: user || { userId: '', username } },
+          'account.login', 'user', user ? user.userId : '', '',
+          { result: 'failure', reason: 'bad_credentials', username }
+        );
         return formatResponse({ ok: false, error: '账号或密码错误' }, 401, httpMode);
       }
       await clearRateLimit(loginUserKey);
       if (user.active === false) {
+        await writeAuditLog(
+          { brand: { brandId: user.brandId || '' }, user },
+          'account.login', 'user', user.userId, '',
+          { result: 'failure', reason: 'account_disabled', username }
+        );
         return formatResponse({ ok: false, error: '该账号已被停用，请联系管理员' }, 403, httpMode);
       }
 
       const ctx = await resolveUserContext(user, String(input.storeId || '').trim());
       if (ctx.error) {
+        await writeAuditLog(
+          { brand: { brandId: user.brandId || '' }, user },
+          'account.login', 'user', user.userId, '',
+          { result: 'failure', reason: 'no_context', username }
+        );
         return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode);
       }
 
       const session = await createSession(user, ctx);
       await rememberLastStore(user, ctx.store.storeId);
+      await writeAuditLog(
+        { brand: ctx.brand, user },
+        'account.login', 'user', user.userId, ctx.store.storeId,
+        { result: 'success', username }
+      );
       return formatResponse({
         ok: true,
         token: session.token,
@@ -1505,6 +1626,11 @@ exports.main = async (event) => {
         updatedAt: nowIso()
       });
       await db.collection('sessions').where({ userId: user.userId }).remove().catch(() => {});
+      await writeAuditLog(
+        { brand: { brandId: user.brandId || '' }, user },
+        'account.resetPasswordByEmail', 'user', user.userId, '',
+        { method: 'emailCode' }
+      );
       return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode);
     }
 
@@ -1535,6 +1661,11 @@ exports.main = async (event) => {
       }
       const session = await createSession(user, ctx);
       await rememberLastStore(user, ctx.store.storeId);
+      await writeAuditLog(
+        { brand: ctx.brand, user },
+        'account.login', 'user', user.userId, ctx.store.storeId,
+        { result: 'success', method: 'emailCode', username: user.username }
+      );
       return formatResponse({
         ok: true,
         token: session.token,
@@ -1661,6 +1792,7 @@ exports.main = async (event) => {
     // 4d. 更新本人外观偏好与 AI 配置
     if (action === 'updateUserPrefs') {
       const patch = { updatedAt: nowIso() };
+      let aiConfigAudit = null;
       const prevPrefs = sanitizeUserPrefs(auth.user.prefs);
       let nextPrefs = { ...prevPrefs };
       let prefsChanged = false;
@@ -1693,8 +1825,14 @@ exports.main = async (event) => {
           }, 500, httpMode);
         }
         patch.aiConfigEnc = encryptSecretObj(cleanAi);
+        // 只记已设置/已清除 + provider，绝不记 Key 本身
+        aiConfigAudit = { status: cleanAi.apiKey ? 'set' : 'cleared', provider: cleanAi.provider };
       }
       await db.collection('users').doc(auth.user._id).update(patch);
+      if (aiConfigAudit) {
+        await writeAuditLog(auth, 'account.aiConfigChange', 'user', auth.user.userId,
+          auth.store.storeId, aiConfigAudit);
+      }
       return formatResponse({
         ok: true,
         user: await buildSelfUserPayload({ ...auth.user, ...patch }, {
@@ -1779,6 +1917,8 @@ exports.main = async (event) => {
       const oldPassword = String(input.oldPassword || '');
       const newPassword = String(input.newPassword || '');
       if (!verifyPassword(oldPassword, auth.user.passwordSalt, auth.user.passwordHash)) {
+        await writeAuditLog(auth, 'account.changePassword', 'user', auth.user.userId,
+          auth.store.storeId, { result: 'failure', reason: 'bad_old_password' });
         return formatResponse({ ok: false, error: '原密码不正确' }, 400, httpMode);
       }
       if (newPassword.length < MIN_PASSWORD_LENGTH) {
@@ -1794,6 +1934,8 @@ exports.main = async (event) => {
         .where({ userId: auth.user.userId, _id: db.command.neq(auth.session._id) })
         .remove()
         .catch(() => {});
+      await writeAuditLog(auth, 'account.changePassword', 'user', auth.user.userId,
+        auth.store.storeId, { result: 'success' });
       return formatResponse({ ok: true }, 200, httpMode);
     }
 
@@ -1817,6 +1959,9 @@ exports.main = async (event) => {
         emailVerified: true,
         updatedAt
       });
+      // 只记邮箱域名，不记全文
+      await writeAuditLog(auth, 'account.bindEmail', 'user', auth.user.userId,
+        auth.store.storeId, { emailDomain: email.split('@')[1] || '' });
       return formatResponse({
         ok: true,
         user: await buildSelfUserPayload({ ...auth.user, email, emailVerified: true, updatedAt }, {
@@ -1980,7 +2125,23 @@ exports.main = async (event) => {
       const validChanges = [];
       const lookupGroups = new Map();
 
-      for (const ch of rawChanges) {
+      // 同批重复条目去重：按 (container, entityType, itemId) 只保留最后一条，
+      // rev 只分配一次，避免同批两条写同一条目互相覆盖且游标多跳。
+      // entityType/itemId 不合法的条目用唯一键保留，照常走下方 rejected。
+      const dedupedByKey = new Map();
+      rawChanges.forEach((ch, idx) => {
+        const entityType = ch && typeof ch === 'object' ? String(ch.entityType || '').trim() : '';
+        const itemId = ch && typeof ch === 'object' ? String(ch.itemId || '').trim() : '';
+        const rule = ENTITY_SCOPE_MAP[entityType];
+        const key = rule && itemId
+          ? `${rule.scope === 'brand' ? brandContainerId(brandId) : storeId}::${entityType}::${itemId}`
+          : `__invalid_${idx}`;
+        dedupedByKey.delete(key);
+        dedupedByKey.set(key, ch);
+      });
+      const dedupedChanges = Array.from(dedupedByKey.values());
+
+      for (const ch of dedupedChanges) {
         if (!ch || typeof ch !== 'object') continue;
         const entityType = String(ch.entityType || '').trim();
         const itemId = String(ch.itemId || '').trim();
@@ -2012,6 +2173,9 @@ exports.main = async (event) => {
       // 锁内重读 dataVersion 分配 rev，冲突检测与写入因此不会被其他推送插入。
       const lockOwner = randomId('synclock', 12);
       const lockedContainers = [];
+      // 响应先存变量、锁释放后再返回：墓碑清理要移到锁外执行（见 try 后）
+      let pushResponse = null;
+      let pushAppliedOk = false;
       const needBrandLock = validChanges.some((e) => e.rule.scope === 'brand');
       const needStoreLock = validChanges.some((e) => e.rule.scope === 'store');
       const lockWaitStart = Date.now();
@@ -2077,6 +2241,8 @@ exports.main = async (event) => {
 
       const writeTasks = [];
       const seenNewInBatch = new Set();
+      // 库存流水（汇总一条事件，明细上限 50 条，见写入后审计）
+      const inventoryAuditChanges = [];
 
       for (const entry of validChanges) {
         const { ch, entityType, itemId, rule, targetContainerId } = entry;
@@ -2097,13 +2263,24 @@ exports.main = async (event) => {
         }
 
         const forceItem = ch.force === true;
-        if (existing && !forceItem && (baseRev === null || serverRev > baseRev)) {
+        // 冲突判定（幂等相同数据分支已先行返回）：
+        // - 服务端更新（serverRev > baseRev）或无基线：真并发冲突；
+        // - baseRev > serverRev：客户端基线超前于服务端（服务端数据被回滚/
+        //   换库/墓碑已清理），不能静默覆盖，报冲突；
+        // - baseRev > 0 但服务端无此条目：条目已被删除且墓碑过期清理，
+        //   旧客户端编辑不能让它复活，报冲突（serverItem 以墓碑形态返回，
+        //   兼容客户端冲突处理；用户显式 force 仍可恢复）。
+        if (!forceItem && ((existing && (baseRev === null || serverRev !== baseRev))
+          || (!existing && baseRev !== null && baseRev > 0))) {
           conflicts.push({
             scope: rule.scope,
             entityType,
             itemId,
             baseRev,
-            serverItem: {
+            reason: !existing
+              ? 'SERVER_MISSING'
+              : (baseRev !== null && baseRev > serverRev ? 'BASE_REV_AHEAD' : 'SERVER_NEWER'),
+            serverItem: existing ? {
               scope: rule.scope,
               entityType: existing.entityType,
               itemId: existing.itemId,
@@ -2113,6 +2290,16 @@ exports.main = async (event) => {
               updatedAt: existing.updatedAt || '',
               updatedBy: existing.updatedBy || '',
               clientId: existing.clientId || ''
+            } : {
+              scope: rule.scope,
+              entityType,
+              itemId,
+              data: null,
+              deleted: true,
+              rev: 0,
+              updatedAt: '',
+              updatedBy: '',
+              clientId: ''
             }
           });
           continue;
@@ -2164,78 +2351,148 @@ exports.main = async (event) => {
           }));
         }
         applied.push({ scope: rule.scope, entityType, itemId, rev: newRev, deleted });
+        if (entityType === 'inventory') {
+          const oldQty = existing && !existing.deleted && existing.data
+            && typeof existing.data.qty === 'number' && Number.isFinite(existing.data.qty)
+            ? existing.data.qty : null;
+          const newQty = !deleted && ch.data && typeof ch.data.qty === 'number'
+            ? ch.data.qty : null;
+          inventoryAuditChanges.push({ itemId, oldQty, newQty, rev: newRev, deleted });
+        }
       }
 
-      // 分批并发写入（每批 10 条），显著降低总耗时并避免打满连接池
-      for (let i = 0; i < writeTasks.length; i += 10) {
-        await Promise.all(writeTasks.slice(i, i + 10).map((fn) => fn()));
+      // rev 预留（P0 修复）：分配完 rev 后、写条目前，先把 dataVersion 推进到
+      // 已分配上限再写条目。旧顺序（先写条目后推进、推进失败被吞）会让已落盘
+      // 条目的 rev 被下一次推送复用，复合游标漏拉；预留后条目写入失败只在
+      // rev 序列留空洞（游标按 > 比较，空洞无害）。无实际变更（brandDirty/
+      // storeDirty 均为 false，如全幂等/全冲突）不推进。
+      let reserveFailed = false;
+      if (brandDirty || storeDirty) {
+        // 锁 fencing：预留前回读锁文档确认属主未过期，失效中止返回 409
+        const containersToVerify = [];
+        if (brandDirty) containersToVerify.push(brandContainerId(brandId));
+        if (storeDirty) containersToVerify.push(storeId);
+        for (const containerId of containersToVerify) {
+          if (!(await verifySyncLock(containerId, lockOwner))) {
+            reserveFailed = true;
+            break;
+          }
+        }
+        if (reserveFailed) {
+          pushResponse = formatResponse({
+            ok: false, code: 'SYNC_LOCK_LOST',
+            error: '云端同步锁已失效，请稍后重试'
+          }, 409, httpMode);
+        } else {
+          const reserveScopes = [];
+          if (brandDirty) {
+            reserveScopes.push({
+              collection: 'brands', docId: auth.brand._id, query: { brandId }, nextRev: nextBrandRev
+            });
+          }
+          if (storeDirty) {
+            reserveScopes.push({
+              collection: 'stores', docId: auth.store._id, query: { storeId }, nextRev: nextStoreRev
+            });
+          }
+          for (const scope of reserveScopes) {
+            // 条件推进（dataVersion < 已分配上限才写），防止锁失效竞态下把
+            // 接管者已推进的 dataVersion 写回去造成倒退。
+            const reserveRes = await db.collection(scope.collection)
+              .where({ _id: scope.docId, dataVersion: db.command.lt(scope.nextRev) })
+              .update({ dataVersion: scope.nextRev, updatedAt: now });
+            if (getUpdateCount(reserveRes, 1) === 0) {
+              // 未推进：回读确认是已被他人推进到 >= 上限（rev 可能撞号，中止）
+              // 还是存量文档缺 dataVersion 字段（无条件补写后继续）。
+              const curRes = await db.collection(scope.collection).where(scope.query).limit(1).get();
+              const curDoc = (curRes.data && curRes.data[0]) || null;
+              const curRev = curDoc ? Number(curDoc.dataVersion || 0) : 0;
+              if (curRev >= scope.nextRev) {
+                reserveFailed = true;
+                pushResponse = formatResponse({
+                  ok: false, code: 'SYNC_LOCK_LOST',
+                  error: '云端数据版本已被其他推送推进，请稍后重试'
+                }, 409, httpMode);
+                break;
+              }
+              await db.collection(scope.collection).doc(scope.docId)
+                .update({ dataVersion: scope.nextRev, updatedAt: now });
+            }
+          }
+        }
       }
 
-      const metaUpdates = [];
-      if (brandDirty) {
-        metaUpdates.push(
-          db.collection('brands').doc(auth.brand._id).update({
-            dataVersion: nextBrandRev,
-            updatedAt: now
-          })
-        );
-      }
-      if (storeDirty) {
-        metaUpdates.push(
-          db.collection('stores').doc(auth.store._id).update({
-            dataVersion: nextStoreRev,
-            updatedAt: now
-          })
-        );
-      }
-      if (metaUpdates.length > 0) {
-        await Promise.all(metaUpdates);
-      }
+      if (!reserveFailed) {
+        // 分批并发写入（每批 10 条），显著降低总耗时并避免打满连接池
+        for (let i = 0; i < writeTasks.length; i += 10) {
+          await Promise.all(writeTasks.slice(i, i + 10).map((fn) => fn()));
+        }
 
-      // 墓碑过期清理（P2）：删除超过 180 天的墓碑，避免全量拉取无限膨胀。
-      // 代价：离线超过 180 天的客户端可能错过删除并保留本地旧条目（编辑后会重建）。
-      const tombstoneCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
-      for (const containerId of lockedContainers) {
-        await db.collection('store_items')
-          .where({ storeId: containerId, deleted: true, updatedAt: db.command.lt(tombstoneCutoff) })
-          .remove()
-          .catch(() => {});
-      }
+        // 库存流水：锁内写一条汇总审计（actor 在审计文档 actorId/actorName），
+        // 明细上限 50 条，避免逐条写拖慢持锁。审计失败不回滚已应用数据，
+        // 响应带 auditWarning 提示核查。
+        let syncAuditWarning = '';
+        if (inventoryAuditChanges.length > 0) {
+          const auditOk = await writeAuditLog(auth, 'inventory.syncPush', 'inventory', storeId, storeId, {
+            count: inventoryAuditChanges.length,
+            truncated: inventoryAuditChanges.length > 50,
+            changes: inventoryAuditChanges.slice(0, 50)
+          });
+          if (!auditOk) {
+            syncAuditWarning = '库存流水审计写入失败，数据已同步，请联系管理员核查 audit_logs';
+          }
+        }
 
-      if (applied.length === 0 && conflicts.length === 0 && rejected.length > 0 && rejected.every((r) => r.reason === 'FORBIDDEN')) {
-        return formatResponse({
-          ok: false,
-          code: 'FORBIDDEN',
-          error: '权限不足：当前角色无权修改这些数据',
-          rejected
-        }, 403, httpMode);
+        if (applied.length === 0 && conflicts.length === 0 && rejected.length > 0 && rejected.every((r) => r.reason === 'FORBIDDEN')) {
+          pushResponse = formatResponse({
+            ok: false,
+            code: 'FORBIDDEN',
+            error: '权限不足：当前角色无权修改这些数据',
+            rejected
+          }, 403, httpMode);
+        } else {
+          pushAppliedOk = true;
+          pushResponse = formatResponse({
+            ok: true,
+            storeId: storeId,
+            brandRev: nextBrandRev,
+            storeRev: nextStoreRev,
+            applied,
+            conflicts,
+            rejected,
+            updatedAt: now,
+            updatedBy,
+            ...(syncAuditWarning ? { auditWarning: syncAuditWarning } : {})
+          }, 200, httpMode);
+        }
       }
-
-      return formatResponse({
-        ok: true,
-        storeId: storeId,
-        brandRev: nextBrandRev,
-        storeRev: nextStoreRev,
-        applied,
-        conflicts,
-        rejected,
-        updatedAt: now,
-        updatedBy
-      }, 200, httpMode);
       } catch (pushErr) {
-        // 部分失败（P0 修复）：已落盘条目占用了 rev，必须先把 dataVersion
-        // 推进到已分配的最大 rev 再报错，否则重试会复用 rev 造成游标漏拉。
+        // 部分失败兜底：正常路径已在写条目前预留 dataVersion，此处仅处理
+        // 预留本身中途失败等情形。回读确认当前值仍小于已分配上限才推进，
+        // 避免无条件写回把接管者推进的 dataVersion 写倒退；预留已成功时
+        // 当前值 == 上限，自动跳过，失败条目只留 rev 空洞。
         // 客户端原样重试时，已应用条目走上方幂等分支收敛。
-        const salvage = [];
+        const salvageScopes = [];
         if (brandDirty) {
-          salvage.push(db.collection('brands').doc(auth.brand._id)
-            .update({ dataVersion: nextBrandRev, updatedAt: now }).catch(() => {}));
+          salvageScopes.push({
+            collection: 'brands', docId: auth.brand._id, query: { brandId }, nextRev: nextBrandRev
+          });
         }
         if (storeDirty) {
-          salvage.push(db.collection('stores').doc(auth.store._id)
-            .update({ dataVersion: nextStoreRev, updatedAt: now }).catch(() => {}));
+          salvageScopes.push({
+            collection: 'stores', docId: auth.store._id, query: { storeId }, nextRev: nextStoreRev
+          });
         }
-        await Promise.all(salvage);
+        for (const scope of salvageScopes) {
+          try {
+            const curRes = await db.collection(scope.collection).where(scope.query).limit(1).get();
+            const curDoc = (curRes.data && curRes.data[0]) || null;
+            if (curDoc && Number(curDoc.dataVersion || 0) < scope.nextRev) {
+              await db.collection(scope.collection).doc(scope.docId)
+                .update({ dataVersion: scope.nextRev, updatedAt: now });
+            }
+          } catch { /* 兜底失败不掩盖原始错误 */ }
+        }
         throw pushErr;
       } finally {
         if (lockAcquiredAt) {
@@ -2246,6 +2503,22 @@ exports.main = async (event) => {
         }
         for (const c of lockedContainers) await releaseSyncLock(c, lockOwner);
       }
+
+      // 墓碑过期清理（P2）：删除超过 180 天的墓碑，避免全量拉取无限膨胀。
+      // 已移出同步锁外并概率触发（10%），不再延长持锁时间挡住其他推送；
+      // 代价不变：离线超过 180 天的客户端可能错过删除并保留本地旧条目
+      // （编辑后会因 baseRev>0 且服务端无条目报冲突，不再静默复活）。
+      if (pushAppliedOk && lockedContainers.length > 0 && Math.random() < 0.1) {
+        const tombstoneCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
+        for (const containerId of lockedContainers) {
+          await db.collection('store_items')
+            .where({ storeId: containerId, deleted: true, updatedAt: db.command.lt(tombstoneCutoff) })
+            .remove()
+            .catch(() => {});
+        }
+      }
+      return pushResponse || formatResponse(
+        { ok: false, error: '服务器内部错误，请稍后重试' }, 500, httpMode);
     }
 
     // 10. 飞鹅云标签打印代理（拆分出独立 labelPrint 权限，店员/主管/店长/品牌主均可打印）
@@ -2409,10 +2682,14 @@ exports.main = async (event) => {
         const okList = Array.isArray(json.data.ok) ? json.data.ok : [];
         const noList = Array.isArray(json.data.no) ? json.data.no : [];
         if (okList.length > 0) {
+          await writeAuditLog(auth, 'printer.bind', 'printer', sn, auth.store.storeId,
+            { sn, region, alreadyBound: false });
           return formatResponse({ ok: true, region, sn, msg: '打印机绑定成功' }, 200, httpMode);
         }
         const errDetail = noList.join('；') || json.msg || '绑定未通过，请核对 SN 和 KEY 是否正确';
         if (/已添加|已经被添加|已存在|already/i.test(errDetail)) {
+          await writeAuditLog(auth, 'printer.bind', 'printer', sn, auth.store.storeId,
+            { sn, region, alreadyBound: true });
           return formatResponse({ ok: true, region, sn, alreadyBound: true, msg: '该打印机已在当前账号下绑定' }, 200, httpMode);
         }
         return formatResponse({ ok: false, error: errDetail, msg: errDetail, ret: json.ret }, 200, httpMode);
@@ -2948,6 +3225,12 @@ exports.main = async (event) => {
       if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
         return formatResponse({ ok: false, error: '权限不足：单店店长只能移出本店成员' }, 403, httpMode);
       }
+      // 跨品牌越权拦截：总账号也只能操作本品牌可访问门店（accessibleStores
+      // 为本品牌未删除门店），他品牌/已删除门店一律 404，不泄露存在性。
+      const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
+      if (isBrandOwnerAuth(auth) && !targetStore) {
+        return formatResponse({ ok: false, error: '未找到该门店' }, 404, httpMode);
+      }
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allMems = memRes.data || [];
       if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
@@ -2960,7 +3243,6 @@ exports.main = async (event) => {
       if (!isBrandOwnerAuth(auth) && targetMem.role === 'owner') {
         return formatResponse({ ok: false, error: '权限不足：单店店长不能移出同级店长，请联系品牌总账号' }, 403, httpMode);
       }
-      const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       await db.collection('memberships').doc(targetMem._id).remove();
       await revokeUserSessions(targetUserId);
       await writeAuditLog(auth, 'member.removeFromStore', 'user', targetUserId, targetStoreId,
@@ -2993,6 +3275,20 @@ exports.main = async (event) => {
         if (!ownsBoth) {
           return formatResponse({ ok: false, error: '权限不足：跨店调动请联系品牌总账号' }, 403, httpMode);
         }
+      }
+      // 跨品牌越权拦截：调出/调入两店必须同品牌且等于当前品牌。fromStore
+      // 可能不在 accessibleStores（已删除店），故回库核对两店 brandId。
+      const transferStoreRes = await db.collection('stores')
+        .where({ storeId: db.command.in([fromStoreId, toStoreId]) })
+        .limit(2)
+        .get();
+      const transferStores = transferStoreRes.data || [];
+      const fromStoreDoc = transferStores.find((st) => st.storeId === fromStoreId);
+      const toStoreDoc = transferStores.find((st) => st.storeId === toStoreId);
+      if (!fromStoreDoc || !toStoreDoc
+        || fromStoreDoc.brandId !== toStoreDoc.brandId
+        || toStoreDoc.brandId !== auth.brand.brandId) {
+        return formatResponse({ ok: false, error: '调出或调入门店不存在或不属于当前品牌' }, 404, httpMode);
       }
       const toStore = auth.accessibleStores.find((s) => s.storeId === toStoreId);
       if (!toStore || !isStoreUsable(toStore)) {
@@ -3048,7 +3344,7 @@ exports.main = async (event) => {
         await rememberLastStore(targetUser, toStoreId);
       }
       await revokeUserSessions(targetUserId);
-      const fromStore = auth.accessibleStores.find((s) => s.storeId === fromStoreId);
+      const fromStore = auth.accessibleStores.find((s) => s.storeId === fromStoreId) || fromStoreDoc;
       await writeAuditLog(auth, 'member.transferStore', 'user', targetUserId, toStoreId, {
         fromStoreId, toStoreId, role,
         fromStoreName: fromStore ? fromStore.name : '',
@@ -3091,9 +3387,18 @@ exports.main = async (event) => {
       if (!inThisBrand) {
         return formatResponse({ ok: false, error: '该账号不属于当前品牌' }, 403, httpMode);
       }
+      const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
+        || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId)));
+      // 跨品牌越权拦截：目标在本品牌外还有 membership 时，总账号不得全局
+      // 停用（会连带停掉他品牌账号），须按店停用本店成员资格。
+      if (isBrandOwnerAuth(auth) && !nextActive && hasOutside) {
+        return formatResponse({
+          ok: false,
+          code: 'OUTSIDE_MEMBERSHIP',
+          error: '该账号在本品牌外还有成员关系，不能全局停用，请在成员管理中按店停用其本店资格'
+        }, 403, httpMode);
+      }
       if (!isBrandOwnerAuth(auth)) {
-        const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
-          || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId)));
         const inOtherStore = allMems.some((m) => m.scopeType === 'store'
           && m.scopeId !== auth.store.storeId && brandStoreIds.has(m.scopeId));
         const peerOwner = allMems.some((m) => m.scopeType === 'store'
@@ -3104,11 +3409,13 @@ exports.main = async (event) => {
       }
       await db.collection('users').doc(targetUser._id).update({ active: nextActive, updatedAt: nowIso() });
       if (!nextActive) await revokeUserSessions(targetUserId);
-      await writeAuditLog(auth, nextActive ? 'member.enableAccount' : 'member.disableAccount',
+      const auditOk = await writeAuditLog(auth, nextActive ? 'member.enableAccount' : 'member.disableAccount',
         'user', targetUserId, auth.store.storeId, { username: targetUser.username });
       return formatResponse({
         ok: true,
-        user: sanitizeUser({ ...targetUser, active: nextActive }, { brandId: auth.brand.brandId })
+        user: sanitizeUser({ ...targetUser, active: nextActive }, { brandId: auth.brand.brandId }),
+        // 高危操作审计失败不回滚已完成业务，但必须显式警告
+        ...(auditOk ? {} : { auditWarning: '审计日志写入失败，账号状态已变更，请联系管理员核查 audit_logs' })
       }, 200, httpMode);
     }
 
@@ -3343,7 +3650,7 @@ exports.main = async (event) => {
             .catch(() => cleanupErrors.push('new-owner-store-membership'));
         }
       }
-      await writeAuditLog(auth, 'brand.transferOwner', 'user', toUserId, auth.store.storeId,
+      const auditOk = await writeAuditLog(auth, 'brand.transferOwner', 'user', toUserId, auth.store.storeId,
         { fromUserId: auth.user.userId, toUsername: toUser.username });
       // 让双方旧会话失效，重新登录刷新权限
       await db.collection('sessions').where({ userId: auth.user.userId }).remove().catch(() => {});
@@ -3354,14 +3661,16 @@ exports.main = async (event) => {
           code: 'PARTIAL_TRANSFER',
           error: '总账号已转让，但部分旧成员关系清理失败，请重新登录后检查成员列表',
           cleanupErrors,
-          newOwnerUserId: toUserId
+          newOwnerUserId: toUserId,
+          ...(auditOk ? {} : { auditWarning: '审计日志写入失败，总账号已转让，请联系管理员核查 audit_logs' })
         }, 500, httpMode);
       }
 
       return formatResponse({
         ok: true,
         message: '品牌总账号已转让，请重新登录以刷新权限',
-        newOwnerUserId: toUserId
+        newOwnerUserId: toUserId,
+        ...(auditOk ? {} : { auditWarning: '审计日志写入失败，总账号已转让，请联系管理员核查 audit_logs' })
       }, 200, httpMode);
     }
 
@@ -3383,6 +3692,19 @@ exports.main = async (event) => {
             error: '当前账号是品牌总账号。请先转让总账号给其他成员，或选择「解散品牌并注销」'
           }, 409, httpMode);
         }
+        // 删除前写审计；审计失败中止删除——此时尚未删任何数据，不会半删。
+        const selfStoreIds = (auth.memberships || [])
+          .filter((m) => m.scopeType === 'store')
+          .map((m) => m.scopeId);
+        const auditOk = await writeAuditLog(auth, 'account.delete', 'user', auth.user.userId,
+          auth.store.storeId, { mode: 'self', storeIds: selfStoreIds, phase: 'beforeDelete' });
+        if (!auditOk) {
+          return formatResponse({
+            ok: false,
+            code: 'AUDIT_WRITE_FAILED',
+            error: '审计日志写入失败，已中止注销（未删除任何数据），请稍后重试或联系管理员'
+          }, 500, httpMode);
+        }
         await purgeUserPersonalData(auth.user);
         return formatResponse({ ok: true, mode: 'self', message: '账号及个人数据已永久注销' }, 200, httpMode);
       }
@@ -3400,6 +3722,19 @@ exports.main = async (event) => {
         const storesRes = await db.collection('stores').where({ brandId }).limit(200).get();
         const stores = storesRes.data || [];
         const storeIds = stores.map((s) => s.storeId);
+
+        // 删除前写审计（含 mode 与受影响 storeIds）；审计失败中止解散——
+        // 此时尚未删任何数据，不会造成半删状态。部分解散后重试会再写一条
+        // 审计（每次尝试一条），phase 标明为删除前记录。
+        const auditOk = await writeAuditLog(auth, 'account.delete', 'brand', brandId,
+          auth.store.storeId, { mode: 'dissolveBrand', storeIds, phase: 'beforeDelete' });
+        if (!auditOk) {
+          return formatResponse({
+            ok: false,
+            code: 'AUDIT_WRITE_FAILED',
+            error: '审计日志写入失败，已中止解散品牌（未删除任何数据），请稍后重试或联系管理员'
+          }, 500, httpMode);
+        }
 
         const dissolveErrors = [];
         const track = (label) => (err) => { dissolveErrors.push(label); };

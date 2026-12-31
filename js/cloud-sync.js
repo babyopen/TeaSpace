@@ -59,6 +59,43 @@ let __authGateRequestSeq = 0;
 let __cloudConfigCache = null;
 let __cloudConfigCacheRaw = undefined;
 
+// 密钥不落第二副本：user.aiConfig.apiKey 只保留在内存（登录回填
+// state.settings.ai 走 applySelfUserPayload(res.user) 原对象），
+// 持久化到 localStorage 的 config 副本必须剥离。克隆后剥离，绝不改入参，
+// 否则 saveCloudConfig({ user: res.user }) 后紧跟的回填会丢 Key。
+// 保留 aiConfig 其余字段；原有 Key 时补 hasApiKey 标记（已有则不覆盖）。
+function stripCloudUserAiApiKey(user) {
+  if (!user || typeof user !== 'object'
+    || !user.aiConfig || typeof user.aiConfig !== 'object'
+    || !Object.prototype.hasOwnProperty.call(user.aiConfig, 'apiKey')) {
+    return { user, stripped: false };
+  }
+  const aiConfig = { ...user.aiConfig };
+  const hadKey = typeof aiConfig.apiKey === 'string' && aiConfig.apiKey.trim() !== '';
+  delete aiConfig.apiKey;
+  if (hadKey && aiConfig.hasApiKey === undefined) aiConfig.hasApiKey = true;
+  return { user: { ...user, aiConfig }, stripped: true };
+}
+
+// 分页拉取续拉游标（超过单次页数上限/中途失败时落盘，下次从此处续拉）。
+// 与 brandRev/storeRev（最近一次完整同步版本）分离，避免中途 push
+// 推进 rev 后把未拉完区间跳过。旧配置无此字段时为 null，兼容导入。
+function sanitizePullCursor(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const cursor = {
+    brandRev: num(raw.brandRev),
+    brandEntityType: str(raw.brandEntityType),
+    brandItemId: str(raw.brandItemId),
+    storeRev: num(raw.storeRev),
+    storeEntityType: str(raw.storeEntityType),
+    storeItemId: str(raw.storeItemId)
+  };
+  if (!cursor.brandRev && !cursor.brandItemId && !cursor.storeRev && !cursor.storeItemId) return null;
+  return cursor;
+}
+
 function loadCloudConfig() {
   const empty = {
     apiUrl: CLOUD_DEFAULT_API_URL,
@@ -83,7 +120,8 @@ function loadCloudConfig() {
     conflictVersion: 0,
     clientId: '',
     syncRev: 0,
-    syncMode: 'incremental'
+    syncMode: 'incremental',
+    pullCursor: null
   };
   try {
     const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
@@ -114,10 +152,25 @@ function loadCloudConfig() {
       conflictVersion: Number.isFinite(Number(p.conflictVersion)) ? Number(p.conflictVersion) : 0,
       clientId: String(p.clientId || '').trim(),
       syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
-      syncMode: String(p.syncMode || 'incremental')
+      syncMode: String(p.syncMode || 'incremental'),
+      pullCursor: sanitizePullCursor(p.pullCursor)
     };
+    // 存量清理：旧版本 config 里若残留 user.aiConfig.apiKey，剥离并回写，
+    // 其余原始字段原样保留；回写失败也不影响本次返回已剥离的配置。
+    const strippedUser = stripCloudUserAiApiKey(parsed.user);
+    let effectiveRaw = raw;
+    if (strippedUser.stripped) {
+      parsed.user = strippedUser.user;
+      try {
+        p.user = strippedUser.user;
+        effectiveRaw = JSON.stringify(p);
+        localStorage.setItem(CLOUD_CONFIG_KEY, effectiveRaw);
+      } catch (e) {
+        effectiveRaw = raw;
+      }
+    }
     __cloudConfigCache = parsed;
-    __cloudConfigCacheRaw = raw;
+    __cloudConfigCacheRaw = effectiveRaw;
     return { ...parsed };
   } catch (e) {
     __cloudConfigCache = null;
@@ -133,6 +186,9 @@ function saveCloudConfig(patch) {
     ...(patch || {}),
     apiUrl: CLOUD_DEFAULT_API_URL
   };
+  // 持久化副本剥离 apiKey（克隆剥离，不改 patch 入参，内存回填流程不受影响）
+  next.user = stripCloudUserAiApiKey(next.user).user;
+  next.pullCursor = sanitizePullCursor(next.pullCursor);
   try {
     const serialized = JSON.stringify(next);
     localStorage.setItem(CLOUD_CONFIG_KEY, serialized);
@@ -182,7 +238,8 @@ function persistCurrentCloudMeta(storeId) {
       lastPushError: String(cfg.lastPushError || ''),
       conflictVersion: Number(cfg.conflictVersion || 0),
       syncRev: Number(cfg.syncRev || 0),
-      syncMode: String(cfg.syncMode || '')
+      syncMode: String(cfg.syncMode || ''),
+      pullCursor: sanitizePullCursor(cfg.pullCursor)
     }));
   } catch (e) {}
 }
@@ -202,7 +259,8 @@ function restoreCloudMeta(storeId) {
     lastPushError: '',
     conflictVersion: 0,
     syncRev: 0,
-    syncMode: ''
+    syncMode: '',
+    pullCursor: null
   };
   try {
     const raw = localStorage.getItem(getCloudSyncMetaKey(sid));
@@ -219,7 +277,8 @@ function restoreCloudMeta(storeId) {
       lastPushError: String(p.lastPushError || ''),
       conflictVersion: Number.isFinite(Number(p.conflictVersion)) ? Number(p.conflictVersion) : 0,
       syncRev: Number.isFinite(Number(p.syncRev)) ? Number(p.syncRev) : 0,
-      syncMode: String(p.syncMode || '')
+      syncMode: String(p.syncMode || ''),
+      pullCursor: sanitizePullCursor(p.pullCursor)
     };
   } catch (e) {
     return empty;
@@ -262,7 +321,8 @@ function clearCloudSession() {
     lastPushError: '',
     conflictVersion: 0,
     syncRev: 0,
-    syncMode: ''
+    syncMode: '',
+    pullCursor: null
   });
 }
 
@@ -341,7 +401,8 @@ function switchToStoreSandbox(nextStoreId, initializeEmpty = false) {
       lastPushError: '',
       conflictVersion: 0,
       syncRev: 0,
-      syncMode: ''
+      syncMode: '',
+      pullCursor: null
     });
   } else {
     state = typeof loadState === 'function' ? loadState(nextSid, nextSid === 'guest') : state;
