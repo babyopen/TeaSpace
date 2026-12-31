@@ -226,4 +226,21 @@ final class TeaSpaceCoreTests: XCTestCase {
             XCTFail("Expected tooLarge")
         }
     }
+
+    func testCustomBgRestoreActionSemantics() {
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(in: [:]), .keep)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(in: ["customBg": ""]), .clear)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(in: ["customBg": "   "]), .clear)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(in: ["customBg": NSNull()]), .clear)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(in: ["customBg": "https://example.com/x.png"]), .keep)
+        XCTAssertEqual(
+            BackupCodec.customBgRestoreAction(in: ["customBg": "data:image/jpeg;base64,abc"]),
+            .setImage("data:image/jpeg;base64,abc")
+        )
+
+        let missingJson = Data(#"{"settings":{}}"#.utf8)
+        let emptyJson = Data(#"{"settings":{"customBg":""}}"#.utf8)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(inFullBackup: missingJson), .keep)
+        XCTAssertEqual(BackupCodec.customBgRestoreAction(inFullBackup: emptyJson), .clear)
+    }
 }

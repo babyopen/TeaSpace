@@ -164,21 +164,22 @@ extension ShopStore {
             }
 
             if partialSet.contains("customBg") {
-                let rawBg = (inSettings["customBg"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rawBg.isEmpty && rawBg.hasPrefix("data:image/"),
-                   let img = Base64ImageHelper.decode(rawBg),
-                   let jpg = img.jpegData(compressionQuality: 0.80) {
-                    Self.writeBgData(jpg, storeId: activeStoreId)
-                    state.settings.customBg = Self.bgFileSentinel
-                    refreshCustomBgImage(from: Self.bgFileSentinel)
-                    if isCloudSignedIn {
-                        markUserSyncPending("customBg")
-                        let uploadUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
-                        Task { [weak self] in
-                            _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+                switch BackupCodec.customBgRestoreAction(in: inSettings) {
+                case .setImage(let rawBg):
+                    if let img = Base64ImageHelper.decode(rawBg),
+                       let jpg = img.jpegData(compressionQuality: 0.80) {
+                        Self.writeBgData(jpg, storeId: activeStoreId)
+                        state.settings.customBg = Self.bgFileSentinel
+                        refreshCustomBgImage(from: Self.bgFileSentinel)
+                        if isCloudSignedIn {
+                            markUserSyncPending("customBg")
+                            let uploadUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
+                            Task { [weak self] in
+                                _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+                            }
                         }
                     }
-                } else {
+                case .clear:
                     Self.writeBgData(nil, storeId: activeStoreId)
                     state.settings.customBg = ""
                     refreshCustomBgImage(from: "")
@@ -188,6 +189,8 @@ extension ShopStore {
                             _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
                         }
                     }
+                case .keep:
+                    break
                 }
                 restoredLabels.append("背景图")
             }
@@ -258,25 +261,42 @@ extension ShopStore {
         }
 
         if !merge {
+            let bgAction = BackupCodec.customBgRestoreAction(inFullBackup: data)
             let bgToApply: String
             var uploadedBgDataUrl: String? = nil
-            if !trimmedBg.isEmpty && trimmedBg.hasPrefix("data:image/"),
-               let img = Base64ImageHelper.decode(trimmedBg),
-               let jpg = img.jpegData(compressionQuality: 0.80) {
-                Self.writeBgData(jpg, storeId: activeStoreId)
-                bgToApply = Self.bgFileSentinel
-                uploadedBgDataUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
-            } else {
+            var shouldClearCloudBg = false
+            switch bgAction {
+            case .setImage(let validBg):
+                if let img = Base64ImageHelper.decode(validBg),
+                   let jpg = img.jpegData(compressionQuality: 0.80) {
+                    Self.writeBgData(jpg, storeId: activeStoreId)
+                    bgToApply = Self.bgFileSentinel
+                    uploadedBgDataUrl = "data:image/jpeg;base64,\(jpg.base64EncodedString())"
+                } else {
+                    bgToApply = state.settings.customBg
+                }
+            case .clear:
+                Self.writeBgData(nil, storeId: activeStoreId)
+                bgToApply = ""
+                shouldClearCloudBg = true
+            case .keep:
                 bgToApply = state.settings.customBg
             }
             incoming.settings.customBg = bgToApply
             state = incoming
             refreshCustomBgImage(from: bgToApply)
             saveNow()
-            if isCloudSignedIn, let uploadUrl = uploadedBgDataUrl {
-                markUserSyncPending("customBg")
-                Task { [weak self] in
-                    _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+            if isCloudSignedIn {
+                if let uploadUrl = uploadedBgDataUrl {
+                    markUserSyncPending("customBg")
+                    Task { [weak self] in
+                        _ = await self?.cloudUploadUserBg(dataUrl: uploadUrl, clear: false)
+                    }
+                } else if shouldClearCloudBg {
+                    markUserSyncPending("customBg")
+                    Task { [weak self] in
+                        _ = await self?.cloudUploadUserBg(dataUrl: "", clear: true)
+                    }
                 }
             }
             showToast("已覆盖恢复备份数据")
