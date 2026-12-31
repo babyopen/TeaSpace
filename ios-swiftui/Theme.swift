@@ -68,10 +68,6 @@ enum AppTheme {
         Color(.secondarySystemGroupedBackground)
     }
 
-    static func surfaceTertiary(for scheme: ColorScheme) -> Color {
-        Color(.tertiarySystemGroupedBackground)
-    }
-
     static func statusDanger(for scheme: ColorScheme) -> Color {
         Color(.systemRed)
     }
