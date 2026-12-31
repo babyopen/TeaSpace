@@ -196,12 +196,12 @@ extension ShopStore {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         cloudSyncGateBusy = true
-        cloudSyncBusy = true
+        setCloudSyncBusyIfChanged(true)
     }
 
     private func releaseCloudSyncGate() {
         cloudSyncGateBusy = false
-        cloudSyncBusy = false
+        setCloudSyncBusyIfChanged(false)
     }
 
     private func cloudConflictKey() -> String {
@@ -1382,7 +1382,7 @@ extension ShopStore {
         if let latestRole { cfg.role = latestRole }
         if let latestPerms {
             cfg.permissions = latestPerms
-            cloudPermissions = latestPerms
+            setCloudPermissionsIfChanged(latestPerms)
         }
         if let latestBrandId { cfg.brandId = latestBrandId }
         if let latestBrandName { cfg.brandName = latestBrandName }
@@ -1405,7 +1405,7 @@ extension ShopStore {
         saveCloudConfig(cfg)
         // 基线与游标均已落盘后才清除待提交标记
         setCloudBaselineCommitPending(false, key: pullPendingKey)
-        cloudOfflineBanner = nil
+        setCloudOfflineBannerIfChanged(nil)
         if !silent {
             if preferRemote {
                 showToast("已采用云端数据（品牌 v\(brandRev) / 门店 v\(storeRev)）")
@@ -1457,7 +1457,7 @@ extension ShopStore {
             cfg.conflictVersion = 0
             saveCloudConfig(cfg)
             clearCloudConflictDetails()
-            cloudOfflineBanner = nil
+            setCloudOfflineBannerIfChanged(nil)
             return (true, "incremental", 0, 0, "无本地变更")
         }
 
@@ -1525,7 +1525,7 @@ extension ShopStore {
                     cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
                     cfg.lastPushError = res.error
                     saveCloudConfig(cfg)
-                    cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
+                    setCloudOfflineBannerIfChanged("云端暂不可用，本地改动已暂存待同步")
                 }
                 if !silent { showToast("增量推送失败：\(res.error)", isError: true) }
                 return (false, "incremental", totalApplied, totalConflicts, res.error)
@@ -1656,7 +1656,7 @@ extension ShopStore {
         } else {
             clearCloudConflictDetails()
         }
-        if totalConflicts == 0 { cloudOfflineBanner = nil }
+        if totalConflicts == 0 { setCloudOfflineBannerIfChanged(nil)}
         if !silent {
             if totalConflicts > 0 {
                 showToast("已推送 \(totalApplied) 条，\(totalConflicts) 条存在并发冲突", isError: true)
