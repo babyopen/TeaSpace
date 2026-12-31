@@ -446,7 +446,7 @@ struct InventoryView: View {
             } onDelete: { id in
                 store.deleteInventory(id)
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }

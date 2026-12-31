@@ -273,7 +273,7 @@ struct ExpiryView: View {
                 }
             )
             .environmentObject(store)
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }
@@ -281,7 +281,7 @@ struct ExpiryView: View {
             LabelPrintSheet(payload: payload) {
                 showPrinterSettings = true
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }

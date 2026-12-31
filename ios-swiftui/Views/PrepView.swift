@@ -39,6 +39,7 @@ struct PrepView: View {
     @State private var showBatchDeleteConfirm = false
     @State private var batchHapticTick = 0
     @State private var showHiddenBrandItems = false
+    @State private var hasLoadedCache = false
     @State private var cachedFilters: [String] = ["全部"]
     @State private var cachedFilteredDocs: [SopDoc] = []
     @State private var cachedVisibleIds: [String] = []
@@ -134,15 +135,16 @@ struct PrepView: View {
         cachedFilteredDocs = nextFiltered
         cachedVisibleIds = nextFiltered.map(\.id)
         cachedHiddenBrandSopCount = computeHiddenBrandSopCount()
+        hasLoadedCache = true
     }
 
     var body: some View {
-        let currentFilters = cachedFilters
-        let currentFiltered = cachedFilteredDocs
-        let visibleIds = cachedVisibleIds
+        let currentFilters = hasLoadedCache ? cachedFilters : computeFilters()
+        let currentFiltered = hasLoadedCache ? cachedFilteredDocs : computeFilteredDocs(using: currentFilters)
+        let visibleIds = hasLoadedCache ? cachedVisibleIds : currentFiltered.map(\.id)
         let hiddenSelCount = selectedIds.subtracting(visibleIds).count
         let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
-        let hiddenBrandSopCount = cachedHiddenBrandSopCount
+        let hiddenBrandSopCount = hasLoadedCache ? cachedHiddenBrandSopCount : computeHiddenBrandSopCount()
 
         return List {
             Section {
@@ -211,11 +213,11 @@ struct PrepView: View {
                                     }
                                 }
                             }
-                            .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+                            .insetGroupedRow()
 
                         if !isBatchMode && expandedId == doc.id {
                             prepDetailRow(doc)
-                                .adaptiveRowBackground(!store.state.settings.customBg.isEmpty)
+                                .insetGroupedRow()
                         }
                     }
                 }
@@ -236,10 +238,9 @@ struct PrepView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(10)
+        .insetGroupedSheetList()
         .contentMargins(.top, 4, for: .scrollContent)
-        .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
+        .background(InsetSheetLayout.sheetBackground.ignoresSafeArea())
         .sheet(isPresented: $showHiddenBrandItems) {
             HiddenBrandItemsSheet()
                 .glassSheetStyle()
@@ -264,7 +265,7 @@ struct PrepView: View {
             onCancelBatch: { exitBatchMode() }
         ) {
             if !store.isCloudReadOnly {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         createKind = .prep
                         sharedCreateTitle = ""
@@ -1390,5 +1391,30 @@ private struct PrepHistorySheet: View {
         } message: {
             Text("当前版本会先自动备份到历史记录，不会丢失。")
         }
+    }
+}
+
+/// 备料二级页底部弹出 Sheet 包装容器
+struct PrepSheetWrapper: View {
+    @Environment(\.dismiss) private var dismiss
+    var onBatchModeChange: ((Bool) -> Void)? = nil
+    @State private var selectedDetent: PresentationDetent = .large
+
+    var body: some View {
+        NavigationStack {
+            PrepView(onBatchModeChange: onBatchModeChange)
+                .navigationTitle("备料标准")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+        }
+        .presentationDetents([.large], selection: $selectedDetent)
+        .glassSheetStyle()
     }
 }

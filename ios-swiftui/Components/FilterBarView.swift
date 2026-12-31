@@ -8,23 +8,21 @@ struct FilterBarView: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassControlGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(options, id: \.self) { option in
-                        Button {
-                            selection = option
-                        } label: {
-                            Text(option)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .filterChip(selected: selection == option)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { option in
+                    Button {
+                        selection = option
+                    } label: {
+                        Text(option)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .filterChip(selected: selection == option)
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 2)

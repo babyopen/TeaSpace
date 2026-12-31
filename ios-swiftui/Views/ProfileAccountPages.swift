@@ -12,9 +12,14 @@ struct AccountSettingsPage: View {
     @State private var pickedAvatar: PhotosPickerItem?
     @State private var showLogoutConfirm = false
     @State private var showDeleteAccountSheet = false
+    @State private var initialAccountSnapshot: AccountInfo?
 
-    private var hasCustomBg: Bool {
-        !store.state.settings.customBg.isEmpty
+    private var isDirty: Bool {
+        guard let initial = initialAccountSnapshot else { return false }
+        return account.storeName != initial.storeName
+            || account.userName != initial.userName
+            || account.role != initial.role
+            || account.phone != initial.phone
     }
 
     private var displayName: String {
@@ -41,7 +46,23 @@ struct AccountSettingsPage: View {
     }
 
     var body: some View {
-        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+        InsetSheetContainer(
+            title: "个人与账号",
+            detents: [.medium, .large],
+            initialDetent: .large,
+            isDirty: isDirty,
+            onDiscard: {
+                if let initial = initialAccountSnapshot {
+                    account = initial
+                }
+            },
+            destinationModifier: ProfileSubpageDestinationModifier(target: .loginSecurity),
+            leadingToolbar: {
+                Button("保存") {
+                    saveProfile()
+                }
+            }
+        ) {
             Section {
                 VStack(spacing: 10) {
                     PhotosPicker(selection: $pickedAvatar, matching: .images) {
@@ -122,7 +143,7 @@ struct AccountSettingsPage: View {
                     keyboardType: .phonePad
                 )
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             if store.isCloudSignedIn {
                 Section {
@@ -137,7 +158,7 @@ struct AccountSettingsPage: View {
                             .lineLimit(1)
                     }
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
 
             Section {
@@ -158,15 +179,11 @@ struct AccountSettingsPage: View {
                     }
                 }
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
         }
-        .navigationTitle("个人与账号")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
-                    saveProfile()
-                }
+        .onAppear {
+            if initialAccountSnapshot == nil {
+                initialAccountSnapshot = account
             }
         }
         .onChange(of: store.cloudStore?.storeId) { _, _ in
@@ -297,7 +314,7 @@ struct LoginSecuritySettingsPage: View {
             } footer: {
                 Text("绑定邮箱可用于找回密码和接收账号安全通知。")
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
         }
         .navigationTitle("登录与安全")
         .navigationBarTitleDisplayMode(.inline)
@@ -316,6 +333,28 @@ struct LoginSecuritySettingsPage: View {
 
 // MARK: - 品牌与门店二级页
 
+private struct ProfileSubpageDestinationModifier: ViewModifier {
+    @EnvironmentObject private var store: ShopStore
+    let target: ProfileSettingsPage
+
+    func body(content: Content) -> some View {
+        content.navigationDestination(for: ProfileSettingsPage.self) { page in
+            if page == target {
+                switch page {
+                case .loginSecurity:
+                    LoginSecuritySettingsPage()
+                        .environmentObject(store)
+                case .members:
+                    MembersSettingsPage()
+                        .environmentObject(store)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+    }
+}
+
 struct BrandAndStoresSettingsPage: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
@@ -331,16 +370,17 @@ struct BrandAndStoresSettingsPage: View {
     @State private var deleteStoreConfirmText = ""
     @State private var statusMsg: (ok: Bool, text: String)? = nil
 
-    private var hasCustomBg: Bool {
-        !store.state.settings.customBg.isEmpty
-    }
-
     private var brandName: String {
         store.cloudBrand?.name ?? store.cloudConfig.brandName ?? ""
     }
 
     var body: some View {
-        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+        InsetSheetContainer(
+            title: "品牌与门店",
+            detents: [.medium, .large],
+            initialDetent: .large,
+            destinationModifier: ProfileSubpageDestinationModifier(target: .members)
+        ) {
             if let statusMsg {
                 Section {
                     Label(
@@ -350,7 +390,7 @@ struct BrandAndStoresSettingsPage: View {
                     .font(.subheadline)
                     .foregroundStyle(statusMsg.ok ? .green : .red)
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
 
             if !brandName.isEmpty {
@@ -382,7 +422,7 @@ struct BrandAndStoresSettingsPage: View {
                         }
                     }
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
 
             Section {
@@ -487,7 +527,7 @@ struct BrandAndStoresSettingsPage: View {
             } footer: {
                 Text("点击门店可切换当前门店；停用/删除当前门店后将自动落到其他可用门店。\(store.brandDataEditNotice)")
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             if store.hasCloudPermission("memberManage") || store.isCloudBrandOwner {
                 Section {
@@ -539,11 +579,9 @@ struct BrandAndStoresSettingsPage: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
         }
-        .navigationTitle("品牌与门店")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if store.isCloudSignedIn {
                 Task { _ = await store.cloudListMyStores() }
@@ -684,7 +722,7 @@ struct MembersSettingsPage: View {
             } footer: {
                 Text("成员角色与权限按当前门店生效；总账号行对全品牌门店可见。")
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             if let memberStatusMsg {
                 Section {
@@ -695,7 +733,7 @@ struct MembersSettingsPage: View {
                     .font(.subheadline)
                     .foregroundStyle(memberStatusMsg.ok ? .green : .red)
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
 
             if let user = store.cloudUser {
@@ -861,7 +899,7 @@ struct MembersSettingsPage: View {
                 } footer: {
                     Text("「在本店停用」只影响本店，「移出本店」解除本店关系，「停用账号」为全局停用。")
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
 
                 Section {
                     Button {
@@ -884,7 +922,7 @@ struct MembersSettingsPage: View {
                         }
                     }
                 }
-                .adaptiveRowBackground(hasCustomBg)
+                .insetGroupedRow()
             }
         }
         .navigationTitle("成员与角色")
