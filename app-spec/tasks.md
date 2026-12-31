@@ -40,3 +40,8 @@
 - 范围：成员按店组织、新增/改角色必带 storeId、已有账号加店/调店/移出本店、全局停用与按店停用分开、品牌/门店改名、门店软删除归档 30 天可恢复、停用门店不可进、审计日志、同步 STORE_MISMATCH 校验、登录记住上次门店、双标签防护、guest 数据提示导入；brandManage 品牌级权限不可覆盖授予。
 - 方案 A 定版（用户确认有意改版）：无 Tab 顶部常驻当前门店条；切店入口在「我的」页，多门店时显示（Web 多店入口 / iOS 切换门店 Menu）；单店/访客不显示当前门店标识。
 - REQ-005 仍为 needs_verification，待双设备真机验收后更新。
+
+## REQ-010 双通道更新发布改造（2026-12-31，in_review）
+
+- 范围：仅 `.github/workflows/*.yml`、`README.md`、`app-spec/**`；OTA manifest 生成脚本 `scripts/build-update-manifests.mjs` 与客户端判新逻辑由并行任务交付，workflow 已按约定参数调用并带内联兜底与发布前自检。
+- 待验证：功能分支手动触发三条 workflow 均只产 artifact 不动 Release；main 发布后 Release 资产齐全（APK/www-update.zip/双 manifest/原生 IPA/ios-release.json/Legacy IPA）；客户端 OTA 判新下载与原生版更新提示真机各验一轮。

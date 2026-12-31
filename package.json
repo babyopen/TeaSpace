@@ -10,7 +10,9 @@
     "cap:init": "npm run sync:web && npx cap sync android",
     "cap:ios:sync": "npm run sync:web && node scripts/ensure-capacitor-ios.mjs && npx cap sync ios",
     "build:android:debug": "npm run sync:web && node scripts/ensure-capacitor-android.mjs && npx cap sync android",
-    "build:ios:legacy": "npm run sync:web && node scripts/ensure-capacitor-ios.mjs && npx cap sync ios"
+    "build:ios:legacy": "npm run sync:web && node scripts/ensure-capacitor-ios.mjs && npx cap sync ios",
+    "test:update": "node scripts/test-update.js",
+    "build:update-manifests": "node scripts/build-update-manifests.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

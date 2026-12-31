@@ -54,6 +54,7 @@
     loadSource('js/cloud-sync.js'),
     loadSource('js/cloud-sync-engine.js'),
     loadSource('js/cloud-sync-ui.js'),
+    loadSource('js/update-manager.js'),
     loadSource('js/ota.js'),
     `
     let passed = 0;
