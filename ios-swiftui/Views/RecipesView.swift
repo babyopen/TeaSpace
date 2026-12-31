@@ -106,79 +106,71 @@ struct HiddenBrandBadge: View {
 /// 已隐藏管理弹窗：配方+备料分区、逐条恢复、全部恢复（与 Web 新版形态一致）
 struct HiddenBrandItemsSheet: View {
     @EnvironmentObject private var store: ShopStore
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty {
-                    Section {
-                        ContentUnavailableView(
-                            "没有已隐藏的总部条目",
-                            systemImage: "eye",
-                            description: Text("在本店隐藏的总部配方与备料会出现在这里，可随时恢复显示")
-                        )
-                        .listRowBackground(Color.clear)
-                    }
-                }
-                if !store.hiddenBrandRecipes.isEmpty {
-                    Section("总部配方（\(store.hiddenBrandRecipes.count)）") {
-                        ForEach(store.hiddenBrandRecipes) { recipe in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(recipe.name).font(.body.weight(.medium))
-                                    Text(recipe.category).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("恢复显示") {
-                                    store.setBrandRecipeHidden(recipe.id, hidden: false)
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .disabled(!store.canHideBrandRecipes)
-                            }
-                        }
-                    }
-                }
-                if !store.hiddenBrandSopDocs.isEmpty {
-                    Section("总部备料（\(store.hiddenBrandSopDocs.count)）") {
-                        ForEach(store.hiddenBrandSopDocs) { doc in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(doc.title).font(.body.weight(.medium))
-                                    Text(doc.category).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("恢复显示") {
-                                    store.setBrandSopHidden(doc.id, hidden: false)
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .disabled(!store.canHideBrandSop)
-                            }
-                        }
-                    }
-                }
-                if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty {
-                    Section {
-                        Button("全部恢复显示") {
-                            store.restoreAllHiddenBrandItems()
-                        }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(AppTheme.brand(for: scheme))
-                        .frame(maxWidth: .infinity)
-                        .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop)
-                    }
+        InsetSheetContainer(title: "已隐藏的总部条目") {
+            if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty {
+                Section {
+                    ContentUnavailableView(
+                        "没有已隐藏的总部条目",
+                        systemImage: "eye",
+                        description: Text("在本店隐藏的总部配方与备料会出现在这里，可随时恢复显示")
+                    )
+                    .listRowBackground(Color.clear)
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("已隐藏的总部条目")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+            if !store.hiddenBrandRecipes.isEmpty {
+                Section("总部配方（\(store.hiddenBrandRecipes.count)）") {
+                    ForEach(store.hiddenBrandRecipes) { recipe in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(recipe.name).font(.body.weight(.medium))
+                                Text(recipe.category).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复显示") {
+                                store.setBrandRecipeHidden(recipe.id, hidden: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .disabled(!store.canHideBrandRecipes)
+                        }
+                    }
                 }
+                .insetGroupedRow()
+            }
+            if !store.hiddenBrandSopDocs.isEmpty {
+                Section("总部备料（\(store.hiddenBrandSopDocs.count)）") {
+                    ForEach(store.hiddenBrandSopDocs) { doc in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(doc.title).font(.body.weight(.medium))
+                                Text(doc.category).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复显示") {
+                                store.setBrandSopHidden(doc.id, hidden: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .disabled(!store.canHideBrandSop)
+                        }
+                    }
+                }
+                .insetGroupedRow()
+            }
+            if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty {
+                Section {
+                    Button("全部恢复显示") {
+                        store.restoreAllHiddenBrandItems()
+                    }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(AppTheme.brand(for: scheme))
+                    .frame(maxWidth: .infinity)
+                    .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop)
+                }
+                .insetGroupedRow()
             }
         }
     }
@@ -199,7 +191,6 @@ struct RecipesView: View {
     @State private var pendingDeleteRecipe: Recipe?
     @State private var historyRecipeId: String?
     @State private var isBatchMode = false
-    @State private var isPrepBatchMode = false
     @State private var selectedIds: Set<String> = []
     @State private var showBatchMoveSheet = false
     @State private var showBatchDeleteConfirm = false
@@ -496,7 +487,7 @@ struct RecipesView: View {
             }
             .batchBottomToolbar(
                 isActive: isBatchMode,
-                hideTabBar: isBatchMode || (showPrep && isPrepBatchMode),
+                hideTabBar: isBatchMode,
                 items: [
                     BatchActionItem(
                         id: "move",
@@ -531,16 +522,10 @@ struct RecipesView: View {
                     }
                 ]
             )
-            .navigationDestination(isPresented: $showPrep) {
-                PrepView { active in
-                    isPrepBatchMode = active
-                }
-                .hideTabBarWhenPushed()
-            }
-            .onChange(of: showPrep) { _, visible in
-                if !visible {
-                    isPrepBatchMode = false
-                }
+            .sheet(isPresented: $showPrep) {
+                PrepSheetWrapper()
+                    .environmentObject(store)
+                    .tint(AppTheme.brand(for: scheme))
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)

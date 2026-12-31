@@ -183,6 +183,9 @@ enum KeychainHelper {
 final class ShopStore: ObservableObject {
     @Published var state: ShopState {
         didSet {
+            if !isApplyingCloudPull {
+                localStateRevision &+= 1
+            }
             if oldValue.settings.accentColor != state.settings.accentColor {
                 AppTheme.customAccentHex = state.settings.accentColor
             }
@@ -249,6 +252,27 @@ final class ShopStore: ObservableObject {
         "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_baseline_v1"
     }
 
+    func cloudBaselinePendingKey(for sid: String? = nil, accountKey: String? = nil) -> String {
+        let storePart = Self.sanitizeStoreId(sid ?? activeStoreId)
+        let rawAccount = accountKey ?? cloudUser?.userId ?? cloudUser?.username ?? cloudUser?.email ?? "default"
+        let trimmed = rawAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountPart = Self.sanitizeStoreId(trimmed.isEmpty ? "default" : trimmed)
+        return "teaspace_account_\(accountPart)_store_\(storePart)_cloud_baseline_pending_v1"
+    }
+
+    var isCloudBaselineCommitPending: Bool {
+        defaults.bool(forKey: cloudBaselinePendingKey())
+    }
+
+    func setCloudBaselineCommitPending(_ pending: Bool, key: String? = nil) {
+        let targetKey = key ?? cloudBaselinePendingKey()
+        if pending {
+            defaults.set(true, forKey: targetKey)
+        } else {
+            defaults.removeObject(forKey: targetKey)
+        }
+    }
+
     func cloudSyncMetaKey(for sid: String? = nil) -> String {
         "teaspace_store_\(Self.sanitizeStoreId(sid ?? activeStoreId))_cloud_meta_v1"
     }
@@ -310,6 +334,8 @@ final class ShopStore: ObservableObject {
     @Published var cloudSyncBusy: Bool = false
     @Published var cloudConflictSummary: String = ""
     var cloudSyncGateBusy: Bool = false
+    var localStateRevision: Int = 0
+    var cloudSessionGeneration: Int = 0
     @Published var offlineGuestMode: Bool = false
     @Published var cloudOfflineBanner: String? = nil
     /// guest 离线数据登录后导入提示（不自动合并，用户确认才导入当前店）
@@ -446,7 +472,7 @@ final class ShopStore: ObservableObject {
     // MARK: - 持久化（防抖保存 + Keychain 与背景图按需写入，消除主线程卡顿）
 
     private func scheduleSave() {
-        guard !isBootstrapping else { return }
+        guard !isBootstrapping, !isApplyingCloudPull else { return }
         // 在状态实际变更的当下捕获是否允许触发云端自动推送，
         // 避免 220ms 异步延迟后 isApplyingCloudPull/suppressCloudAutoPush 已被重置导致误标 pendingPush
         let shouldTriggerCloudPush = !isApplyingCloudPull && !suppressCloudAutoPush
@@ -497,9 +523,14 @@ final class ShopStore: ObservableObject {
         sanitized.settings.customBg = currentBg.isEmpty ? "" : Self.bgFileSentinel
         let payload = sanitized
         let storageKey = Self.stateStorageKey(for: activeStoreId)
-        persistenceQueue.async {
-            if let data = try? JSONEncoder().encode(payload) {
+        persistenceQueue.async { [weak self] in
+            do {
+                let data = try JSONEncoder().encode(payload)
                 UserDefaults.standard.set(data, forKey: storageKey)
+            } catch {
+                Task { @MainActor [weak self] in
+                    self?.showToast("本地保存失败，请检查数据后重试", isError: true)
+                }
             }
         }
         if triggerCloudPush {
@@ -757,12 +788,22 @@ final class ShopStore: ObservableObject {
 
     func upsertRecipe(_ recipe: Recipe) {
         if let idx = state.recipes.firstIndex(where: { $0.id == recipe.id }) {
+            let allowed = state.recipes[idx].isStoreOrigin ? canWriteStoreRecipes : canWriteBrandRecipes
+            guard allowed else {
+                showToast("权限不足，无法修改该配方", isError: true)
+                return
+            }
             var copy = recipe
             if copy.version == nil { copy.version = state.recipes[idx].version }
             if copy.revisions == nil { copy.revisions = state.recipes[idx].revisions }
             state.recipes[idx] = copy
             showToast("已更新配方「\(copy.name)」")
         } else {
+            let allowed = recipe.isStoreOrigin ? canWriteStoreRecipes : canWriteBrandRecipes
+            guard allowed else {
+                showToast("权限不足，无法新增该配方", isError: true)
+                return
+            }
             state.recipes.insert(recipe, at: 0)
             showToast("已添加配方「\(recipe.name)」")
         }
@@ -776,6 +817,10 @@ final class ShopStore: ObservableObject {
             return
         }
         let current = state.recipes[idx]
+        guard current.isStoreOrigin ? canWriteStoreRecipes : canWriteBrandRecipes else {
+            showToast("权限不足，无法修改该配方", isError: true)
+            return
+        }
         let curVer = current.currentVersion
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let snap = RecipeRevision(
@@ -805,6 +850,10 @@ final class ShopStore: ObservableObject {
     func restoreRecipeRevision(recipeId: String, revisionId: String) {
         guard let idx = state.recipes.firstIndex(where: { $0.id == recipeId }) else { return }
         let current = state.recipes[idx]
+        guard current.isStoreOrigin ? canWriteStoreRecipes : canWriteBrandRecipes else {
+            showToast("权限不足，无法回滚该配方", isError: true)
+            return
+        }
         guard let rev = (current.revisions ?? []).first(where: { $0.id == revisionId }) else { return }
         let curVer = current.currentVersion
         let backup = RecipeRevision(
@@ -838,6 +887,11 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteRecipe(_ id: String) {
+        guard let target = state.recipes.first(where: { $0.id == id }) else { return }
+        guard target.isStoreOrigin ? canWriteStoreRecipes : canWriteBrandRecipes else {
+            showToast("权限不足，无法删除该配方", isError: true)
+            return
+        }
         state.recipes.removeAll { $0.id == id }
         showToast("已删除配方")
     }
@@ -854,6 +908,11 @@ final class ShopStore: ObservableObject {
     var canWriteStoreRecipes: Bool { !isCloudSignedIn || hasCloudPermission("storeRecipeWrite") }
     var canWriteBrandSop: Bool { !isCloudSignedIn || hasCloudPermission("sopWrite") }
     var canWriteStoreSop: Bool { !isCloudSignedIn || hasCloudPermission("storeSopWrite") }
+    var canWriteBrandSettings: Bool { !isCloudSignedIn || hasCloudPermission("brandSettingsWrite") }
+    var canWriteStoreSettings: Bool { !isCloudSignedIn || hasCloudPermission("storeSettingsManage") }
+    var canWriteInventory: Bool { !isCloudSignedIn || hasCloudPermission("inventoryWrite") }
+    var canWriteBatches: Bool { !isCloudSignedIn || hasCloudPermission("batchWrite") }
+    var canSubmitStocktake: Bool { !isCloudSignedIn || hasCloudPermission("stocktakeSubmit") }
     var canHideBrandRecipes: Bool {
         isCloudSignedIn && !canWriteBrandRecipes && hasCloudPermission("storeSettingsManage")
     }
@@ -878,6 +937,10 @@ final class ShopStore: ObservableObject {
     }
 
     func setBrandRecipeHidden(_ id: String, hidden: Bool) {
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
         var ids = state.settings.hiddenBrandRecipeIds ?? []
         if hidden {
             if !ids.contains(id) { ids.append(id) }
@@ -889,6 +952,10 @@ final class ShopStore: ObservableObject {
     }
 
     func setBrandSopHidden(_ id: String, hidden: Bool) {
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
         var ids = state.settings.hiddenBrandSopIds ?? []
         if hidden {
             if !ids.contains(id) { ids.append(id) }
@@ -900,6 +967,10 @@ final class ShopStore: ObservableObject {
     }
 
     func restoreAllHiddenBrandItems() {
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
         state.settings.hiddenBrandRecipeIds = []
         state.settings.hiddenBrandSopIds = []
         showToast("已恢复显示全部总部条目")
@@ -942,6 +1013,10 @@ final class ShopStore: ObservableObject {
     /// 批量导入总部物料（获取弹窗点「导入」后调用）
     @discardableResult
     func batchImportMaterialCatalog() -> (added: Int, skipped: Int) {
+        guard canWriteInventory else {
+            showToast("权限不足，无法导入物料", isError: true)
+            return (0, 0)
+        }
         let plan = materialCatalogImportPlan()
         guard plan.total > 0 else {
             showToast("云端总部物料库暂无可导入数据", isError: true)
@@ -977,6 +1052,10 @@ final class ShopStore: ObservableObject {
     // MARK: - 配方快捷标签管理
 
     func addSnippet(_ raw: String, isIngredient: Bool) {
+        guard canWriteBrandSettings else {
+            showToast("权限不足，无法修改快捷标签", isError: true)
+            return
+        }
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if !trimmed.hasSuffix("：") && !trimmed.hasSuffix(":") {
@@ -999,6 +1078,10 @@ final class ShopStore: ObservableObject {
     }
 
     func removeSnippet(_ tag: String, isIngredient: Bool) {
+        guard canWriteBrandSettings else {
+            showToast("权限不足，无法修改快捷标签", isError: true)
+            return
+        }
         if isIngredient {
             state.settings.ingredientSnippets.removeAll { $0 == tag }
         } else {
@@ -1008,6 +1091,10 @@ final class ShopStore: ObservableObject {
     }
 
     func renameSnippet(from oldTag: String, to rawNew: String, isIngredient: Bool) {
+        guard canWriteBrandSettings else {
+            showToast("权限不足，无法修改快捷标签", isError: true)
+            return
+        }
         var trimmed = rawNew.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             showToast("标签名称不能为空", isError: true)
@@ -1041,6 +1128,10 @@ final class ShopStore: ObservableObject {
     // MARK: - 仓库 CRUD
 
     func upsertInventory(_ item: InventoryItem) {
+        guard canWriteInventory else {
+            showToast("权限不足，无法修改库存", isError: true)
+            return
+        }
         if let idx = state.inventory.firstIndex(where: { $0.id == item.id }) {
             state.inventory[idx] = item
             showToast("已更新原料「\(item.name)」")
@@ -1051,12 +1142,20 @@ final class ShopStore: ObservableObject {
     }
 
     func adjustStock(id: String, delta: Double) {
+        guard canWriteInventory else {
+            showToast("权限不足，无法修改库存", isError: true)
+            return
+        }
         guard let idx = state.inventory.firstIndex(where: { $0.id == id }) else { return }
         let next = max(0, ((state.inventory[idx].qty + delta) * 100).rounded() / 100)
         state.inventory[idx].qty = next
     }
 
     func setStock(id: String, qty: Double) {
+        guard canWriteInventory else {
+            showToast("权限不足，无法修改库存", isError: true)
+            return
+        }
         guard let idx = state.inventory.firstIndex(where: { $0.id == id }) else { return }
         let next = max(0, (qty * 100).rounded() / 100)
         state.inventory[idx].qty = next
@@ -1064,6 +1163,10 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteInventory(_ id: String) {
+        guard canWriteInventory else {
+            showToast("权限不足，无法删除原料", isError: true)
+            return
+        }
         state.inventory.removeAll { $0.id == id }
         showToast("已删除原料")
     }
@@ -1077,6 +1180,10 @@ final class ShopStore: ObservableObject {
     }
 
     func addStocktakeLog(_ record: StocktakeRecord) {
+        guard canSubmitStocktake else {
+            showToast("权限不足，无法提交盘点记录", isError: true)
+            return
+        }
         var logs = state.stocktakeLogs ?? []
         logs.insert(record, at: 0)
         if logs.count > Self.maxStocktakeLogs {
@@ -1086,6 +1193,10 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteStocktakeLog(_ id: String) {
+        guard canSubmitStocktake else {
+            showToast("权限不足，无法删除盘点记录", isError: true)
+            return
+        }
         guard var logs = state.stocktakeLogs else { return }
         logs.removeAll { $0.id == id }
         state.stocktakeLogs = logs
@@ -1095,6 +1206,10 @@ final class ShopStore: ObservableObject {
     // MARK: - 效期批次 CRUD
 
     func upsertBatch(_ batch: ExpiryBatch) {
+        guard canWriteBatches else {
+            showToast("权限不足，无法修改效期批次", isError: true)
+            return
+        }
         if let idx = state.batches.firstIndex(where: { $0.id == batch.id }) {
             state.batches[idx] = batch
             showToast("已更新效期记录")
@@ -1105,6 +1220,10 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteBatch(_ id: String) {
+        guard canWriteBatches else {
+            showToast("权限不足，无法核销/移除批次", isError: true)
+            return
+        }
         state.batches.removeAll { $0.id == id }
         showToast("已核销/移除批次")
     }
@@ -1115,11 +1234,21 @@ final class ShopStore: ObservableObject {
         var copy = doc
         copy.updatedAt = DateHelper.offsetDate(0)
         if let idx = state.sopDocs.firstIndex(where: { $0.id == copy.id }) {
+            let allowed = state.sopDocs[idx].isStoreOrigin ? canWriteStoreSop : canWriteBrandSop
+            guard allowed else {
+                showToast("权限不足，无法修改该备料", isError: true)
+                return
+            }
             if copy.version == nil { copy.version = state.sopDocs[idx].version }
             if copy.revisions == nil { copy.revisions = state.sopDocs[idx].revisions }
             state.sopDocs[idx] = copy
             showToast("已更新备料「\(copy.title)」")
         } else {
+            let allowed = copy.isStoreOrigin ? canWriteStoreSop : canWriteBrandSop
+            guard allowed else {
+                showToast("权限不足，无法新增该备料", isError: true)
+                return
+            }
             state.sopDocs.insert(copy, at: 0)
             showToast("已新增备料「\(copy.title)」")
         }
@@ -1133,6 +1262,10 @@ final class ShopStore: ObservableObject {
             return
         }
         let current = state.sopDocs[idx]
+        guard current.isStoreOrigin ? canWriteStoreSop : canWriteBrandSop else {
+            showToast("权限不足，无法修改该备料", isError: true)
+            return
+        }
         let curVer = current.currentVersion
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let snap = SopRevision(
@@ -1168,6 +1301,10 @@ final class ShopStore: ObservableObject {
     func restoreSopRevision(docId: String, revisionId: String) {
         guard let idx = state.sopDocs.firstIndex(where: { $0.id == docId }) else { return }
         let current = state.sopDocs[idx]
+        guard current.isStoreOrigin ? canWriteStoreSop : canWriteBrandSop else {
+            showToast("权限不足，无法回滚该备料", isError: true)
+            return
+        }
         guard let rev = (current.revisions ?? []).first(where: { $0.id == revisionId }) else { return }
         let curVer = current.currentVersion
         let backup = SopRevision(
@@ -1212,6 +1349,11 @@ final class ShopStore: ObservableObject {
     }
 
     func deleteSop(_ id: String) {
+        guard let target = state.sopDocs.first(where: { $0.id == id }) else { return }
+        guard target.isStoreOrigin ? canWriteStoreSop : canWriteBrandSop else {
+            showToast("权限不足，无法删除该备料", isError: true)
+            return
+        }
         state.sopDocs.removeAll { $0.id == id }
         showToast("已删除备料项")
     }

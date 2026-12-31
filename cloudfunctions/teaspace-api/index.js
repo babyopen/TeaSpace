@@ -63,6 +63,7 @@ const VALID_EMAIL_PURPOSES = new Set(['bind', 'reset', 'login']);
 const SYNC_PAGE_SIZE = 500;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 天（P1 修复：缩短被盗 token 窗口，活跃会话滑动续期）
 const MIN_PASSWORD_LENGTH = 8; // 新设密码下限（存量密码登录不受影响）
+const MAX_PASSWORD_LENGTH = 128; // 密码长度上限，防止超长输入拖慢 scrypt
 const SCHEMA_VERSION = 1;
 
 // ===== 预留扩展点 1：数据分层映射表 =====
@@ -81,7 +82,7 @@ const ENTITY_SCOPE_MAP = {
 const VALID_ENTITY_TYPES = new Set(Object.keys(ENTITY_SCOPE_MAP));
 // 服务端同步数据校验（P1 修复）：客户端白名单只是体验层，服务端才是边界
 const BRAND_SETTING_KEYS = new Set(['recipeCategories', 'inventoryCategories', 'prepCategories', 'ingredientSnippets', 'stepSnippets']);
-const STORE_SETTING_KEYS = new Set(['expiryWarningMinutes', 'expiryWarningDays', 'hiddenBrandRecipeIds', 'hiddenBrandSopIds', 'printer']);
+const STORE_SETTING_KEYS = new Set(['expiryWarningMinutes', 'expiryWarningDays', 'hiddenBrandRecipeIds', 'hiddenBrandSopIds', 'hiddenInventoryIds', 'printer']);
 const PRINTER_SETTING_KEYS = new Set(['enabled', 'region', 'sn', 'paperWidth', 'paperHeight', 'direction', 'copies']);
 const SYNC_SECRET_KEYS = new Set(['ukey', 'apiKey', 'password', 'passwordHash', 'passwordSalt', 'token']);
 const MAX_SYNC_ITEM_BYTES = 256 * 1024;
@@ -188,6 +189,45 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS'
 };
+
+function buildCorsHeaders(event) {
+  const rawAllowed = String(process.env.ALLOWED_ORIGINS || '').trim();
+  if (!rawAllowed) return CORS_HEADERS;
+  const allowList = rawAllowed.split(',').map((s) => s.trim()).filter(Boolean);
+  if (allowList.length === 0 || allowList.includes('*')) return CORS_HEADERS;
+  const headers = (event && event.headers) || {};
+  const originKey = Object.keys(headers).find((k) => k.toLowerCase() === 'origin');
+  const origin = originKey ? String(headers[originKey] || '').trim() : '';
+  if (origin && allowList.includes(origin)) {
+    return {
+      ...CORS_HEADERS,
+      'Access-Control-Allow-Origin': origin,
+      'Vary': 'Origin'
+    };
+  }
+  return {
+    ...CORS_HEADERS,
+    'Access-Control-Allow-Origin': allowList[0],
+    'Vary': 'Origin'
+  };
+}
+
+async function fetchAllDocs(collectionName, whereClause, pageSize = 200) {
+  const results = [];
+  let offset = 0;
+  for (;;) {
+    const res = await db.collection(collectionName)
+      .where(whereClause)
+      .skip(offset)
+      .limit(pageSize)
+      .get();
+    const batch = (res && Array.isArray(res.data)) ? res.data : [];
+    results.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += batch.length;
+  }
+  return results;
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -420,15 +460,29 @@ async function verifyAndConsumeEmailCode(email, purpose, code) {
   return { ok: true, record };
 }
 
-function hashPassword(password, saltHex) {
+function scryptAsync(password, salt, keylen) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+async function hashPassword(password, saltHex) {
+  const pwd = String(password || '');
+  if (pwd.length > MAX_PASSWORD_LENGTH) {
+    throw new Error('密码长度不能超过 128 位');
+  }
   const salt = saltHex || crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  const derived = (await scryptAsync(pwd, salt, 64)).toString('hex');
   return { salt, hash: derived };
 }
 
-function verifyPassword(password, salt, expectedHash) {
-  if (!salt || !expectedHash) return false;
-  const derived = crypto.scryptSync(String(password), salt, 64);
+async function verifyPassword(password, salt, expectedHash) {
+  const pwd = String(password || '');
+  if (!salt || !expectedHash || !pwd || pwd.length > MAX_PASSWORD_LENGTH) return false;
+  const derived = await scryptAsync(pwd, salt, 64);
   const expected = Buffer.from(String(expectedHash), 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
@@ -438,9 +492,16 @@ function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+let __warnedEncryptKeyFallback = false;
 function getDataEncryptKey() {
-  const raw = String(process.env.DATA_ENCRYPT_KEY || process.env.CLOUDBASE_APIKEY || '').trim();
+  const dedicated = String(process.env.DATA_ENCRYPT_KEY || '').trim();
+  const fallback = String(process.env.CLOUDBASE_APIKEY || '').trim();
+  const raw = dedicated || fallback;
   if (!raw) return null;
+  if (!dedicated && fallback && !__warnedEncryptKeyFallback) {
+    __warnedEncryptKeyFallback = true;
+    console.warn('[teaspace-api] DATA_ENCRYPT_KEY 未配置，正回退使用 CLOUDBASE_APIKEY；建议单独配置以防轮换后历史加密数据失效');
+  }
   return crypto.createHash('sha256').update(`teaspace_enc_v1:${raw}`).digest();
 }
 
@@ -643,12 +704,12 @@ function isHttpEvent(event) {
   return Boolean(event && (event.httpMethod || (event.requestContext && event.requestContext.http)));
 }
 
-function formatResponse(body, statusCode = 200, httpMode = false) {
+function formatResponse(body, statusCode = 200, httpMode = false, corsHeaders = CORS_HEADERS) {
   if (!httpMode) return body;
   return {
     isBase64Encoded: false,
     statusCode,
-    headers: CORS_HEADERS,
+    headers: corsHeaders,
     body: JSON.stringify(body)
   };
 }
@@ -1166,18 +1227,19 @@ exports.main = async (event) => {
   const httpMode = isHttpEvent(event);
   const method = String((event && (event.httpMethod || (event.requestContext && event.requestContext.http && event.requestContext.http.method))) || '').toUpperCase();
 
+  const responseCors = buildCorsHeaders(event);
   if (httpMode && method === 'OPTIONS') {
     return {
       isBase64Encoded: false,
       statusCode: 204,
-      headers: CORS_HEADERS,
+      headers: responseCors,
       body: ''
     };
   }
 
   const input = parseInput(event);
   if (input.__parseError) {
-    return formatResponse({ ok: false, error: input.__parseError }, 400, httpMode);
+    return formatResponse({ ok: false, error: input.__parseError }, 400, httpMode, responseCors);
   }
 
   const action = String(input.action || 'health').trim();
@@ -1218,32 +1280,32 @@ exports.main = async (event) => {
       const displayName = String(input.displayName || '品牌主').trim();
 
       if (!storeName) {
-        return formatResponse({ ok: false, error: '请填写首家门店名称' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请填写首家门店名称' }, 400, httpMode, responseCors);
       }
       if (!isValidUsername(username)) {
-        return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode, responseCors);
       }
-      if (password.length < MIN_PASSWORD_LENGTH) {
-        return formatResponse({ ok: false, error: '密码长度至少 8 位' }, 400, httpMode);
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: `密码长度需为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位` }, 400, httpMode, responseCors);
       }
 
       const registerRateKey = `register:${getClientIp(event)}`;
       const registerLimit = await checkRateLimit(registerRateKey, 5, 60 * 60 * 1000);
       if (registerLimit.limited) {
-        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `注册过于频繁，请 ${registerLimit.retryAfterSec} 秒后重试` }, 429, httpMode);
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `注册过于频繁，请 ${registerLimit.retryAfterSec} 秒后重试` }, 429, httpMode, responseCors);
       }
       await recordRateAttempt(registerRateKey, 60 * 60 * 1000);
 
       const existRes = await db.collection('users').where({ username }).limit(1).get();
       if (existRes.data && existRes.data.length > 0) {
-        return formatResponse({ ok: false, error: '该账号已存在，请更换账号或直接登录' }, 409, httpMode);
+        return formatResponse({ ok: false, error: '该账号已存在，请更换账号或直接登录' }, 409, httpMode, responseCors);
       }
 
       const now = nowIso();
       const brandId = randomId('br', 6);
       const storeId = randomId('st', 6);
       const userId = randomId('u', 6);
-      const { salt, hash } = hashPassword(password);
+      const { salt, hash } = await hashPassword(password);
 
       const brandDoc = {
         brandId,
@@ -1299,7 +1361,7 @@ exports.main = async (event) => {
         if (storeAddRes && storeAddRes.id) await db.collection('stores').doc(storeAddRes.id).remove().catch(() => {});
         if (brandAddRes && brandAddRes.id) await db.collection('brands').doc(brandAddRes.id).remove().catch(() => {});
         if (isDuplicateKeyError(err)) {
-          return formatResponse({ ok: false, error: '该账号已存在，请更换账号或直接登录' }, 409, httpMode);
+          return formatResponse({ ok: false, error: '该账号已存在，请更换账号或直接登录' }, 409, httpMode, responseCors);
         }
         throw err;
       }
@@ -1334,7 +1396,7 @@ exports.main = async (event) => {
       const username = normalizeUsername(input.username);
       const password = String(input.password || '');
       if (!username || !password) {
-        return formatResponse({ ok: false, error: '请输入账号和密码' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入账号和密码' }, 400, httpMode, responseCors);
       }
 
       const clientIp = getClientIp(event);
@@ -1344,24 +1406,24 @@ exports.main = async (event) => {
       const userLimit = await checkRateLimit(loginUserKey, 10, loginWindowMs);
       const ipLimit = userLimit.limited ? userLimit : await checkRateLimit(loginIpKey, 30, loginWindowMs);
       if (ipLimit.limited) {
-        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `登录尝试过于频繁，请 ${ipLimit.retryAfterSec} 秒后重试` }, 429, httpMode);
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `登录尝试过于频繁，请 ${ipLimit.retryAfterSec} 秒后重试` }, 429, httpMode, responseCors);
       }
 
       const userRes = await db.collection('users').where({ username }).limit(1).get();
       const user = (userRes.data && userRes.data[0]) || null;
-      if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+      if (!user || !(await verifyPassword(password, user.passwordSalt, user.passwordHash))) {
         await recordRateAttempt(loginUserKey, loginWindowMs);
         await recordRateAttempt(loginIpKey, loginWindowMs);
-        return formatResponse({ ok: false, error: '账号或密码错误' }, 401, httpMode);
+        return formatResponse({ ok: false, error: '账号或密码错误' }, 401, httpMode, responseCors);
       }
       await clearRateLimit(loginUserKey);
       if (user.active === false) {
-        return formatResponse({ ok: false, error: '该账号已被停用，请联系管理员' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该账号已被停用，请联系管理员' }, 403, httpMode, responseCors);
       }
 
       const ctx = await resolveUserContext(user, String(input.storeId || '').trim());
       if (ctx.error) {
-        return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode);
+        return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode, responseCors);
       }
 
       const session = await createSession(user, ctx);
@@ -1388,20 +1450,26 @@ exports.main = async (event) => {
       const purpose = String(input.purpose || '').trim();
       const email = normalizeEmail(input.email);
       if (!VALID_EMAIL_PURPOSES.has(purpose)) {
-        return formatResponse({ ok: false, error: '无效的验证码用途' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '无效的验证码用途' }, 400, httpMode, responseCors);
       }
       if (!isValidEmail(email)) {
-        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode, responseCors);
       }
+      const sendIpKey = `email-send-ip:${getClientIp(event)}`;
+      const sendIpLimit = await checkRateLimit(sendIpKey, 15, 60 * 60 * 1000);
+      if (sendIpLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `请求过于频繁，请 ${sendIpLimit.retryAfterSec} 秒后重试` }, 429, httpMode, responseCors);
+      }
+      await recordRateAttempt(sendIpKey, 60 * 60 * 1000);
 
       if (purpose === 'bind') {
         const bindAuth = await requireAuth(input.token);
         if (bindAuth.error) {
-          return formatResponse({ ok: false, error: bindAuth.error }, bindAuth.statusCode, httpMode);
+          return formatResponse({ ok: false, error: bindAuth.error }, bindAuth.statusCode, httpMode, responseCors);
         }
         const takenByOther = await isEmailTakenByOther(email, bindAuth.user.userId);
         if (takenByOther) {
-          return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
+          return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode, responseCors);
         }
       }
 
@@ -1410,7 +1478,7 @@ exports.main = async (event) => {
       const memElapsed = Date.now() - memLastTs;
       if (memLastTs && memElapsed < EMAIL_CODE_COOLDOWN_MS) {
         const waitSec = Math.max(1, Math.ceil((EMAIL_CODE_COOLDOWN_MS - memElapsed) / 1000));
-        return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode);
+        return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode, responseCors);
       }
       const lastRes = await db.collection('email_codes')
         .where({ email, purpose })
@@ -1423,7 +1491,7 @@ exports.main = async (event) => {
         const elapsed = Date.now() - Date.parse(last.createdAt);
         if (Number.isFinite(elapsed) && elapsed < EMAIL_CODE_COOLDOWN_MS) {
           const waitSec = Math.max(1, Math.ceil((EMAIL_CODE_COOLDOWN_MS - elapsed) / 1000));
-          return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode);
+          return formatResponse({ ok: false, error: `发送过于频繁，请 ${waitSec} 秒后重试` }, 429, httpMode, responseCors);
         }
       }
 
@@ -1435,7 +1503,7 @@ exports.main = async (event) => {
         const target = (uRes.data || [])[0];
         if (!target) {
           __emailCooldownMemory.set(cooldownKey, Date.now());
-          return formatResponse({ ok: true, message: '若该邮箱已绑定账号，验证码已发送至邮箱' }, 200, httpMode);
+          return formatResponse({ ok: true, message: '若该邮箱已绑定账号，验证码已发送至邮箱' }, 200, httpMode, responseCors);
         }
       }
 
@@ -1467,7 +1535,7 @@ exports.main = async (event) => {
           await db.collection('email_codes').doc(addRes.id).remove().catch(() => {});
         }
         console.error('[teaspace-api] sendVerificationEmail failed:', mailErr && mailErr.message ? mailErr.message : mailErr);
-        return formatResponse({ ok: false, error: '验证码邮件发送失败，请检查 SMTP 配置或稍后重试' }, 500, httpMode);
+        return formatResponse({ ok: false, error: '验证码邮件发送失败，请检查 SMTP 配置或稍后重试' }, 500, httpMode, responseCors);
       }
 
       return formatResponse({
@@ -1481,42 +1549,56 @@ exports.main = async (event) => {
       const email = normalizeEmail(input.email);
       const newPassword = String(input.newPassword || '');
       if (!isValidEmail(email)) {
-        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode, responseCors);
       }
-      if (newPassword.length < MIN_PASSWORD_LENGTH) {
-        return formatResponse({ ok: false, error: '新密码长度至少 8 位' }, 400, httpMode);
+      if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: `新密码长度需为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位` }, 400, httpMode, responseCors);
       }
+      const resetIpKey = `email-reset-ip:${getClientIp(event)}`;
+      const resetIpLimit = await checkRateLimit(resetIpKey, 20, 15 * 60 * 1000);
+      if (resetIpLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `尝试过于频繁，请 ${resetIpLimit.retryAfterSec} 秒后重试` }, 429, httpMode, responseCors);
+      }
+      await recordRateAttempt(resetIpKey, 15 * 60 * 1000);
       const uRes = await db.collection('users')
         .where({ email, emailVerified: true })
         .limit(1)
         .get();
       const user = (uRes.data || [])[0];
       if (!user) {
-        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 400, httpMode, responseCors);
       }
       const verify = await verifyAndConsumeEmailCode(email, 'reset', input.code);
       if (!verify.ok) {
-        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+        const errMsg = verify.statusCode === 429 ? verify.error : '验证码无效或已过期';
+        return formatResponse({ ok: false, error: errMsg }, verify.statusCode || 400, httpMode, responseCors);
       }
-      const { salt, hash } = hashPassword(newPassword);
+      const { salt, hash } = await hashPassword(newPassword);
       await db.collection('users').doc(user._id).update({
         passwordSalt: salt,
         passwordHash: hash,
         updatedAt: nowIso()
       });
       await db.collection('sessions').where({ userId: user.userId }).remove().catch(() => {});
-      return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode);
+      return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode, responseCors);
     }
 
     // 3d. 通过邮箱验证码直接登录
     if (action === 'loginByEmailCode') {
       const email = normalizeEmail(input.email);
       if (!isValidEmail(email)) {
-        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode, responseCors);
       }
+      const loginEmailIpKey = `email-login-ip:${getClientIp(event)}`;
+      const loginEmailIpLimit = await checkRateLimit(loginEmailIpKey, 20, 15 * 60 * 1000);
+      if (loginEmailIpLimit.limited) {
+        return formatResponse({ ok: false, code: 'RATE_LIMITED', error: `尝试过于频繁，请 ${loginEmailIpLimit.retryAfterSec} 秒后重试` }, 429, httpMode, responseCors);
+      }
+      await recordRateAttempt(loginEmailIpKey, 15 * 60 * 1000);
       const verify = await verifyAndConsumeEmailCode(email, 'login', input.code);
       if (!verify.ok) {
-        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+        const errMsg = verify.statusCode === 429 ? verify.error : '验证码无效或已过期';
+        return formatResponse({ ok: false, error: errMsg }, verify.statusCode || 400, httpMode, responseCors);
       }
       const uRes = await db.collection('users')
         .where({ email, emailVerified: true })
@@ -1524,14 +1606,14 @@ exports.main = async (event) => {
         .get();
       const user = (uRes.data || [])[0];
       if (!user) {
-        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 401, httpMode);
+        return formatResponse({ ok: false, error: '验证码无效或已过期' }, 401, httpMode, responseCors);
       }
       if (user.active === false) {
-        return formatResponse({ ok: false, error: '该账号已被停用' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该账号已被停用' }, 403, httpMode, responseCors);
       }
       const ctx = await resolveUserContext(user, String(input.storeId || '').trim());
       if (ctx.error) {
-        return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode);
+        return formatResponse({ ok: false, error: ctx.error }, ctx.statusCode, httpMode, responseCors);
       }
       const session = await createSession(user, ctx);
       await rememberLastStore(user, ctx.store.storeId);
@@ -1555,7 +1637,7 @@ exports.main = async (event) => {
     // ===== 以下接口均需登录 =====
     const auth = await requireAuth(input.token);
     if (auth.error) {
-      return formatResponse({ ok: false, error: auth.error }, auth.statusCode, httpMode);
+      return formatResponse({ ok: false, error: auth.error }, auth.statusCode, httpMode, responseCors);
     }
 
     // 4. 获取当前登录态
@@ -1591,7 +1673,7 @@ exports.main = async (event) => {
         } else {
           const safeAvatar = sanitizeAvatarDataUrl(rawAvatar);
           if (!safeAvatar) {
-            return formatResponse({ ok: false, error: '头像格式不支持或体积超过限制（需 ≤195KB）' }, 400, httpMode);
+            return formatResponse({ ok: false, error: '头像格式不支持或体积超过限制（需 ≤195KB）' }, 400, httpMode, responseCors);
           }
           patch.avatar = safeAvatar;
         }
@@ -1630,19 +1712,19 @@ exports.main = async (event) => {
       const rawDataUrl = String(input.dataUrl || '').trim();
       const m = rawDataUrl.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
       if (!m) {
-        return formatResponse({ ok: false, error: '背景图格式仅支持 JPG / PNG / WebP' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '背景图格式仅支持 JPG / PNG / WebP' }, 400, httpMode, responseCors);
       }
       const ext = m[1].toLowerCase() === 'png' ? 'png' : (m[1].toLowerCase() === 'webp' ? 'webp' : 'jpg');
       const fileContent = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
       if (!fileContent.length || fileContent.length > MAX_BG_BYTES) {
-        return formatResponse({ ok: false, error: '背景图大小不能超过 2MB' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '背景图大小不能超过 2MB' }, 400, httpMode, responseCors);
       }
 
       const cloudPath = `user-bg/${auth.user.userId}/${Date.now()}.${ext}`;
       const uploadRes = await app.uploadFile({ cloudPath, fileContent });
       const newFileId = uploadRes && uploadRes.fileID ? String(uploadRes.fileID) : '';
       if (!newFileId) {
-        return formatResponse({ ok: false, error: '背景图上传云存储失败' }, 500, httpMode);
+        return formatResponse({ ok: false, error: '背景图上传云存储失败' }, 500, httpMode, responseCors);
       }
       if (oldFileId && oldFileId !== newFileId && isOwnedBgFileId(oldFileId, auth.user.userId)) {
         await app.deleteFile({ fileList: [oldFileId] }).catch(() => {});
@@ -1771,20 +1853,20 @@ exports.main = async (event) => {
     // 5. 退出登录
     if (action === 'logout') {
       await db.collection('sessions').doc(auth.session._id).remove().catch(() => {});
-      return formatResponse({ ok: true }, 200, httpMode);
+      return formatResponse({ ok: true }, 200, httpMode, responseCors);
     }
 
     // 6. 修改自己密码
     if (action === 'changePassword') {
       const oldPassword = String(input.oldPassword || '');
       const newPassword = String(input.newPassword || '');
-      if (!verifyPassword(oldPassword, auth.user.passwordSalt, auth.user.passwordHash)) {
-        return formatResponse({ ok: false, error: '原密码不正确' }, 400, httpMode);
+      if (!(await verifyPassword(oldPassword, auth.user.passwordSalt, auth.user.passwordHash))) {
+        return formatResponse({ ok: false, error: '原密码不正确' }, 400, httpMode, responseCors);
       }
-      if (newPassword.length < MIN_PASSWORD_LENGTH) {
-        return formatResponse({ ok: false, error: '新密码长度至少 8 位' }, 400, httpMode);
+      if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: `新密码长度需为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位` }, 400, httpMode, responseCors);
       }
-      const { salt, hash } = hashPassword(newPassword);
+      const { salt, hash } = await hashPassword(newPassword);
       await db.collection('users').doc(auth.user._id).update({
         passwordSalt: salt,
         passwordHash: hash,
@@ -1794,22 +1876,22 @@ exports.main = async (event) => {
         .where({ userId: auth.user.userId, _id: db.command.neq(auth.session._id) })
         .remove()
         .catch(() => {});
-      return formatResponse({ ok: true }, 200, httpMode);
+      return formatResponse({ ok: true }, 200, httpMode, responseCors);
     }
 
     // 6b. 绑定或更换已验证邮箱
     if (action === 'bindEmail') {
       const email = normalizeEmail(input.email);
       if (!isValidEmail(email)) {
-        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入有效的邮箱地址' }, 400, httpMode, responseCors);
       }
       const takenByOther = await isEmailTakenByOther(email, auth.user.userId);
       if (takenByOther) {
-        return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode);
+        return formatResponse({ ok: false, error: '该邮箱已被其他账号绑定' }, 409, httpMode, responseCors);
       }
       const verify = await verifyAndConsumeEmailCode(email, 'bind', input.code);
       if (!verify.ok) {
-        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode);
+        return formatResponse({ ok: false, error: verify.error }, verify.statusCode || 400, httpMode, responseCors);
       }
       const updatedAt = nowIso();
       await db.collection('users').doc(auth.user._id).update({
@@ -1841,21 +1923,21 @@ exports.main = async (event) => {
     if (action === 'switchStore') {
       const targetStoreId = String(input.storeId || '').trim();
       if (!targetStoreId) {
-        return formatResponse({ ok: false, error: '缺少 storeId' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '缺少 storeId' }, 400, httpMode, responseCors);
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '无权访问该门店或门店不存在' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '无权访问该门店或门店不存在' }, 403, httpMode, responseCors);
       }
       if (!isStoreUsable(targetStore)) {
-        return formatResponse({ ok: false, error: '该门店已停用或删除，不能切换进入' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该门店已停用或删除，不能切换进入' }, 403, httpMode, responseCors);
       }
       const nextCtx = await resolveUserContext(auth.user, targetStoreId);
       if (nextCtx.error) {
-        return formatResponse({ ok: false, error: nextCtx.error }, nextCtx.statusCode, httpMode);
+        return formatResponse({ ok: false, error: nextCtx.error }, nextCtx.statusCode, httpMode, responseCors);
       }
       if (nextCtx.store.storeId !== targetStoreId) {
-        return formatResponse({ ok: false, error: '无权访问该门店或门店已停用' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '无权访问该门店或门店已停用' }, 403, httpMode, responseCors);
       }
       await db.collection('sessions').doc(auth.session._id).update({
         activeBrandId: nextCtx.brand.brandId,
@@ -1885,7 +1967,7 @@ exports.main = async (event) => {
       }
       const permErr = requirePermission(auth, 'dataRead', '权限不足：当前账号无数据读取权限');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const brandId = auth.brand.brandId;
       const storeId = auth.store.storeId;
@@ -1954,12 +2036,12 @@ exports.main = async (event) => {
         }, 200, httpMode);
       }
       if (rawChanges.length > 500) {
-        return formatResponse({ ok: false, error: '单次增量推送不能超过 500 条' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '单次增量推送不能超过 500 条' }, 400, httpMode, responseCors);
       }
       let batchBytes = 0;
       try { batchBytes = Buffer.byteLength(JSON.stringify(rawChanges), 'utf8'); } catch { batchBytes = MAX_SYNC_BATCH_BYTES + 1; }
       if (batchBytes > MAX_SYNC_BATCH_BYTES) {
-        return formatResponse({ ok: false, error: '单次增量推送数据总量超过 2MB 上限' }, 413, httpMode);
+        return formatResponse({ ok: false, error: '单次增量推送数据总量超过 2MB 上限' }, 413, httpMode, responseCors);
       }
 
       const brandId = auth.brand.brandId;
@@ -2021,13 +2103,13 @@ exports.main = async (event) => {
       try {
       if (needBrandLock) {
         if (!(await acquireSyncLock(brandContainerId(brandId), lockOwner))) {
-          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
+          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode, responseCors);
         }
         lockedContainers.push(brandContainerId(brandId));
       }
       if (needStoreLock) {
         if (!(await acquireSyncLock(storeId, lockOwner))) {
-          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
+          return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode, responseCors);
         }
         lockedContainers.push(storeId);
       }
@@ -2192,14 +2274,16 @@ exports.main = async (event) => {
         await Promise.all(metaUpdates);
       }
 
-      // 墓碑过期清理（P2）：删除超过 180 天的墓碑，避免全量拉取无限膨胀。
+      // 墓碑过期清理（P2）：低频抽样执行（5%），删除超过 180 天的墓碑，避免每次推送在锁内产生额外删除耗时。
       // 代价：离线超过 180 天的客户端可能错过删除并保留本地旧条目（编辑后会重建）。
-      const tombstoneCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
-      for (const containerId of lockedContainers) {
-        await db.collection('store_items')
-          .where({ storeId: containerId, deleted: true, updatedAt: db.command.lt(tombstoneCutoff) })
-          .remove()
-          .catch(() => {});
+      if (Math.random() < 0.05) {
+        const tombstoneCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
+        for (const containerId of lockedContainers) {
+          await db.collection('store_items')
+            .where({ storeId: containerId, deleted: true, updatedAt: db.command.lt(tombstoneCutoff) })
+            .remove()
+            .catch(() => {});
+        }
       }
 
       if (applied.length === 0 && conflicts.length === 0 && rejected.length > 0 && rejected.every((r) => r.reason === 'FORBIDDEN')) {
@@ -2252,13 +2336,13 @@ exports.main = async (event) => {
     if (action === 'feieProxy') {
       const permErr = requirePermission(auth, 'labelPrint', '权限不足：当前账号无打印标签权限');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
 
       const ALLOWED_APIS = new Set(['Open_queryPrinterStatus', 'Open_printLabelMsg']);
       const apiname = String(input.apiname || '').trim();
       if (!ALLOWED_APIS.has(apiname)) {
-        return formatResponse({ ok: false, error: '不支持的打印接口' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不支持的打印接口' }, 400, httpMode, responseCors);
       }
 
       const apiUrl = resolveFeieApiUrl(input);
@@ -2266,12 +2350,12 @@ exports.main = async (event) => {
       try {
         parsedUrl = new URL(apiUrl);
       } catch {
-        return formatResponse({ ok: false, error: '飞鹅接口地址格式不正确' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '飞鹅接口地址格式不正确' }, 400, httpMode, responseCors);
       }
       const host = parsedUrl.hostname.toLowerCase();
       const isAllowedHost = host === 'feieyun.com' || host.endsWith('.feieyun.com') || host === 'feieyun.cn' || host.endsWith('.feieyun.cn');
       if (parsedUrl.protocol !== 'https:' || !isAllowedHost) {
-        return formatResponse({ ok: false, error: '仅允许代理官方飞鹅云 HTTPS 接口地址' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '仅允许代理官方飞鹅云 HTTPS 接口地址' }, 400, httpMode, responseCors);
       }
 
       const usingOwnCreds = Boolean(String(input.user || '').trim() && String(input.ukey || '').trim());
@@ -2279,7 +2363,7 @@ exports.main = async (event) => {
       const ukey = String(input.ukey || process.env.FEIE_UKEY || '').trim();
       const sn = String(input.sn || process.env.FEIE_SN || '').trim();
       if (!user || !ukey || !sn) {
-        return formatResponse({ ok: false, error: '缺少飞鹅 USER、UKEY 或打印机 SN' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '缺少飞鹅 USER、UKEY 或打印机 SN' }, 400, httpMode, responseCors);
       }
       // 使用云端环境凭据时，sn 必须是本店已绑定打印机（store_settings.printer.sn）
       // 或环境变量指定的默认打印机，防止店员往其他门店打印机打标签
@@ -2295,7 +2379,7 @@ exports.main = async (event) => {
           : '';
         const envSn = String(process.env.FEIE_SN || '').trim();
         if (sn !== boundSn && sn !== envSn) {
-          return formatResponse({ ok: false, error: '该打印机未绑定当前门店，无法使用云端凭据打印' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '该打印机未绑定当前门店，无法使用云端凭据打印' }, 403, httpMode, responseCors);
         }
       }
 
@@ -2306,10 +2390,10 @@ exports.main = async (event) => {
       if (apiname === 'Open_printLabelMsg') {
         const content = String(input.content || '').trim();
         if (!content) {
-          return formatResponse({ ok: false, error: '打印内容不能为空' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '打印内容不能为空' }, 400, httpMode, responseCors);
         }
         if (Buffer.byteLength(content, 'utf8') > 100 * 1024) {
-          return formatResponse({ ok: false, error: '打印内容超过 100KB 上限' }, 413, httpMode);
+          return formatResponse({ ok: false, error: '打印内容超过 100KB 上限' }, 413, httpMode, responseCors);
         }
         const timesRaw = Number(input.times || 1);
         const times = Number.isFinite(timesRaw) ? Math.max(1, Math.min(20, Math.round(timesRaw))) : 1;
@@ -2327,7 +2411,7 @@ exports.main = async (event) => {
         });
       } catch (fetchErr) {
         if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
-          return formatResponse({ ok: false, error: '飞鹅接口响应超时（超过 8 秒），请稍后重试' }, 504, httpMode);
+          return formatResponse({ ok: false, error: '飞鹅接口响应超时（超过 8 秒），请稍后重试' }, 504, httpMode, responseCors);
         }
         throw fetchErr;
       }
@@ -2336,21 +2420,21 @@ exports.main = async (event) => {
       try {
         json = text ? JSON.parse(text) : {};
       } catch {
-        return formatResponse({ ok: false, error: `飞鹅接口返回异常（HTTP ${feieResp.status}）` }, 502, httpMode);
+        return formatResponse({ ok: false, error: `飞鹅接口返回异常（HTTP ${feieResp.status}）` }, 502, httpMode, responseCors);
       }
 
       if (json && json.ret === 0) {
-        return formatResponse({ ok: true, data: json.data, msg: json.msg || 'ok' }, 200, httpMode);
+        return formatResponse({ ok: true, data: json.data, msg: json.msg || 'ok' }, 200, httpMode, responseCors);
       }
       const errMsg = (json && json.msg) || `飞鹅返回错误码 ${json ? json.ret : feieResp.status}`;
-      return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode);
+      return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode, responseCors);
     }
 
     // 11. 绑定飞鹅云标签打印机（独立 printerBind 权限，仅店长/总账号）
     if (action === 'bindPrinter') {
       const permErr = requirePermission(auth, 'printerBind', '权限不足：仅店长或总账号可绑定打印机');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
 
       const sn = String(input.sn || '').trim();
@@ -2358,18 +2442,18 @@ exports.main = async (event) => {
       const remark = String(input.remark || auth.store.name || 'Tea Space').trim().slice(0, 40);
       const region = String(input.region || '').trim().toLowerCase() === 'intl' ? 'intl' : 'cn';
       if (!sn || !key) {
-        return formatResponse({ ok: false, error: '请填写打印机编号（SN）和识别码（KEY）' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请填写打印机编号（SN）和识别码（KEY）' }, 400, httpMode, responseCors);
       }
       // sn/key/remark 以 # 拼接发送，禁止分隔符与换行注入多台打印机
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(sn) || !/^[A-Za-z0-9_-]{1,64}$/.test(key) || /[#\r\n]/.test(remark)) {
-        return formatResponse({ ok: false, error: '打印机编号、识别码或备注格式不正确' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '打印机编号、识别码或备注格式不正确' }, 400, httpMode, responseCors);
       }
 
       const apiUrl = resolveFeieApiUrl({ region });
       const user = String(process.env.FEIE_USER || '').trim();
       const ukey = String(process.env.FEIE_UKEY || '').trim();
       if (!user || !ukey) {
-        return formatResponse({ ok: false, error: '云端未配置 FEIE_USER 或 FEIE_UKEY 环境变量' }, 500, httpMode);
+        return formatResponse({ ok: false, error: '云端未配置 FEIE_USER 或 FEIE_UKEY 环境变量' }, 500, httpMode, responseCors);
       }
 
       const stime = String(Math.floor(Date.now() / 1000));
@@ -2392,7 +2476,7 @@ exports.main = async (event) => {
         });
       } catch (fetchErr) {
         if (fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError')) {
-          return formatResponse({ ok: false, error: '飞鹅绑定接口响应超时（超过 8 秒），请稍后重试' }, 504, httpMode);
+          return formatResponse({ ok: false, error: '飞鹅绑定接口响应超时（超过 8 秒），请稍后重试' }, 504, httpMode, responseCors);
         }
         throw fetchErr;
       }
@@ -2402,33 +2486,33 @@ exports.main = async (event) => {
       try {
         json = text ? JSON.parse(text) : {};
       } catch {
-        return formatResponse({ ok: false, error: `飞鹅接口返回异常（HTTP ${feieResp.status}）` }, 502, httpMode);
+        return formatResponse({ ok: false, error: `飞鹅接口返回异常（HTTP ${feieResp.status}）` }, 502, httpMode, responseCors);
       }
 
       if (json && json.ret === 0 && json.data && typeof json.data === 'object') {
         const okList = Array.isArray(json.data.ok) ? json.data.ok : [];
         const noList = Array.isArray(json.data.no) ? json.data.no : [];
         if (okList.length > 0) {
-          return formatResponse({ ok: true, region, sn, msg: '打印机绑定成功' }, 200, httpMode);
+          return formatResponse({ ok: true, region, sn, msg: '打印机绑定成功' }, 200, httpMode, responseCors);
         }
         const errDetail = noList.join('；') || json.msg || '绑定未通过，请核对 SN 和 KEY 是否正确';
         if (/已添加|已经被添加|已存在|already/i.test(errDetail)) {
-          return formatResponse({ ok: true, region, sn, alreadyBound: true, msg: '该打印机已在当前账号下绑定' }, 200, httpMode);
+          return formatResponse({ ok: true, region, sn, alreadyBound: true, msg: '该打印机已在当前账号下绑定' }, 200, httpMode, responseCors);
         }
-        return formatResponse({ ok: false, error: errDetail, msg: errDetail, ret: json.ret }, 200, httpMode);
+        return formatResponse({ ok: false, error: errDetail, msg: errDetail, ret: json.ret }, 200, httpMode, responseCors);
       }
       const errMsg = (json && json.msg) || `飞鹅返回错误码 ${json ? json.ret : feieResp.status}`;
-      return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode);
+      return formatResponse({ ok: false, error: errMsg, msg: errMsg, ret: json ? json.ret : feieResp.status }, 200, httpMode, responseCors);
     }
 
     // 12. 品牌总账号新建门店
     if (action === 'createStore') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可新建门店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可新建门店' }, 403, httpMode, responseCors);
       }
-      const name = String(input.name || input.storeName || '').trim();
+      const name = String(input.name || input.storeName || '').trim().slice(0, 60);
       if (!name) {
-        return formatResponse({ ok: false, error: '请填写门店名称' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请填写门店名称' }, 400, httpMode, responseCors);
       }
       const now = nowIso();
       const storeDoc = {
@@ -2442,17 +2526,17 @@ exports.main = async (event) => {
       };
       await db.collection('stores').add(storeDoc);
       await writeAuditLog(auth, 'store.create', 'store', storeDoc.storeId, storeDoc.storeId, { name });
-      return formatResponse({ ok: true, store: sanitizeStore(storeDoc) }, 200, httpMode);
+      return formatResponse({ ok: true, store: sanitizeStore(storeDoc) }, 200, httpMode, responseCors);
     }
 
     // 12b. 修改品牌名称（仅总账号）
     if (action === 'renameBrand') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可修改品牌名称' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可修改品牌名称' }, 403, httpMode, responseCors);
       }
       const name = String(input.name || input.brandName || '').trim().slice(0, 60);
       if (!name) {
-        return formatResponse({ ok: false, error: '品牌名称不能为空' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '品牌名称不能为空' }, 400, httpMode, responseCors);
       }
       const now = nowIso();
       const fromName = auth.brand.name || '';
@@ -2468,12 +2552,12 @@ exports.main = async (event) => {
     if (action === 'updateStoreName') {
       const permErr = requirePermission(auth, 'storeManage', '权限不足：仅店长或总账号可修改门店名称');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetStoreId = String(input.storeId || auth.store.storeId).trim();
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '无权修改该门店或门店不存在' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '无权修改该门店或门店不存在' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
         const targetMem = (auth.memberships || []).find(
@@ -2483,12 +2567,12 @@ exports.main = async (event) => {
           ? computeEffectivePermissions(targetMem.role, targetMem.permissions)
           : [];
         if (!targetPerms.includes('storeManage')) {
-          return formatResponse({ ok: false, error: '权限不足：无权修改该门店名称' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '权限不足：无权修改该门店名称' }, 403, httpMode, responseCors);
         }
       }
       const name = String(input.name || input.storeName || '').trim().slice(0, 60);
       if (!name) {
-        return formatResponse({ ok: false, error: '门店名称不能为空' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '门店名称不能为空' }, 400, httpMode, responseCors);
       }
       const now = nowIso();
       const fromName = targetStore.name || '';
@@ -2503,21 +2587,21 @@ exports.main = async (event) => {
     // 14. 停用 / 启用门店（与软删除区分；停用后成员不可进，多店自动落其他可用店）
     if (action === 'updateStoreStatus') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可停用/启用门店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可停用/启用门店' }, 403, httpMode, responseCors);
       }
       const targetStoreId = String(input.storeId || '').trim();
       const nextStatus = String(input.status || '').trim();
       if (!targetStoreId || !VALID_STORE_STATUSES.has(nextStatus)) {
-        return formatResponse({ ok: false, error: '参数错误：status 仅支持 active 或 archived' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '参数错误：status 仅支持 active 或 archived' }, 400, httpMode, responseCors);
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '未找到该门店（已删除门店请先恢复）' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该门店（已删除门店请先恢复）' }, 404, httpMode, responseCors);
       }
       if (nextStatus === 'archived' && targetStore.status !== 'archived') {
         const usableCount = auth.accessibleStores.filter((s) => isStoreUsable(s)).length;
         if (usableCount <= 1) {
-          return formatResponse({ ok: false, error: '不能停用品牌下最后一家可用门店' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '不能停用品牌下最后一家可用门店' }, 400, httpMode, responseCors);
         }
       }
       const now = nowIso();
@@ -2533,27 +2617,27 @@ exports.main = async (event) => {
     // 14b. 软删除门店（仅总账号 + 输店名确认；数据归档保留，成员关系停用，30 天内可恢复）
     if (action === 'deleteStore') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可删除门店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可删除门店' }, 403, httpMode, responseCors);
       }
       const targetStoreId = String(input.storeId || '').trim();
       const confirmName = String(input.confirmName || '').trim();
       const allStores = await getBrandStores(auth.brand.brandId);
       const targetStore = allStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '未找到该门店' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该门店' }, 404, httpMode, responseCors);
       }
       if (isStoreDeleted(targetStore)) {
-        return formatResponse({ ok: false, error: '该门店已删除，可在已删除列表中恢复' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '该门店已删除，可在已删除列表中恢复' }, 400, httpMode, responseCors);
       }
       if (!confirmName || confirmName !== String(targetStore.name || '').trim()) {
-        return formatResponse({ ok: false, error: '请输入完整的门店名称以确认删除' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请输入完整的门店名称以确认删除' }, 400, httpMode, responseCors);
       }
       const undeleted = allStores.filter((s) => !isStoreDeleted(s));
       if (undeleted.length <= 1) {
-        return formatResponse({ ok: false, error: '不能删除品牌下最后一家未删除门店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能删除品牌下最后一家未删除门店' }, 400, httpMode, responseCors);
       }
       if (isStoreUsable(targetStore) && undeleted.filter((s) => isStoreUsable(s)).length <= 1) {
-        return formatResponse({ ok: false, error: '不能删除品牌下最后一家可用门店，请先启用或新建其他门店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能删除品牌下最后一家可用门店，请先启用或新建其他门店' }, 400, httpMode, responseCors);
       }
       const now = nowIso();
       await db.collection('stores').doc(targetStore._id).update({
@@ -2588,17 +2672,17 @@ exports.main = async (event) => {
     // 14c. 恢复已删除门店（30 天内，仅总账号）
     if (action === 'restoreStore') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可恢复门店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可恢复门店' }, 403, httpMode, responseCors);
       }
       const targetStoreId = String(input.storeId || '').trim();
       const allStores = await getBrandStores(auth.brand.brandId);
       const targetStore = allStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore || !isStoreDeleted(targetStore)) {
-        return formatResponse({ ok: false, error: '未找到已删除的该门店' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到已删除的该门店' }, 404, httpMode, responseCors);
       }
       const deletedMs = Date.parse(targetStore.deletedAt);
       if (Number.isFinite(deletedMs) && Date.now() - deletedMs > 30 * 24 * 60 * 60 * 1000) {
-        return formatResponse({ ok: false, error: '该门店删除已超过 30 天，不能恢复' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '该门店删除已超过 30 天，不能恢复' }, 400, httpMode, responseCors);
       }
       const now = nowIso();
       const restoredStatus = targetStore.deletedFromStatus === 'archived' ? 'archived' : 'active';
@@ -2629,7 +2713,7 @@ exports.main = async (event) => {
     // 14d. 已删除门店列表（仅总账号）
     if (action === 'listDeletedStores') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看已删除门店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看已删除门店' }, 403, httpMode, responseCors);
       }
       const allStores = await getBrandStores(auth.brand.brandId);
       const deleted = allStores.filter((s) => isStoreDeleted(s)).map((s) => ({
@@ -2638,13 +2722,13 @@ exports.main = async (event) => {
           ? new Date(Date.parse(s.deletedAt) + 30 * 24 * 60 * 60 * 1000).toISOString()
           : ''
       }));
-      return formatResponse({ ok: true, stores: deleted }, 200, httpMode);
+      return formatResponse({ ok: true, stores: deleted }, 200, httpMode, responseCors);
     }
 
     // 14e. 审计日志（仅总账号，分页）
     if (action === 'listAuditLogs') {
       if (!isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看审计日志' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可查看审计日志' }, 403, httpMode, responseCors);
       }
       const limitRaw = Number(input.limit || input.pageSize || 50);
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 50;
@@ -2672,11 +2756,11 @@ exports.main = async (event) => {
           detail: d.detail || {},
           createdAt: d.createdAt || ''
         }));
-        return formatResponse({ ok: true, logs, hasMore, offset, limit }, 200, httpMode);
+        return formatResponse({ ok: true, logs, hasMore, offset, limit }, 200, httpMode, responseCors);
       } catch (err) {
         console.error('[teaspace-api] audit log list failed (fail-open, 请确认 audit_logs 集合与索引已创建):',
           err && err.message ? err.message : err);
-        return formatResponse({ ok: true, logs: [], hasMore: false, offset, limit, auditUnavailable: true }, 200, httpMode);
+        return formatResponse({ ok: true, logs: [], hasMore: false, offset, limit, auditUnavailable: true }, 200, httpMode, responseCors);
       }
     }
 
@@ -2684,19 +2768,19 @@ exports.main = async (event) => {
     if (action === 'listMembers' || action === 'listBrandMembers') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可查看成员列表');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const inputStoreId = String(input.storeId || '').trim();
       let filterStoreId = '';
       if (isBrandOwnerAuth(auth)) {
         filterStoreId = inputStoreId;
       } else if (inputStoreId && inputStoreId !== auth.store.storeId) {
-        return formatResponse({ ok: false, error: '权限不足：单店店长只能查看本店成员' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能查看本店成员' }, 403, httpMode, responseCors);
       } else {
         filterStoreId = auth.store.storeId;
       }
       if (filterStoreId && !auth.accessibleStores.some((s) => s.storeId === filterStoreId)) {
-        return formatResponse({ ok: false, error: '目标门店不存在、已删除或无权查看' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '目标门店不存在、已删除或无权查看' }, 404, httpMode, responseCors);
       }
 
       const scopeIds = filterStoreId
@@ -2753,7 +2837,7 @@ exports.main = async (event) => {
     if (action === 'createMember') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可创建成员');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const username = normalizeUsername(input.username);
       const password = String(input.password || '');
@@ -2764,27 +2848,27 @@ exports.main = async (event) => {
       const targetStoreId = inputStoreId || auth.store.storeId;
 
       if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
-        return formatResponse({ ok: false, error: '权限不足：单店店长只能为本店创建成员' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能为本店创建成员' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && role === 'owner') {
-        return formatResponse({ ok: false, error: '权限不足：单店店长不能创建新的店长账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能创建新的店长账号' }, 403, httpMode, responseCors);
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode, responseCors);
       }
       if (!isStoreUsable(targetStore)) {
-        return formatResponse({ ok: false, error: '目标门店已停用，不能新增成员' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '目标门店已停用，不能新增成员' }, 400, httpMode, responseCors);
       }
       if (!isValidUsername(username)) {
-        return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '账号需为 3-40 位字母、数字或 . _ @ -' }, 400, httpMode, responseCors);
       }
-      if (password.length < MIN_PASSWORD_LENGTH) {
-        return formatResponse({ ok: false, error: '初始密码长度至少 8 位' }, 400, httpMode);
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+        return formatResponse({ ok: false, error: `初始密码长度需为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位` }, 400, httpMode, responseCors);
       }
       const permCheck = validatePermissionOverridesForActor(auth, input.permissions, 'store');
       if (permCheck.error) {
-        return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
+        return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode, responseCors);
       }
       const existRes = await db.collection('users').where({ username }).limit(1).get();
       if (existRes.data && existRes.data.length > 0) {
@@ -2796,7 +2880,7 @@ exports.main = async (event) => {
 
       const now = nowIso();
       const userId = randomId('u', 6);
-      const { salt, hash } = hashPassword(password);
+      const { salt, hash } = await hashPassword(password);
       const userDoc = {
         userId,
         brandId: auth.brand.brandId,
@@ -2828,7 +2912,7 @@ exports.main = async (event) => {
       } catch (err) {
         if (userAddRes && userAddRes.id) await db.collection('users').doc(userAddRes.id).remove().catch(() => {});
         if (isDuplicateKeyError(err)) {
-          return formatResponse({ ok: false, code: 'USER_EXISTS', error: '该账号已存在，请换一个账号名' }, 409, httpMode);
+          return formatResponse({ ok: false, code: 'USER_EXISTS', error: '该账号已存在，请换一个账号名' }, 409, httpMode, responseCors);
         }
         throw err;
       }
@@ -2845,25 +2929,25 @@ exports.main = async (event) => {
     if (action === 'addMembership') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可添加成员');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetStoreId = String(input.storeId || '').trim();
       if (!targetStoreId) {
-        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 storeId：加店必须指定门店' }, 400, httpMode);
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 storeId：加店必须指定门店' }, 400, httpMode, responseCors);
       }
       const role = STORE_ROLES.has(input.role) ? input.role : 'staff';
       if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
-        return formatResponse({ ok: false, error: '权限不足：单店店长只能把成员加到本店' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能把成员加到本店' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && role === 'owner') {
-        return formatResponse({ ok: false, error: '权限不足：单店店长不能把成员设为店长' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能把成员设为店长' }, 403, httpMode, responseCors);
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       if (!targetStore) {
-        return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '目标门店不存在或无权操作' }, 403, httpMode, responseCors);
       }
       if (!isStoreUsable(targetStore)) {
-        return formatResponse({ ok: false, error: '目标门店已停用，不能添加成员' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '目标门店已停用，不能添加成员' }, 400, httpMode, responseCors);
       }
       const username = normalizeUsername(input.username);
       const targetUserId = String(input.userId || input.targetUserId || '').trim();
@@ -2876,19 +2960,19 @@ exports.main = async (event) => {
         targetUser = (r.data && r.data[0]) || null;
       }
       if (!targetUser) {
-        return formatResponse({ ok: false, error: '未找到该账号，请确认账号名或先新增成员' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该账号，请确认账号名或先新增成员' }, 404, httpMode, responseCors);
       }
       if (targetUser.active === false) {
-        return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号再加店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号再加店' }, 400, httpMode, responseCors);
       }
       const permCheck = validatePermissionOverridesForActor(auth, input.permissions, 'store');
       if (permCheck.error) {
-        return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
+        return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode, responseCors);
       }
       const memRes = await db.collection('memberships').where({ userId: targetUser.userId }).limit(50).get();
       const allMems = memRes.data || [];
       if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
-        return formatResponse({ ok: false, error: '品牌总账号已可管理全部门店，无需加店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '品牌总账号已可管理全部门店，无需加店' }, 400, httpMode, responseCors);
       }
       const brandStoreIds = new Set((await getBrandStores(auth.brand.brandId)).map((s) => s.storeId));
       const inThisBrand = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId === auth.brand.brandId)
@@ -2896,13 +2980,13 @@ exports.main = async (event) => {
       const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
         || (m.scopeType === 'store' && !brandStoreIds.has(m.scopeId)));
       if (!inThisBrand && hasOutside && !isBrandOwnerAuth(auth)) {
-        return formatResponse({ ok: false, error: '该账号属于其他品牌，跨品牌加店请联系品牌总账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该账号属于其他品牌，跨品牌加店请联系品牌总账号' }, 403, httpMode, responseCors);
       }
       const now = nowIso();
       const existing = allMems.find((m) => m.scopeType === 'store' && m.scopeId === targetStoreId);
       let membershipDoc;
       if (existing && existing.active !== false) {
-        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在本店' }, 409, httpMode);
+        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在本店' }, 409, httpMode, responseCors);
       }
       if (existing) {
         membershipDoc = { ...existing, role, permissions: permCheck.clean, active: true, suspendedByStoreDeletion: false, updatedAt: now };
@@ -2935,92 +3019,92 @@ exports.main = async (event) => {
     if (action === 'removeMemberFromStore') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可移出成员');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetUserId = String(input.userId || input.targetUserId || '').trim();
       const targetStoreId = String(input.storeId || '').trim();
       if (!targetUserId || !targetStoreId) {
-        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId 或 storeId' }, 400, httpMode);
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId 或 storeId' }, 400, httpMode, responseCors);
       }
       if (targetUserId === auth.user.userId) {
-        return formatResponse({ ok: false, error: '不能把自己移出门店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能把自己移出门店' }, 400, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && targetStoreId !== auth.store.storeId) {
-        return formatResponse({ ok: false, error: '权限不足：单店店长只能移出本店成员' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长只能移出本店成员' }, 403, httpMode, responseCors);
       }
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allMems = memRes.data || [];
       if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
-        return formatResponse({ ok: false, error: '不能移出品牌总账号' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能移出品牌总账号' }, 400, httpMode, responseCors);
       }
       const targetMem = allMems.find((m) => m.scopeType === 'store' && m.scopeId === targetStoreId);
       if (!targetMem) {
-        return formatResponse({ ok: false, error: '该成员不在此门店' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '该成员不在此门店' }, 404, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && targetMem.role === 'owner') {
-        return formatResponse({ ok: false, error: '权限不足：单店店长不能移出同级店长，请联系品牌总账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能移出同级店长，请联系品牌总账号' }, 403, httpMode, responseCors);
       }
       const targetStore = auth.accessibleStores.find((s) => s.storeId === targetStoreId);
       await db.collection('memberships').doc(targetMem._id).remove();
       await revokeUserSessions(targetUserId);
       await writeAuditLog(auth, 'member.removeFromStore', 'user', targetUserId, targetStoreId,
         { role: targetMem.role, storeName: targetStore ? targetStore.name : '' });
-      return formatResponse({ ok: true, userId: targetUserId, storeId: targetStoreId }, 200, httpMode);
+      return formatResponse({ ok: true, userId: targetUserId, storeId: targetStoreId }, 200, httpMode, responseCors);
     }
 
     // 16d. 调店（从一家店调到另一家店）
     if (action === 'transferMemberStore') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可调店');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetUserId = String(input.userId || input.targetUserId || '').trim();
       const fromStoreId = String(input.fromStoreId || '').trim();
       const toStoreId = String(input.toStoreId || '').trim();
       if (!targetUserId || !fromStoreId || !toStoreId) {
-        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId / fromStoreId / toStoreId' }, 400, httpMode);
+        return formatResponse({ ok: false, code: 'STORE_REQUIRED', error: '缺少 userId / fromStoreId / toStoreId' }, 400, httpMode, responseCors);
       }
       if (fromStoreId === toStoreId) {
-        return formatResponse({ ok: false, error: '调出与调入门店不能相同' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '调出与调入门店不能相同' }, 400, httpMode, responseCors);
       }
       if (targetUserId === auth.user.userId) {
-        return formatResponse({ ok: false, error: '不能把自己调店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能把自己调店' }, 400, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth)) {
         const ownsBoth = [fromStoreId, toStoreId].every((sid) => (auth.memberships || []).some(
           (m) => m.scopeType === 'store' && m.scopeId === sid && m.role === 'owner' && m.active !== false
         ));
         if (!ownsBoth) {
-          return formatResponse({ ok: false, error: '权限不足：跨店调动请联系品牌总账号' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '权限不足：跨店调动请联系品牌总账号' }, 403, httpMode, responseCors);
         }
       }
       const toStore = auth.accessibleStores.find((s) => s.storeId === toStoreId);
       if (!toStore || !isStoreUsable(toStore)) {
-        return formatResponse({ ok: false, error: '调入门店不存在、已停用或无权操作' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '调入门店不存在、已停用或无权操作' }, 400, httpMode, responseCors);
       }
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allMems = memRes.data || [];
       if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
-        return formatResponse({ ok: false, error: '品牌总账号无需调店' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '品牌总账号无需调店' }, 400, httpMode, responseCors);
       }
       const fromMem = allMems.find((m) => m.scopeType === 'store' && m.scopeId === fromStoreId);
       if (!fromMem) {
-        return formatResponse({ ok: false, error: '该成员不在调出门店' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '该成员不在调出门店' }, 404, httpMode, responseCors);
       }
       const role = STORE_ROLES.has(input.role) ? input.role : fromMem.role;
       if (!isBrandOwnerAuth(auth) && (role === 'owner' || fromMem.role === 'owner')) {
-        return formatResponse({ ok: false, error: '权限不足：店长调动请联系品牌总账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：店长调动请联系品牌总账号' }, 403, httpMode, responseCors);
       }
       const permissions = input.permissions !== undefined
         ? validatePermissionOverridesForActor(auth, input.permissions, 'store')
         : { ok: true, clean: sanitizePermissionOverrides(fromMem.permissions) };
       if (permissions.error) {
-        return formatResponse({ ok: false, error: permissions.error }, permissions.statusCode || 403, httpMode);
+        return formatResponse({ ok: false, error: permissions.error }, permissions.statusCode || 403, httpMode, responseCors);
       }
       const now = nowIso();
       const existingTo = allMems.find((m) => m.scopeType === 'store' && m.scopeId === toStoreId);
       if (existingTo && existingTo.active !== false) {
-        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在调入门店，请改用「移出本店」' }, 409, httpMode);
+        return formatResponse({ ok: false, code: 'ALREADY_MEMBER', error: '该成员已在调入门店，请改用「移出本店」' }, 409, httpMode, responseCors);
       }
       let toMem;
       if (existingTo) {
@@ -3066,30 +3150,30 @@ exports.main = async (event) => {
     if (action === 'disableAccount') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可停用账号');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetUserId = String(input.userId || input.targetUserId || '').trim();
       if (!targetUserId || input.active === undefined) {
-        return formatResponse({ ok: false, error: '缺少 userId 或 active' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '缺少 userId 或 active' }, 400, httpMode, responseCors);
       }
       const nextActive = Boolean(input.active);
       if (targetUserId === auth.user.userId && !nextActive) {
-        return formatResponse({ ok: false, error: '不能停用自己的账号' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能停用自己的账号' }, 400, httpMode, responseCors);
       }
       const uRes = await db.collection('users').where({ userId: targetUserId }).limit(1).get();
       const targetUser = (uRes.data && uRes.data[0]) || null;
       if (!targetUser) {
-        return formatResponse({ ok: false, error: '未找到该账号' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该账号' }, 404, httpMode, responseCors);
       }
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allMems = memRes.data || [];
       if (allMems.some((m) => m.scopeType === 'brand' && m.scopeId === auth.brand.brandId && m.role === 'brand_owner')) {
-        return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让总账号' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让总账号' }, 400, httpMode, responseCors);
       }
       const brandStoreIds = new Set((await getBrandStores(auth.brand.brandId)).map((s) => s.storeId));
       const inThisBrand = allMems.some((m) => m.scopeType === 'store' && brandStoreIds.has(m.scopeId));
       if (!inThisBrand) {
-        return formatResponse({ ok: false, error: '该账号不属于当前品牌' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该账号不属于当前品牌' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth)) {
         const hasOutside = allMems.some((m) => (m.scopeType === 'brand' && m.scopeId !== auth.brand.brandId)
@@ -3099,7 +3183,7 @@ exports.main = async (event) => {
         const peerOwner = allMems.some((m) => m.scopeType === 'store'
           && m.scopeId === auth.store.storeId && m.role === 'owner');
         if (hasOutside || inOtherStore || peerOwner) {
-          return formatResponse({ ok: false, error: '权限不足：该账号涉及其他门店/品牌或为同级店长，停用账号请联系品牌总账号' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '权限不足：该账号涉及其他门店/品牌或为同级店长，停用账号请联系品牌总账号' }, 403, httpMode, responseCors);
         }
       }
       await db.collection('users').doc(targetUser._id).update({ active: nextActive, updatedAt: nowIso() });
@@ -3116,16 +3200,16 @@ exports.main = async (event) => {
     if (action === 'updateMember' || action === 'updateMembership') {
       const permErr = requirePermission(auth, 'memberManage', '权限不足：仅店长或总账号可管理成员');
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const targetUserId = String(input.targetUserId || input.userId || '').trim();
       if (!targetUserId) {
-        return formatResponse({ ok: false, error: '缺少 userId' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '缺少 userId' }, 400, httpMode, responseCors);
       }
       const targetUserRes = await db.collection('users').where({ userId: targetUserId }).limit(1).get();
       const targetUser = (targetUserRes.data && targetUserRes.data[0]) || null;
       if (!targetUser) {
-        return formatResponse({ ok: false, error: '未找到该成员' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '未找到该成员' }, 404, httpMode, responseCors);
       }
       const memRes = await db.collection('memberships').where({ userId: targetUserId }).limit(50).get();
       const allTargetMems = memRes.data || [];
@@ -3140,12 +3224,12 @@ exports.main = async (event) => {
         // 总账号行带当前店 storeId 时允许改名/改密，角色/权限/停用在下方拦截
         if (!targetMem && brandMem) targetMem = brandMem;
         if (!targetMem) {
-          return formatResponse({ ok: false, error: '该成员不在指定门店' }, 404, httpMode);
+          return formatResponse({ ok: false, error: '该成员不在指定门店' }, 404, httpMode, responseCors);
         }
       } else {
         const candidates = [...(brandMem ? [brandMem] : []), ...brandStoreMems];
         if (candidates.length === 0) {
-          return formatResponse({ ok: false, error: '该成员不属于当前品牌/门店' }, 404, httpMode);
+          return formatResponse({ ok: false, error: '该成员不属于当前品牌/门店' }, 404, httpMode, responseCors);
         }
         if (candidates.length > 1) {
           return formatResponse({
@@ -3156,10 +3240,10 @@ exports.main = async (event) => {
         targetMem = candidates[0];
       }
       if (!isBrandOwnerAuth(auth) && (targetMem.scopeType === 'brand' || targetMem.scopeId !== auth.store.storeId)) {
-        return formatResponse({ ok: false, error: '权限不足：无权修改跨门店或总账号成员' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：无权修改跨门店或总账号成员' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && targetMem.role === 'owner' && targetUserId !== auth.user.userId) {
-        return formatResponse({ ok: false, error: '权限不足：单店店长不能修改同级店长，请联系品牌总账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '权限不足：单店店长不能修改同级店长，请联系品牌总账号' }, 403, httpMode, responseCors);
       }
       const isSelf = targetUserId === auth.user.userId;
       const hasOutsideMembership = allTargetMems.some((m) => (
@@ -3168,11 +3252,11 @@ exports.main = async (event) => {
       ));
       const wantsPassword = input.password !== undefined && String(input.password) !== '';
       if (hasOutsideMembership && wantsPassword && !isSelf) {
-        return formatResponse({ ok: false, error: '该成员在其他品牌也有账号，不能在此重置密码，请由本人或对应品牌管理员处理' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该成员在其他品牌也有账号，不能在此重置密码，请由本人或对应品牌管理员处理' }, 403, httpMode, responseCors);
       }
       if (!isBrandOwnerAuth(auth) && wantsPassword && !isSelf
         && brandStoreMems.some((m) => m.scopeId !== auth.store.storeId)) {
-        return formatResponse({ ok: false, error: '该成员同时属于本品牌其他门店，重置密码请联系品牌总账号' }, 403, httpMode);
+        return formatResponse({ ok: false, error: '该成员同时属于本品牌其他门店，重置密码请联系品牌总账号' }, 403, httpMode, responseCors);
       }
 
       const userPatch = { updatedAt: nowIso() };
@@ -3184,16 +3268,16 @@ exports.main = async (event) => {
       }
       if (input.role !== undefined && input.role !== targetMem.role) {
         if (targetMem.scopeType === 'brand') {
-          return formatResponse({ ok: false, error: '品牌总账号角色不可直接修改，请使用「转让总账号」' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '品牌总账号角色不可直接修改，请使用「转让总账号」' }, 400, httpMode, responseCors);
         }
         if (!STORE_ROLES.has(input.role)) {
-          return formatResponse({ ok: false, error: '门店角色仅支持 owner / manager / staff / viewer' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '门店角色仅支持 owner / manager / staff / viewer' }, 400, httpMode, responseCors);
         }
         if (isSelf) {
-          return formatResponse({ ok: false, error: '不能修改/降级自己的角色' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '不能修改/降级自己的角色' }, 400, httpMode, responseCors);
         }
         if (!isBrandOwnerAuth(auth) && input.role === 'owner') {
-          return formatResponse({ ok: false, error: '权限不足：单店店长不能将成员设为店长' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '权限不足：单店店长不能将成员设为店长' }, 403, httpMode, responseCors);
         }
         memPatch.role = input.role;
         // legacy user.role 仅在单店或目标店为其上次门店时同步，避免多店串角色
@@ -3205,10 +3289,10 @@ exports.main = async (event) => {
       if (input.permissions !== undefined) {
         const permCheck = validatePermissionOverridesForActor(auth, input.permissions, targetMem.scopeType);
         if (permCheck.error) {
-          return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode);
+          return formatResponse({ ok: false, error: permCheck.error }, permCheck.statusCode || 403, httpMode, responseCors);
         }
         if (isSelf && permCheck.clean.memberManage === false) {
-          return formatResponse({ ok: false, error: '不能取消自己的成员管理权限' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '不能取消自己的成员管理权限' }, 400, httpMode, responseCors);
         }
         memPatch.permissions = permCheck.clean;
         auditEvents.push(['member.permissionsChange', { permissions: permCheck.clean }]);
@@ -3216,18 +3300,18 @@ exports.main = async (event) => {
       if (input.active !== undefined) {
         // 按店停用：只停该店 membership，不动账号全局 active（全局走 disableAccount）
         if (targetMem.scopeType === 'brand') {
-          return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让或使用注销解散品牌' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '不能停用品牌总账号，请先转让或使用注销解散品牌' }, 400, httpMode, responseCors);
         }
         if (isSelf && !Boolean(input.active)) {
-          return formatResponse({ ok: false, error: '不能停用自己在本店的成员资格' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '不能停用自己在本店的成员资格' }, 400, httpMode, responseCors);
         }
         if (Boolean(input.active)) {
           const st = auth.accessibleStores.find((s) => s.storeId === targetMem.scopeId);
           if (!st || !isStoreUsable(st)) {
-            return formatResponse({ ok: false, error: '该门店已停用或删除，不能启用成员' }, 400, httpMode);
+            return formatResponse({ ok: false, error: '该门店已停用或删除，不能启用成员' }, 400, httpMode, responseCors);
           }
           if (targetUser.active === false) {
-            return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号' }, 400, httpMode);
+            return formatResponse({ ok: false, error: '该账号已被全局停用，请先启用账号' }, 400, httpMode, responseCors);
           }
         }
         memPatch.active = Boolean(input.active);
@@ -3235,10 +3319,11 @@ exports.main = async (event) => {
         auditEvents.push([Boolean(input.active) ? 'member.enableInStore' : 'member.disableInStore', {}]);
       }
       if (wantsPassword) {
-        if (String(input.password).length < MIN_PASSWORD_LENGTH) {
-          return formatResponse({ ok: false, error: '密码长度至少 8 位' }, 400, httpMode);
+        const nextPwdLen = String(input.password).length;
+        if (nextPwdLen < MIN_PASSWORD_LENGTH || nextPwdLen > MAX_PASSWORD_LENGTH) {
+          return formatResponse({ ok: false, error: `密码长度需为 ${MIN_PASSWORD_LENGTH}-${MAX_PASSWORD_LENGTH} 位` }, 400, httpMode, responseCors);
         }
-        const { salt, hash } = hashPassword(input.password);
+        const { salt, hash } = await hashPassword(input.password);
         userPatch.passwordSalt = salt;
         userPatch.passwordHash = hash;
         auditEvents.push(['member.passwordReset', {}]);
@@ -3281,28 +3366,28 @@ exports.main = async (event) => {
     if (action === 'transferBrandOwner') {
       const permErr = isBrandOwnerAuth(auth) ? null : { error: '权限不足：仅品牌总账号可转让所有权', statusCode: 403 };
       if (permErr) {
-        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode);
+        return formatResponse({ ok: false, error: permErr.error }, permErr.statusCode, httpMode, responseCors);
       }
       const password = String(input.password || '');
       const toUserId = String(input.toUserId || '').trim();
-      if (!verifyPassword(password, auth.user.passwordSalt, auth.user.passwordHash)) {
-        return formatResponse({ ok: false, error: '登录密码校验失败' }, 400, httpMode);
+      if (!(await verifyPassword(password, auth.user.passwordSalt, auth.user.passwordHash))) {
+        return formatResponse({ ok: false, error: '登录密码校验失败' }, 400, httpMode, responseCors);
       }
       if (!toUserId || toUserId === auth.user.userId) {
-        return formatResponse({ ok: false, error: '请选择有效的接收成员账号' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '请选择有效的接收成员账号' }, 400, httpMode, responseCors);
       }
 
       const toUserRes = await db.collection('users').where({ userId: toUserId }).limit(1).get();
       const toUser = (toUserRes.data && toUserRes.data[0]) || null;
       if (!toUser || toUser.active === false) {
-        return formatResponse({ ok: false, error: '接收账号不存在或已停用' }, 404, httpMode);
+        return formatResponse({ ok: false, error: '接收账号不存在或已停用' }, 404, httpMode, responseCors);
       }
 
       const toMemRes = await db.collection('memberships').where({ userId: toUserId }).limit(50).get();
       const brandStoreIds = new Set(auth.accessibleStores.map((s) => s.storeId));
       const inBrand = (toMemRes.data || []).some((m) => m.active !== false && m.scopeType === 'store' && brandStoreIds.has(m.scopeId));
       if (!inBrand) {
-        return formatResponse({ ok: false, error: '接收人必须是当前品牌下的在职成员' }, 400, httpMode);
+        return formatResponse({ ok: false, error: '接收人必须是当前品牌下的在职成员' }, 400, httpMode, responseCors);
       }
 
       const now = nowIso();
@@ -3369,8 +3454,8 @@ exports.main = async (event) => {
     if (action === 'deleteAccount') {
       const mode = String(input.mode || 'self').trim();
       const password = String(input.password || '');
-      if (!verifyPassword(password, auth.user.passwordSalt, auth.user.passwordHash)) {
-        return formatResponse({ ok: false, error: '密码验证失败，无法执行注销' }, 400, httpMode);
+      if (!(await verifyPassword(password, auth.user.passwordSalt, auth.user.passwordHash))) {
+        return formatResponse({ ok: false, error: '密码验证失败，无法执行注销' }, 400, httpMode, responseCors);
       }
 
       const isBrandOwner = auth.role === 'brand_owner';
@@ -3384,21 +3469,20 @@ exports.main = async (event) => {
           }, 409, httpMode);
         }
         await purgeUserPersonalData(auth.user);
-        return formatResponse({ ok: true, mode: 'self', message: '账号及个人数据已永久注销' }, 200, httpMode);
+        return formatResponse({ ok: true, mode: 'self', message: '账号及个人数据已永久注销' }, 200, httpMode, responseCors);
       }
 
       if (mode === 'dissolveBrand') {
         if (!isBrandOwner) {
-          return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可执行解散品牌并注销' }, 403, httpMode);
+          return formatResponse({ ok: false, error: '权限不足：仅品牌总账号可执行解散品牌并注销' }, 403, httpMode, responseCors);
         }
         const confirmBrandName = String(input.confirmBrandName || '').trim();
         if (!confirmBrandName || confirmBrandName !== String(auth.brand.name || '').trim()) {
-          return formatResponse({ ok: false, error: '请输入完整的品牌名称以确认解散' }, 400, httpMode);
+          return formatResponse({ ok: false, error: '请输入完整的品牌名称以确认解散' }, 400, httpMode, responseCors);
         }
 
         const brandId = auth.brand.brandId;
-        const storesRes = await db.collection('stores').where({ brandId }).limit(200).get();
-        const stores = storesRes.data || [];
+        const stores = await fetchAllDocs('stores', { brandId }, 200);
         const storeIds = stores.map((s) => s.storeId);
 
         const dissolveErrors = [];
@@ -3409,15 +3493,15 @@ exports.main = async (event) => {
           await db.collection('store_items').where({ storeId: sid }).remove().catch(track(`store-items:${sid}`));
         }
 
-        // 2) 收集受影响成员并清理 memberships
+        // 2) 收集受影响成员并清理 memberships（分页拉全，避免超出单页上限遗漏）
         const affectedUserIds = new Set([auth.user.userId]);
-        const brMemRes = await db.collection('memberships').where({ scopeType: 'brand', scopeId: brandId }).limit(200).get();
-        for (const m of (brMemRes.data || [])) affectedUserIds.add(m.userId);
+        const brMems = await fetchAllDocs('memberships', { scopeType: 'brand', scopeId: brandId }, 200);
+        for (const m of brMems) affectedUserIds.add(m.userId);
         await db.collection('memberships').where({ scopeType: 'brand', scopeId: brandId }).remove().catch(track('brand-memberships'));
 
         for (const sid of storeIds) {
-          const stMemRes = await db.collection('memberships').where({ scopeType: 'store', scopeId: sid }).limit(500).get();
-          for (const m of (stMemRes.data || [])) affectedUserIds.add(m.userId);
+          const stMems = await fetchAllDocs('memberships', { scopeType: 'store', scopeId: sid }, 500);
+          for (const m of stMems) affectedUserIds.add(m.userId);
           await db.collection('memberships').where({ scopeType: 'store', scopeId: sid }).remove().catch(track(`store-memberships:${sid}`));
         }
 
@@ -3462,12 +3546,12 @@ exports.main = async (event) => {
         }, 200, httpMode);
       }
 
-      return formatResponse({ ok: false, error: '无效的注销模式' }, 400, httpMode);
+      return formatResponse({ ok: false, error: '无效的注销模式' }, 400, httpMode, responseCors);
     }
 
-    return formatResponse({ ok: false, error: `未知的 action: ${action}` }, 400, httpMode);
+    return formatResponse({ ok: false, error: `未知的 action: ${action}` }, 400, httpMode, responseCors);
   } catch (err) {
     console.error('[teaspace-api] unhandled error:', err && err.stack ? err.stack : (err && err.message ? err.message : err));
-    return formatResponse({ ok: false, error: '服务器内部错误，请稍后重试' }, 500, httpMode);
+    return formatResponse({ ok: false, error: '服务器内部错误，请稍后重试' }, 500, httpMode, responseCors);
   }
 };

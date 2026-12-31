@@ -446,7 +446,7 @@ struct InventoryView: View {
             } onDelete: { id in
                 store.deleteInventory(id)
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .glassSheetStyle()
             .tint(AppTheme.brand(for: scheme))
         }
@@ -1084,7 +1084,7 @@ private struct StocktakeSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("仓库盘点")
             .navigationBarTitleDisplayMode(.inline)

@@ -4,13 +4,15 @@ import UniformTypeIdentifiers
 
 // MARK: - 设置页路由与统一骨架（参考 Coda SettingsView 分层）
 
-enum ProfileSettingsPage: Hashable {
+enum ProfileSettingsPage: Hashable, Identifiable {
     case appearance
     case account
     case loginSecurity
     case brandAndStores
     case members
     case materialCatalog
+
+    var id: Self { self }
 }
 
 extension View {
@@ -31,17 +33,19 @@ struct ProfileSettingsPageForm<Content: View>: View {
 
     var body: some View {
         if hidesTabBar {
+            // 所有二级/三级设置页统一使用样板页的系统实底分组背景与间距
             List {
                 content
             }
-            .listStyle(.insetGrouped)
-            .customBackgroundIfNeeded(hasCustomBg)
+            .insetGroupedSheetList()
+            .background(InsetSheetLayout.sheetBackground.ignoresSafeArea())
             .hideTabBarWhenPushed()
         } else {
             List {
                 content
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(InsetSheetLayout.sectionSpacing)
             .customBackgroundIfNeeded(hasCustomBg)
         }
     }
@@ -52,24 +56,45 @@ struct ProfileSettingsLink<Status: View>: View {
     let icon: String
     let color: Color
     let title: LocalizedStringKey
+    var onSelect: ((ProfileSettingsPage) -> Void)? = nil
     @ViewBuilder var status: Status
 
-    var body: some View {
-        NavigationLink(value: page) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 28, height: 28)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                Text(title)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 4)
-                status
-                    .foregroundStyle(.secondary)
-            }
+    private var rowContent: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 28, height: 28)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text(title)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 4)
+            status
+                .foregroundStyle(.secondary)
         }
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+    }
+
+    var body: some View {
+        if let onSelect {
+            Button {
+                onSelect(page)
+            } label: {
+                HStack(spacing: 4) {
+                    rowContent
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+        } else {
+            NavigationLink(value: page) {
+                rowContent
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
+        }
     }
 }
 
@@ -77,6 +102,7 @@ struct ProfileView: View {
     @EnvironmentObject private var store: ShopStore
     @Environment(\.colorScheme) private var scheme
 
+    @State private var activeSettingsSheet: ProfileSettingsPage?
     @State private var showPrinterSheet = false
     @State private var showAISettingsSheet = false
     @State private var activeCategoryDomain: CategoryDomainSheet?
@@ -129,7 +155,9 @@ struct ProfileView: View {
         let showStoreInSubtitle = store.availableCloudStores.count <= 1 && !store.currentCloudStoreName.isEmpty
 
         return HStack(spacing: 12) {
-            NavigationLink(value: ProfileSettingsPage.account) {
+            Button {
+                activeSettingsSheet = .account
+            } label: {
                 HStack(spacing: 12) {
                     AccountAvatarView(
                         avatarRaw: store.state.account.avatar,
@@ -160,9 +188,14 @@ struct ProfileView: View {
                     if let offlineMsg = store.cloudOfflineBanner {
                         offlineBadgeButton(offlineMsg)
                     }
+
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
                 .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 2)
     }
@@ -408,7 +441,8 @@ struct ProfileView: View {
                         page: .appearance,
                         icon: "paintbrush",
                         color: .blue,
-                        title: "外观与主题"
+                        title: "外观与主题",
+                        onSelect: { activeSettingsSheet = $0 }
                     ) {
                         Text(themeModeLabel)
                             .font(.subheadline)
@@ -426,8 +460,6 @@ struct ProfileView: View {
                     }
                     .pickerStyle(.menu)
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
-                } header: {
-                    AdaptiveSectionHeader(title: "偏好设置", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -438,7 +470,8 @@ struct ProfileView: View {
                             page: .brandAndStores,
                             icon: "building.2",
                             color: .blue,
-                            title: "品牌与门店"
+                            title: "品牌与门店",
+                            onSelect: { activeSettingsSheet = $0 }
                         ) {
                             Text("\(store.cloudStores.count) 家门店")
                                 .font(.subheadline)
@@ -458,14 +491,13 @@ struct ProfileView: View {
                             page: .materialCatalog,
                             icon: "shippingbox.and.arrow.backward",
                             color: .cyan,
-                            title: "总部物料库"
+                            title: "总部物料库",
+                            onSelect: { activeSettingsSheet = $0 }
                         ) {
                             Text("\((store.state.materialCatalog ?? []).count) 项")
                                 .font(.subheadline)
                         }
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "门店与分类", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -487,8 +519,6 @@ struct ProfileView: View {
                     ) {
                         showAISettingsSheet = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "打印与 AI", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -534,8 +564,6 @@ struct ProfileView: View {
                         importMode = .replace
                         showImporter = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "数据与备份", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -547,8 +575,6 @@ struct ProfileView: View {
                     menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
                         showAbout = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "关于", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -571,26 +597,26 @@ struct ProfileView: View {
                 .adaptiveRowBackground(hasCustomBg)
             }
             .navigationTitle("我的")
-            .navigationDestination(for: ProfileSettingsPage.self) { page in
-                Group {
-                    switch page {
-                    case .appearance:
-                        AppearanceSettingsView()
-                    case .account:
-                        AccountSettingsPage(account: $store.state.account)
-                    case .loginSecurity:
-                        LoginSecuritySettingsPage()
-                    case .brandAndStores:
-                        BrandAndStoresSettingsPage()
-                    case .members:
-                        MembersSettingsPage()
-                    case .materialCatalog:
-                        MaterialCatalogSettingsPage()
-                    }
+        }
+        .sheet(item: $activeSettingsSheet) { page in
+            Group {
+                switch page {
+                case .appearance:
+                    AppearanceSettingsView()
+                case .account:
+                    AccountSettingsPage(account: $store.state.account)
+                case .loginSecurity:
+                    LoginSecuritySettingsPage()
+                case .brandAndStores:
+                    BrandAndStoresSettingsPage()
+                case .members:
+                    MembersSettingsPage()
+                case .materialCatalog:
+                    MaterialCatalogSettingsPage()
                 }
-                .environmentObject(store)
-                .hideTabBarWhenPushed()
             }
+            .environmentObject(store)
+            .tint(AppTheme.brand(for: scheme))
         }
         .sheet(isPresented: $showPrinterSheet) {
             PrinterSettingsSheet(printer: $store.state.settings.printer) {
@@ -888,8 +914,11 @@ private struct MaterialCatalogSettingsPage: View {
     @State private var minQtyText = "3"
     @State private var note = ""
 
-    private var hasCustomBg: Bool {
-        !store.state.settings.customBg.isEmpty
+    private var isDirty: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !spec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !shelfLife.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var catalog: [MaterialCatalogItem] {
@@ -902,13 +931,18 @@ private struct MaterialCatalogSettingsPage: View {
     }
 
     var body: some View {
-        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+        InsetSheetContainer(
+            title: "总部物料库",
+            detents: [.medium, .large],
+            initialDetent: .large,
+            isDirty: isDirty
+        ) {
             Section {
                 Label(store.brandDataEditNotice, systemImage: "building.2")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             Section {
                 TextField("物料名称 *", text: $name)
@@ -936,10 +970,8 @@ private struct MaterialCatalogSettingsPage: View {
                         .fontWeight(.semibold)
                 }
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } header: {
-                AdaptiveSectionHeader(title: "新增总部标准物料", hasCustomBg: hasCustomBg)
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             Section {
                 if catalog.isEmpty {
@@ -966,13 +998,9 @@ private struct MaterialCatalogSettingsPage: View {
                     }
                     .onDelete(perform: deleteItems)
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "已维护物料（\(catalog.count)）", hasCustomBg: hasCustomBg)
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
         }
-        .navigationTitle("总部物料库")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if category.isEmpty {
                 category = categories.first ?? "小料"
@@ -1033,12 +1061,12 @@ private struct AppearanceSettingsView: View {
     @State private var pickedPhoto: PhotosPickerItem?
 
     private let accentPresets: [(hex: String, color: Color, label: String)] = [
-        (hex: "", color: Color(red: 0.000, green: 0.478, blue: 1.000), label: "默认蓝"),
-        (hex: "#C86D2D", color: Color(red: 0.784, green: 0.427, blue: 0.176), label: "琥珀橙"),
-        (hex: "#2F7D5B", color: Color(red: 0.184, green: 0.490, blue: 0.357), label: "茶韵青"),
-        (hex: "#C2416C", color: Color(red: 0.761, green: 0.255, blue: 0.424), label: "洛神粉"),
-        (hex: "#6D4CC2", color: Color(red: 0.427, green: 0.298, blue: 0.761), label: "香芋紫"),
-        (hex: "#4A433D", color: Color(red: 0.290, green: 0.263, blue: 0.239), label: "焙茶灰")
+        (hex: "", color: Color(hex: "#007AFF", scheme: .light) ?? .accentColor, label: "默认蓝"),
+        (hex: "#C86D2D", color: Color(hex: "#C86D2D", scheme: .light) ?? .orange, label: "琥珀橙"),
+        (hex: "#2F7D5B", color: Color(hex: "#2F7D5B", scheme: .light) ?? .green, label: "茶韵青"),
+        (hex: "#C2416C", color: Color(hex: "#C2416C", scheme: .light) ?? .pink, label: "洛神粉"),
+        (hex: "#6D4CC2", color: Color(hex: "#6D4CC2", scheme: .light) ?? .purple, label: "香芋紫"),
+        (hex: "#4A433D", color: Color(hex: "#4A433D", scheme: .light) ?? .gray, label: "焙茶灰")
     ]
 
     private var hasCustomBg: Bool {
@@ -1046,7 +1074,11 @@ private struct AppearanceSettingsView: View {
     }
 
     var body: some View {
-        ProfileSettingsPageForm(hasCustomBg: hasCustomBg, hidesTabBar: true) {
+        InsetSheetContainer(
+            title: "外观与主题",
+            detents: [.medium, .large],
+            initialDetent: .medium
+        ) {
             Section {
                 Picker("外观模式", selection: Binding(
                     get: { store.state.settings.themeMode },
@@ -1068,10 +1100,8 @@ private struct AppearanceSettingsView: View {
                         Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
                     }
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "外观模式", hasCustomBg: hasCustomBg)
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             Section {
                 HStack(spacing: 12) {
@@ -1130,10 +1160,8 @@ private struct AppearanceSettingsView: View {
                     Spacer()
                 }
                 .padding(.vertical, 4)
-            } header: {
-                AdaptiveSectionHeader(title: "主题色", hasCustomBg: hasCustomBg)
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
 
             Section {
                 HStack {
@@ -1180,15 +1208,11 @@ private struct AppearanceSettingsView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "背景照片", hasCustomBg: hasCustomBg)
             } footer: {
                 Text("仅在使用自定义背景照片时可调节卡片背景不透明度。")
             }
-            .adaptiveRowBackground(hasCustomBg)
+            .insetGroupedRow()
         }
-        .navigationTitle("外观与主题")
-        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: pickedPhoto) { _, item in
             guard let item else { return }
             Task {

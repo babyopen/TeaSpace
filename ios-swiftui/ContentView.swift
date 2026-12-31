@@ -782,7 +782,7 @@ private struct ForgotPasswordSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("通过已绑定邮箱重置密码") {
                     TextField("已绑定邮箱（163/QQ 等）", text: $email)
                         .keyboardType(.emailAddress)
@@ -820,7 +820,7 @@ private struct ForgotPasswordSheet: View {
                     .glassSheetRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("找回密码")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

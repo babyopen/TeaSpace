@@ -128,110 +128,6 @@ extension Color {
     }
 }
 
-// MARK: - Base64 图片解码与内存缓存（避免主线程反复解码导致掉帧）
-
-enum Base64ImageHelper {
-    private static let cache = NSCache<NSString, UIImage>()
-
-    static func decode(_ raw: String) -> UIImage? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let key = trimmed as NSString
-        if let hit = cache.object(forKey: key) {
-            return hit
-        }
-        let base64String: String
-        if let comma = trimmed.firstIndex(of: ","), trimmed.hasPrefix("data:image") {
-            base64String = String(trimmed[trimmed.index(after: comma)...])
-        } else {
-            base64String = trimmed
-        }
-        guard let data = Data(base64Encoded: base64String),
-              let image = UIImage(data: data) else {
-            return nil
-        }
-        cache.setObject(image, forKey: key)
-        return image
-    }
-
-    static func decodeAsync(_ raw: String) async -> UIImage? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let hit = cache.object(forKey: trimmed as NSString) {
-            return hit
-        }
-        return await Task.detached(priority: .userInitiated) {
-            decode(trimmed)
-        }.value
-    }
-
-    static func averageLuminance(_ image: UIImage) -> Double {
-        let size = CGSize(width: 16, height: 16)
-        let bytesPerRow = 16 * 4
-        var buffer = [UInt8](repeating: 0, count: 16 * 16 * 4)
-        guard let ctx = CGContext(
-            data: &buffer,
-            width: 16,
-            height: 16,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let cgImage = image.cgImage else {
-            return 0.5
-        }
-        ctx.draw(cgImage, in: CGRect(origin: .zero, size: size))
-        var sum = 0.0
-        for i in stride(from: 0, to: buffer.count, by: 4) {
-            sum += (0.2126 * Double(buffer[i]) + 0.7152 * Double(buffer[i + 1]) + 0.0722 * Double(buffer[i + 2])) / 255.0
-        }
-        return sum / 256.0
-    }
-
-    static func topRegionLuminance(_ image: UIImage) -> Double {
-        guard let cgImage = image.cgImage else { return averageLuminance(image) }
-        let stripHeight = max(1, Int(Double(cgImage.height) * 0.16))
-        let cropRect = CGRect(x: 0, y: 0, width: cgImage.width, height: stripHeight)
-        guard let topCg = cgImage.cropping(to: cropRect) else { return averageLuminance(image) }
-        let size = CGSize(width: 16, height: 8)
-        let bytesPerRow = 16 * 4
-        var buffer = [UInt8](repeating: 0, count: 16 * 8 * 4)
-        guard let ctx = CGContext(
-            data: &buffer,
-            width: 16,
-            height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return averageLuminance(image)
-        }
-        ctx.draw(topCg, in: CGRect(origin: .zero, size: size))
-        var sum = 0.0
-        for i in stride(from: 0, to: buffer.count, by: 4) {
-            sum += (0.2126 * Double(buffer[i]) + 0.7152 * Double(buffer[i + 1]) + 0.0722 * Double(buffer[i + 2])) / 255.0
-        }
-        return sum / 128.0
-    }
-
-    static func compressToDataURL(_ imageData: Data, maxSide: CGFloat, quality: CGFloat) -> String? {
-        guard let uiImage = UIImage(data: imageData) else { return nil }
-        let maxDim = max(uiImage.size.width, uiImage.size.height)
-        guard maxDim > 0 else { return nil }
-        let scale = min(1.0, maxSide / maxDim)
-        let newSize = CGSize(width: uiImage.size.width * scale, height: uiImage.size.height * scale)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        let resized = renderer.image { _ in
-            uiImage.draw(in: CGRect(origin: .zero, size: newSize))
-        }
-        guard let jpeg = resized.jpegData(compressionQuality: quality) else { return nil }
-        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
-    }
-}
-
 // MARK: - 系统语义背景（有自定义照片时自动叠加可读性遮罩）
 
 struct AmbientBackgroundView: View {
@@ -346,19 +242,6 @@ struct SoftActionPillModifier<S: Shape>: ViewModifier {
     }
 }
 
-struct ContentCardModifier: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    var cornerRadius: CGFloat = 16
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(AppTheme.surfaceCard(for: scheme))
-            )
-    }
-}
-
 struct FilterChipModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -381,17 +264,8 @@ struct FilterChipModifier: ViewModifier {
                     }
                 }
         } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content
-                    .foregroundStyle(.primary)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-            } else {
-                fallbackPill(content)
-            }
-            #else
+            // 列表内联筛选胶囊使用轻量填充 + 细描边，避免转场/滚动时批量创建实时玻璃采样面
             fallbackPill(content)
-            #endif
         }
     }
 
@@ -437,10 +311,6 @@ extension View {
         modifier(ConditionalGlassPill(enabled: enabled))
     }
 
-    func contentCard(cornerRadius: CGFloat = 16) -> some View {
-        modifier(ContentCardModifier(cornerRadius: cornerRadius))
-    }
-
     func filterChip(selected: Bool) -> some View {
         modifier(FilterChipModifier(selected: selected))
     }
@@ -448,12 +318,28 @@ extension View {
     func customBackgroundIfNeeded(_ hasCustomBg: Bool) -> some View {
         self
             .scrollContentBackground(hasCustomBg ? .hidden : .visible)
-            .background { AmbientBackgroundView() }
+            .background {
+                if hasCustomBg {
+                    AmbientBackgroundView()
+                }
+            }
     }
 
     func adaptiveRowBackground(_ hasCustomBg: Bool) -> some View {
         listRowBackground(AdaptiveRowBackground(hasCustomBg: hasCustomBg))
     }
+
+    func adaptiveRowBackground(_ hasCustomBg: Bool, storedCardOpacity: Double) -> some View {
+        listRowBackground(ResolvedRowBackground(hasCustomBg: hasCustomBg, storedCardOpacity: storedCardOpacity))
+    }
+}
+
+enum AppRadius {
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 10
+    static let lg: CGFloat = 12
+    static let card: CGFloat = 14
+    static let sheet: CGFloat = 22
 }
 
 enum AppMotion {
@@ -528,6 +414,19 @@ struct AdaptiveRowBackground: View {
     let hasCustomBg: Bool
 
     var body: some View {
+        ResolvedRowBackground(hasCustomBg: hasCustomBg, storedCardOpacity: storedCardOpacity)
+    }
+}
+
+/// 轻量行背景视图：不持有 @AppStorage，避免列表逐行订阅 UserDefaults 变更
+struct ResolvedRowBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let hasCustomBg: Bool
+    let storedCardOpacity: Double
+
+    var body: some View {
         if hasCustomBg && !reduceTransparency && contrast != .increased {
             // 避免 List 每行独立 .ultraThinMaterial 模糊通道拖慢滚动帧率
             let opacity = AppTheme.resolvedCardOpacity(stored: storedCardOpacity, scheme: scheme)
@@ -535,28 +434,6 @@ struct AdaptiveRowBackground: View {
                 .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(opacity) : Color.white.opacity(opacity))
         } else {
             AppTheme.surfaceCard(for: scheme)
-        }
-    }
-}
-
-struct AdaptiveSectionHeader: View {
-    @Environment(\.colorScheme) private var scheme
-    let title: String
-    let hasCustomBg: Bool
-
-    var body: some View {
-        if hasCustomBg {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.primary.opacity(0.88))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(
-                    scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.68),
-                    in: Capsule()
-                )
-        } else {
-            Text(title)
         }
     }
 }
@@ -578,21 +455,270 @@ struct StatusBadge: View {
 }
 
 
+enum InsetSheetLayout {
+    static let separatorInset: CGFloat = 16
+    static let sectionSpacing: CGFloat = 16
+    static let cardBackground = Color(.secondarySystemGroupedBackground)
+    static let sheetBackground = Color(.systemGroupedBackground)
+}
+
 extension View {
     func glassSheetStyle() -> some View {
         self
             .presentationDragIndicator(.visible)
-            .presentationBackground(Color(.systemGroupedBackground))
+            .presentationBackground(InsetSheetLayout.sheetBackground)
     }
 
     func glassSheetRowBackground() -> some View {
-        listRowBackground(GlassSheetRowBackground())
+        insetGroupedRow()
+    }
+
+    func insetGroupedSheetList() -> some View {
+        self
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(InsetSheetLayout.sectionSpacing)
+            .scrollContentBackground(.hidden)
     }
 }
 
 struct GlassSheetRowBackground: View {
     var body: some View {
         Rectangle()
-            .fill(Color(.secondarySystemGroupedBackground))
+            .fill(InsetSheetLayout.cardBackground)
+    }
+}
+
+// MARK: - 通用二级 / 三级页面与弹出 Sheet 容器及行组件（抽自 CategoryManagerSheet 样板）
+
+extension View {
+    /// 左右对称缩进分隔线，两端与行内容对齐，不顶到分组卡片边缘
+    func insetCardSeparators(leading: CGFloat = InsetSheetLayout.separatorInset, trailing: CGFloat = InsetSheetLayout.separatorInset) -> some View {
+        self
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + leading }
+            .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - trailing }
+    }
+
+    /// 统一二级/三级列表行样式（系统语义卡片底色 + 左右缩进分隔线，兼容深浅色）
+    func insetGroupedRow() -> some View {
+        self
+            .listRowBackground(GlassSheetRowBackground())
+            .insetCardSeparators()
+    }
+}
+
+/// 统一弹出 Sheet 骨架：NavigationStack + insetGrouped List + 居中标题 + 顶部拖拽条 + 右上角「完成」+ 可拖拽高度 + 未保存防误关
+struct InsetSheetContainer<Content: View, LeadingToolbar: View, DestinationModifier: ViewModifier>: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    var doneTitle: String = "完成"
+    var detents: Set<PresentationDetent> = [.medium, .large]
+    var initialDetent: PresentationDetent = .medium
+    var isDirty: Bool = false
+    var onDone: (() -> Void)? = nil
+    var onDiscard: (() -> Void)? = nil
+    let destinationModifier: DestinationModifier
+    @ViewBuilder var leadingToolbar: () -> LeadingToolbar
+    @ViewBuilder var content: () -> Content
+
+    @State private var selectedDetent: PresentationDetent
+    @State private var showDiscardConfirm = false
+
+    init(
+        title: String,
+        doneTitle: String = "完成",
+        detents: Set<PresentationDetent> = [.medium, .large],
+        initialDetent: PresentationDetent = .medium,
+        isDirty: Bool = false,
+        onDone: (() -> Void)? = nil,
+        onDiscard: (() -> Void)? = nil,
+        destinationModifier: DestinationModifier,
+        @ViewBuilder leadingToolbar: @escaping () -> LeadingToolbar,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.doneTitle = doneTitle
+        self.detents = detents
+        self.initialDetent = initialDetent
+        self.isDirty = isDirty
+        self.onDone = onDone
+        self.onDiscard = onDiscard
+        self.destinationModifier = destinationModifier
+        self.leadingToolbar = leadingToolbar
+        self.content = content
+        _selectedDetent = State(initialValue: initialDetent)
+    }
+
+    private var activeDetents: Set<PresentationDetent> {
+        // 全屏态仅保留 .large，确保下滑可直接关闭而不会先卡在半屏
+        if selectedDetent == .large && detents.contains(.large) {
+            return [.large]
+        }
+        return detents
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                content()
+            }
+            .insetGroupedSheetList()
+            .modifier(destinationModifier)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    leadingToolbar()
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(doneTitle) {
+                        if let onDone {
+                            onDone()
+                        } else if isDirty {
+                            showDiscardConfirm = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .confirmationDialog(
+                "放弃未保存的修改？",
+                isPresented: $showDiscardConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("放弃修改", role: .destructive) {
+                    onDiscard?()
+                    dismiss()
+                }
+                Button("继续编辑", role: .cancel) {}
+            }
+        }
+        .presentationDetents(activeDetents, selection: $selectedDetent)
+        .interactiveDismissDisabled(isDirty)
+        .glassSheetStyle()
+    }
+}
+
+struct NoSheetDestinationModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+    }
+}
+
+extension InsetSheetContainer where DestinationModifier == NoSheetDestinationModifier {
+    init(
+        title: String,
+        doneTitle: String = "完成",
+        detents: Set<PresentationDetent> = [.medium, .large],
+        initialDetent: PresentationDetent = .medium,
+        isDirty: Bool = false,
+        onDone: (() -> Void)? = nil,
+        onDiscard: (() -> Void)? = nil,
+        @ViewBuilder leadingToolbar: @escaping () -> LeadingToolbar,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            doneTitle: doneTitle,
+            detents: detents,
+            initialDetent: initialDetent,
+            isDirty: isDirty,
+            onDone: onDone,
+            onDiscard: onDiscard,
+            destinationModifier: NoSheetDestinationModifier(),
+            leadingToolbar: leadingToolbar,
+            content: content
+        )
+    }
+}
+
+extension InsetSheetContainer where LeadingToolbar == EmptyView, DestinationModifier == NoSheetDestinationModifier {
+    init(
+        title: String,
+        doneTitle: String = "完成",
+        detents: Set<PresentationDetent> = [.medium, .large],
+        initialDetent: PresentationDetent = .medium,
+        isDirty: Bool = false,
+        onDone: (() -> Void)? = nil,
+        onDiscard: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            doneTitle: doneTitle,
+            detents: detents,
+            initialDetent: initialDetent,
+            isDirty: isDirty,
+            onDone: onDone,
+            onDiscard: onDiscard,
+            destinationModifier: NoSheetDestinationModifier(),
+            leadingToolbar: { EmptyView() },
+            content: content
+        )
+    }
+}
+
+extension InsetSheetContainer where LeadingToolbar == EmptyView {
+    init(
+        title: String,
+        doneTitle: String = "完成",
+        detents: Set<PresentationDetent> = [.medium, .large],
+        initialDetent: PresentationDetent = .medium,
+        isDirty: Bool = false,
+        onDone: (() -> Void)? = nil,
+        onDiscard: (() -> Void)? = nil,
+        destinationModifier: DestinationModifier,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            doneTitle: doneTitle,
+            detents: detents,
+            initialDetent: initialDetent,
+            isDirty: isDirty,
+            onDone: onDone,
+            onDiscard: onDiscard,
+            destinationModifier: destinationModifier,
+            leadingToolbar: { EmptyView() },
+            content: content
+        )
+    }
+}
+
+/// 单独成卡片的说明文字区块（样式对齐样板页顶部提示卡）
+struct InsetNoticeSection: View {
+    let text: String
+    var systemImage: String = "info.circle"
+
+    var body: some View {
+        Section {
+            Label(text, systemImage: systemImage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .insetGroupedRow()
+    }
+}
+
+/// 通用行内输入框区块（单独成卡片，对齐样板页「新增分类」卡片）
+struct InsetInputSection: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var actionTitle: String
+    var actionDisabled: Bool = false
+    let onSubmit: () -> Void
+
+    var body: some View {
+        Section(title) {
+            HStack {
+                TextField(placeholder, text: $text)
+                Button(actionTitle, action: onSubmit)
+                    .disabled(actionDisabled)
+            }
+        }
+        .insetGroupedRow()
     }
 }

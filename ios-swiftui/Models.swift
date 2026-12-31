@@ -185,9 +185,11 @@ struct InventoryItem: Identifiable, Codable, Equatable {
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? "i_\(UUID().uuidString.prefix(8))"
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? "小料"
-        qty = try c.decodeIfPresent(Double.self, forKey: .qty) ?? 0
+        let rawQty = try c.decodeIfPresent(Double.self, forKey: .qty) ?? 0
+        qty = rawQty.isFinite ? max(0, rawQty) : 0
         unit = try c.decodeIfPresent(String.self, forKey: .unit) ?? "个"
-        minQty = try c.decodeIfPresent(Double.self, forKey: .minQty) ?? 0
+        let rawMinQty = try c.decodeIfPresent(Double.self, forKey: .minQty) ?? 0
+        minQty = rawMinQty.isFinite ? max(0, rawMinQty) : 0
     }
 }
 

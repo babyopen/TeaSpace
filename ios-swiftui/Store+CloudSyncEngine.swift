@@ -89,10 +89,43 @@ extension ShopStore {
 
     @discardableResult
     private func applyCloudPayload(_ payload: [String: Any], storeName: String?, version: Int) -> Bool {
-        guard JSONSerialization.isValidJSONObject(payload),
-              let localData = try? JSONEncoder().encode(state),
-              var mergedObj = try? JSONSerialization.jsonObject(with: localData) as? [String: Any] else {
+        guard let decoded = Self.mergeAndDecodeState(baseState: state, payload: payload, storeName: storeName) else {
             return false
+        }
+        commitDecodedCloudState(decoded, version: version)
+        return true
+    }
+
+    private func commitDecodedCloudState(_ decoded: ShopState, version: Int, baselinePendingKey: String? = nil) {
+        var finalState = decoded
+        // 保留本机私有敏感凭证与账号级个人偏好
+        finalState.settings.printer.ukey = state.settings.printer.ukey
+        finalState.settings.printer.user = state.settings.printer.user
+        finalState.settings.printer.apiUrl = state.settings.printer.apiUrl
+        finalState.settings.ai = state.settings.ai
+        finalState.settings.themeMode = state.settings.themeMode
+        finalState.settings.accentColor = state.settings.accentColor
+        finalState.settings.customBg = state.settings.customBg
+        finalState.settings.ambientAnim = state.settings.ambientAnim
+        // 必须在保存 state 之前写入基线待提交标记；待基线和游标都落盘后再清除
+        if let baselinePendingKey {
+            setCloudBaselineCommitPending(true, key: baselinePendingKey)
+        }
+        isApplyingCloudPull = true
+        defer { isApplyingCloudPull = false }
+        state = finalState
+        saveNow(triggerCloudPush: false)
+        var cfg = cloudConfig
+        cfg.dataVersion = version
+        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
+        saveCloudConfig(cfg)
+    }
+
+    nonisolated private static func mergeAndDecodeState(baseState: ShopState, payload: [String: Any], storeName: String?) -> ShopState? {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let localData = try? JSONEncoder().encode(baseState),
+              var mergedObj = try? JSONSerialization.jsonObject(with: localData) as? [String: Any] else {
+            return nil
         }
         for key in ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"] {
             if let arr = payload[key] {
@@ -101,7 +134,7 @@ extension ShopStore {
         }
         if let remoteSettings = payload["settings"] as? [String: Any] {
             var mergedSettings = (mergedObj["settings"] as? [String: Any]) ?? [:]
-            for (k, v) in remoteSettings where Self.syncedSettingKeys.contains(k) && k != "printer" {
+            for (k, v) in remoteSettings where syncedSettingKeys.contains(k) && k != "printer" {
                 mergedSettings[k] = v
             }
             if let remotePrinter = remoteSettings["printer"] as? [String: Any] {
@@ -118,29 +151,12 @@ extension ShopStore {
         guard JSONSerialization.isValidJSONObject(mergedObj),
               let data = try? JSONSerialization.data(withJSONObject: mergedObj),
               var decoded = try? JSONDecoder().decode(ShopState.self, from: data) else {
-            return false
+            return nil
         }
-        // 保留本机私有敏感凭证与账号级个人偏好
-        decoded.settings.printer.ukey = state.settings.printer.ukey
-        decoded.settings.printer.user = state.settings.printer.user
-        decoded.settings.printer.apiUrl = state.settings.printer.apiUrl
-        decoded.settings.ai = state.settings.ai
-        decoded.settings.themeMode = state.settings.themeMode
-        decoded.settings.accentColor = state.settings.accentColor
-        decoded.settings.customBg = state.settings.customBg
-        decoded.settings.ambientAnim = state.settings.ambientAnim
         if let storeName, !storeName.isEmpty {
             decoded.account.storeName = storeName
         }
-        isApplyingCloudPull = true
-        state = decoded
-        saveNow(triggerCloudPush: false)
-        isApplyingCloudPull = false
-        var cfg = cloudConfig
-        cfg.dataVersion = version
-        cfg.lastSyncAt = DateHelper.formatDateTime(Date())
-        saveCloudConfig(cfg)
-        return true
+        return decoded
     }
 
     @discardableResult
@@ -180,12 +196,12 @@ extension ShopStore {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         cloudSyncGateBusy = true
-        cloudSyncBusy = true
+        setCloudSyncBusyIfChanged(true)
     }
 
     private func releaseCloudSyncGate() {
         cloudSyncGateBusy = false
-        cloudSyncBusy = false
+        setCloudSyncBusyIfChanged(false)
     }
 
     private func cloudConflictKey() -> String {
@@ -368,7 +384,7 @@ extension ShopStore {
     /// 不参与比对；缺失/null/空字符串/空数组/空对象等价；字符串 trim；
     /// favorite/isNew 的 false 与缺失等价；variants 仅一条且与顶层等价时
     /// 视为无 variants。返回 nil 表示该值归一后为空（应省略）。
-    private static func normalizeForCloudCompare(_ value: Any?, key: String? = nil) -> Any? {
+    nonisolated private static func normalizeForCloudCompare(_ value: Any?, key: String? = nil) -> Any? {
         if key == "origin" || key == "updatedAt" { return nil }
         guard let value, !(value is NSNull) else { return nil }
         if let s = value as? String {
@@ -687,117 +703,251 @@ extension ShopStore {
     @discardableResult
     func cloudManualSync() async -> Int {
         let pullRes = await cloudIncrementalPull()
-        guard pullRes.ok, !isCloudReadOnly else {
+        guard pullRes.ok, !isCloudReadOnly, !isCloudBaselineCommitPending else {
             return (cloudConfig.conflictVersion ?? 0) > 0 ? 1 : 0
         }
         let pushRes = await cloudIncrementalPush()
         return pushRes.conflictCount
     }
 
-    private func applyIncrementalItems(
-        _ items: [[String: Any]],
+    nonisolated private static func buildCloudPayload(from stateSnapshot: ShopState) -> [String: Any]? {
+        guard let data = try? JSONEncoder().encode(stateSnapshot),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let rawSettings = (obj["settings"] as? [String: Any]) ?? [:]
+        let syncedSettings = sanitizeSyncedSettingsOffMain(rawSettings)
+        let stampOrigin: ([[String: Any]]) -> [[String: Any]] = { arr in
+            arr.map { item in
+                var copy = item
+                copy["origin"] = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                return copy
+            }
+        }
+        return [
+            "recipes": stampOrigin((obj["recipes"] as? [[String: Any]]) ?? []),
+            "inventory": (obj["inventory"] as? [[String: Any]]) ?? [],
+            "batches": (obj["batches"] as? [[String: Any]]) ?? [],
+            "sopDocs": stampOrigin((obj["sopDocs"] as? [[String: Any]]) ?? []),
+            "materialCatalog": (obj["materialCatalog"] as? [[String: Any]]) ?? [],
+            "stocktakeLogs": (obj["stocktakeLogs"] as? [[String: Any]]) ?? [],
+            "settings": syncedSettings
+        ]
+    }
+
+    nonisolated private static func intValueOffMain(_ value: Any?, default defaultValue: Int) -> Int {
+        if let i = value as? Int { return i }
+        if let d = value as? Double { return Int(d) }
+        return defaultValue
+    }
+
+    nonisolated private static func sanitizeSyncedPrinterOffMain(_ rawPrinter: [String: Any]) -> [String: Any] {
+        let enabled: Bool = (rawPrinter["enabled"] as? Bool) ?? false
+        let regionRaw: String = (rawPrinter["region"] as? String) ?? "cn"
+        let region: String = (regionRaw == "intl") ? "intl" : "cn"
+        let snRaw: String = (rawPrinter["sn"] as? String) ?? ""
+        let sn: String = snRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paperWidth: Int = intValueOffMain(rawPrinter["paperWidth"], default: 40)
+        let paperHeight: Int = intValueOffMain(rawPrinter["paperHeight"], default: 30)
+        let direction: Int = (intValueOffMain(rawPrinter["direction"], default: 1) == 0) ? 0 : 1
+        let copies: Int = intValueOffMain(rawPrinter["copies"], default: 1)
+        return [
+            "enabled": enabled,
+            "region": region,
+            "sn": sn,
+            "paperWidth": paperWidth,
+            "paperHeight": paperHeight,
+            "direction": direction,
+            "copies": copies
+        ]
+    }
+
+    nonisolated private static func sanitizeScopedSettingsOffMain(_ raw: [String: Any], scope: String) -> [String: Any] {
+        let allowed = (scope == "brand") ? brandSettingKeys : storeSettingKeys
+        var clean: [String: Any] = [:]
+        for (k, v) in raw where allowed.contains(k) {
+            if k == "printer", let rawPrinter = v as? [String: Any] {
+                clean["printer"] = sanitizeSyncedPrinterOffMain(rawPrinter)
+            } else {
+                clean[k] = v
+            }
+        }
+        return clean
+    }
+
+    nonisolated private static func sanitizeSyncedSettingsOffMain(_ raw: [String: Any]) -> [String: Any] {
+        var clean: [String: Any] = [:]
+        for (k, v) in raw where syncedSettingKeys.contains(k) {
+            if k == "printer", let rawPrinter = v as? [String: Any] {
+                clean["printer"] = sanitizeSyncedPrinterOffMain(rawPrinter)
+            } else {
+                clean[k] = v
+            }
+        }
+        return clean
+    }
+
+    nonisolated private static func filterItemsByOriginOffMain(_ arr: [[String: Any]], originFilter: String?) -> [[String: Any]] {
+        guard let originFilter else { return arr }
+        return arr.filter { item in
+            let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+            return itemOrigin == originFilter
+        }
+    }
+
+    nonisolated private static func stampedOriginDataOffMain(_ data: [String: Any], originFilter: String?) -> [String: Any] {
+        guard let originFilter else { return data }
+        var copy = data
+        copy["origin"] = originFilter
+        return copy
+    }
+
+    nonisolated private static func emptyBaselinePayloadOffMain() -> [String: Any] {
+        var empty: [String: Any] = [:]
+        for key in ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"] {
+            empty[key] = [[String: Any]]()
+        }
+        empty["settings"] = [String: Any]()
+        return empty
+    }
+
+    nonisolated private static func loadCloudBaselineOffMain(key: String) -> (payload: [String: Any]?, itemRevs: [String: Int]) {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return (nil, [:])
+        }
+        let payload = obj["payload"] as? [String: Any]
+        let revs = (obj["itemRevs"] as? [String: Int]) ?? [:]
+        return (payload, revs)
+    }
+
+    nonisolated private static func saveCloudBaselineOffMain(
+        key: String,
+        payload: [String: Any],
         itemRevs: [String: Int],
-        baselinePayload: [String: Any],
-        dirtyKeys: Set<String>
-    ) -> (changed: Bool, itemRevs: [String: Int], baselinePayload: [String: Any], skippedDirtyCount: Int, skippedDirtyDetails: [[String: Any]], appliedKeys: Set<String>) {
-        guard !items.isEmpty else { return (false, itemRevs, baselinePayload, 0, [], []) }
-        var nextRevs = itemRevs
-        var nextBaseline = baselinePayload
-        var changed = false
-        var skippedDirtyCount = 0
-        var skippedDirtyDetails: [[String: Any]] = []
-        var appliedKeys = Set<String>()
-        guard var draft = buildCloudPayload() else { return (false, itemRevs, baselinePayload, 0, [], []) }
-
-        for row in items {
-            guard let entityType = row["entityType"] as? String,
-                  let itemId = row["itemId"] as? String,
-                  !entityType.isEmpty, !itemId.isEmpty else { continue }
-            let revKey = "\(entityType):\(itemId)"
-            if dirtyKeys.contains(revKey) {
-                // settings 缺基线 rev 时自愈补记（见 healSettingsBaseline），
-                // 不应用云端设置到本地、不记冲突，本地设置下次推送带正确 baseRev 应用
-                if itemRevs[revKey] == nil,
-                   healSettingsBaseline(entityType: entityType, serverItem: row, baselinePayload: &nextBaseline, itemRevs: &nextRevs) {
-                    appliedKeys.insert(revKey)
-                    continue
-                }
-                // 本地 dirty 条目不应用云端数据，但记录服务端 rev 与 serverItem 到冲突存储，
-                // 避免游标越过后基线永远停在旧 rev、重试死循环且无明细可查
-                skippedDirtyCount += 1
-                var detail: [String: Any] = [
-                    "entityType": entityType,
-                    "itemId": itemId,
-                    "baseRev": itemRevs[revKey] ?? 0,
-                    "serverItem": row
-                ]
-                if entityType == "brand_settings" || entityType == "store_settings" {
-                    let scope = (entityType == "brand_settings") ? "brand" : "store"
-                    detail["localData"] = sanitizeScopedSettings((draft["settings"] as? [String: Any]) ?? [:], scope: scope)
-                } else if let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }),
-                          let arr = draft[map.key] as? [[String: Any]],
-                          let localItem = arr.first(where: { item in
-                              guard (item["id"] as? String) == itemId else { return false }
-                              if let originFilter = map.originFilter {
-                                  return (((item["origin"] as? String) == "store") ? "store" : "brand") == originFilter
-                              }
-                              return true
-                          }) {
-                    detail["localData"] = localItem
-                }
-                skippedDirtyDetails.append(detail)
-                continue
+        mergeWithDisk: Bool
+    ) {
+        var finalPayload = payload
+        var finalRevs = itemRevs
+        if mergeWithDisk {
+            let disk = loadCloudBaselineOffMain(key: key)
+            for (revKey, rev) in disk.itemRevs {
+                finalRevs[revKey] = max(finalRevs[revKey] ?? 0, rev)
             }
-            appliedKeys.insert(revKey)
-            let deleted = (row["deleted"] as? Bool) ?? false
-            let rev = intValue(row["rev"], default: 0)
-            nextRevs[revKey] = rev
-            let data = row["data"] as? [String: Any]
-            applyItemToBaselinePayload(&nextBaseline, entityType: entityType, itemId: itemId, deleted: deleted, data: data)
-
-            if entityType == "brand_settings" || entityType == "store_settings" || entityType == "settings" {
-                if !deleted, let data {
-                    var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
-                    let clean: [String: Any]
-                    if entityType == "brand_settings" {
-                        clean = sanitizeScopedSettings(data, scope: "brand")
-                    } else if entityType == "store_settings" {
-                        clean = sanitizeScopedSettings(data, scope: "store")
-                    } else {
-                        clean = sanitizeSyncedSettings(data)
+            if let diskPayload = disk.payload {
+                var merged = finalPayload
+                for map in cloudEntityMap {
+                    var arr = (merged[map.key] as? [[String: Any]]) ?? []
+                    let diskArr = filterItemsByOriginOffMain((diskPayload[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
+                    for item in diskArr {
+                        guard let itemId = item["id"] as? String, !itemId.isEmpty else { continue }
+                        let revKey = "\(map.entityType):\(itemId)"
+                        guard (disk.itemRevs[revKey] ?? 0) > (itemRevs[revKey] ?? 0) else { continue }
+                        let idx = arr.firstIndex { existing in
+                            guard (existing["id"] as? String) == itemId else { return false }
+                            if let originFilter = map.originFilter {
+                                let itemOrigin = ((existing["origin"] as? String) == "store") ? "store" : "brand"
+                                return itemOrigin == originFilter
+                            }
+                            return true
+                        }
+                        if let idx { arr[idx] = item } else { arr.append(item) }
                     }
-                    for (k, v) in clean {
-                        mergedSettings[k] = v
+                    merged[map.key] = arr
+                }
+                let diskSettings = (diskPayload["settings"] as? [String: Any]) ?? [:]
+                var mergedSettings = (merged["settings"] as? [String: Any]) ?? [:]
+                for (entityType, scope) in [("brand_settings", "brand"), ("store_settings", "store")] {
+                    let revKey = "\(entityType):\(entityType)"
+                    if (disk.itemRevs[revKey] ?? 0) > (itemRevs[revKey] ?? 0) {
+                        for (k, v) in sanitizeScopedSettingsOffMain(diskSettings, scope: scope) {
+                            mergedSettings[k] = v
+                        }
                     }
-                    draft["settings"] = mergedSettings
-                    changed = true
                 }
-                continue
+                merged["settings"] = mergedSettings
+                finalPayload = merged
             }
-            guard let map = Self.cloudEntityMap.first(where: { $0.entityType == entityType }) else { continue }
-            var arr = (draft[map.key] as? [[String: Any]]) ?? []
-            let idx = arr.firstIndex { item in
-                guard (item["id"] as? String) == itemId else { return false }
-                if let originFilter = map.originFilter {
-                    let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
-                    return itemOrigin == originFilter
-                }
-                return true
-            }
-            if deleted {
-                if let idx { arr.remove(at: idx); changed = true }
-            } else if let data {
-                let stamped = stampedOriginData(data, originFilter: map.originFilter)
-                if let idx { arr[idx] = stamped } else { arr.insert(stamped, at: 0) }
-                changed = true
-            }
-            draft[map.key] = arr
         }
+        let wrapped: [String: Any] = ["payload": finalPayload, "itemRevs": finalRevs]
+        guard JSONSerialization.isValidJSONObject(wrapped),
+              let data = try? JSONSerialization.data(withJSONObject: wrapped) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
 
-        if changed {
-            applyCloudPayload(draft, storeName: cloudStore?.name, version: max(cloudConfig.brandRev ?? 0, cloudConfig.storeRev ?? 0))
+    nonisolated private static func applyItemToBaselinePayloadOffMain(
+        _ baselinePayload: inout [String: Any],
+        entityType: String,
+        itemId: String,
+        deleted: Bool,
+        data: [String: Any]?
+    ) {
+        if entityType == "brand_settings" || entityType == "store_settings" || entityType == "settings" {
+            if !deleted, let data {
+                var mergedSettings = (baselinePayload["settings"] as? [String: Any]) ?? [:]
+                let clean: [String: Any]
+                if entityType == "brand_settings" {
+                    clean = sanitizeScopedSettingsOffMain(data, scope: "brand")
+                } else if entityType == "store_settings" {
+                    clean = sanitizeScopedSettingsOffMain(data, scope: "store")
+                } else {
+                    clean = sanitizeSyncedSettingsOffMain(data)
+                }
+                for (k, v) in clean {
+                    mergedSettings[k] = v
+                }
+                baselinePayload["settings"] = mergedSettings
+            }
+            return
         }
-        return (changed, nextRevs, nextBaseline, skippedDirtyCount, skippedDirtyDetails, appliedKeys)
+        guard let map = cloudEntityMap.first(where: { $0.entityType == entityType }) else { return }
+        var arr = (baselinePayload[map.key] as? [[String: Any]]) ?? []
+        let idx = arr.firstIndex { item in
+            guard (item["id"] as? String) == itemId else { return false }
+            if let originFilter = map.originFilter {
+                let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                return itemOrigin == originFilter
+            }
+            return true
+        }
+        if deleted {
+            if let idx { arr.remove(at: idx) }
+        } else if let data {
+            let stamped = stampedOriginDataOffMain(data, originFilter: map.originFilter)
+            if let idx { arr[idx] = stamped } else { arr.insert(stamped, at: 0) }
+        }
+        baselinePayload[map.key] = arr
+    }
+
+    @discardableResult
+    nonisolated private static func healSettingsBaselineOffMain(
+        entityType: String,
+        serverItem: [String: Any]?,
+        baselinePayload: inout [String: Any],
+        itemRevs: inout [String: Int]
+    ) -> Bool {
+        guard entityType == "brand_settings" || entityType == "store_settings",
+              let serverItem,
+              !((serverItem["deleted"] as? Bool) ?? false),
+              let data = serverItem["data"] as? [String: Any] else { return false }
+        let serverRev = intValueOffMain(serverItem["rev"], default: 0)
+        guard serverRev > 0 else { return false }
+        let scope = (entityType == "brand_settings") ? "brand" : "store"
+        let keys = (entityType == "brand_settings") ? brandSettingKeys : storeSettingKeys
+        var mergedSettings = (baselinePayload["settings"] as? [String: Any]) ?? [:]
+        for k in keys { mergedSettings.removeValue(forKey: k) }
+        for (k, v) in sanitizeScopedSettingsOffMain(data, scope: scope) {
+            mergedSettings[k] = v
+        }
+        baselinePayload["settings"] = mergedSettings
+        let revKey = "\(entityType):\(entityType)"
+        itemRevs[revKey] = max(itemRevs[revKey] ?? 0, serverRev)
+        return true
+    }
+
+    private final class UncheckedBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
     }
 
     @discardableResult
@@ -806,6 +956,9 @@ extension ShopStore {
         await acquireCloudSyncGate()
         var gateReleased = false
         defer { if !gateReleased { releaseCloudSyncGate() } }
+        let pullGeneration = cloudSessionGeneration
+        let pullStoreId = activeStoreId
+        let pullPendingKey = cloudBaselinePendingKey()
         let syncStoreId = currentCloudStoreId
         if !preferRemote { healStoredSettingsConflicts() }
 
@@ -821,27 +974,17 @@ extension ShopStore {
         var hasMoreStore = true
         var guardPages = 0
 
-        let baseline = loadCloudBaseline()
-        var itemRevs = preferRemote ? [:] : baseline.itemRevs
-        var nextBaseline = preferRemote ? emptyBaselinePayload() : (baseline.payload ?? emptyBaselinePayload())
-        var dirtyKeys = Set<String>()
-        if !preferRemote && !isCloudReadOnly && cloudConfig.hasPendingPush, let currentPayload = buildCloudPayload() {
-            let localChanges = computeIncrementalChanges(
-                baseline: baseline.payload,
-                current: currentPayload,
-                itemRevs: baseline.itemRevs,
-                onlyPermitted: true
-            )
-            for ch in localChanges {
-                if let et = ch["entityType"] as? String, let id = ch["itemId"] as? String {
-                    dirtyKeys.insert("\(et):\(id)")
-                }
-            }
-        }
-        var totalItems = 0
-        var totalSkippedDirty = 0
-        var allSkippedDirtyDetails: [[String: Any]] = []
-        var allAppliedKeys = Set<String>()
+        let baselineKey = cloudBaselineKey()
+        let permittedPerms: Set<String> = Set(Self.cloudEntityPermMap.values.filter { hasCloudPermission($0) })
+        let brandSettingsPermitted = hasCloudPermission("brandSettingsWrite")
+        let storeSettingsPermitted = hasCloudPermission("storeSettingsManage")
+
+        // 分页仅在内存累积，拉完后统一在后台基于最新 state 和基线计算 dirtyKeys、合并、解码，提交成功后再写基线和游标
+        var allPulledItems: [[String: Any]] = []
+        var latestRole: String? = nil
+        var latestPerms: [String]? = nil
+        var latestBrandId: String? = nil
+        var latestBrandName: String? = nil
 
         while (hasMoreBrand || hasMoreStore) && guardPages < 50 {
             guardPages += 1
@@ -861,6 +1004,9 @@ extension ShopStore {
             }
 
             let res = await cloudPost(action: "syncPull", body: body)
+            guard isCloudSignedIn, cloudSessionGeneration == pullGeneration, activeStoreId == pullStoreId else {
+                return (false, "incremental", "会话或门店已切换，已丢弃旧同步结果")
+            }
             guard res.ok else {
                 // STORE_MISMATCH：自动 switchStore 对齐服务端当前店后重试一次
                 if !isStoreMismatchRetry, let serverId = storeMismatchServerId(res), serverId != activeStoreId {
@@ -890,34 +1036,16 @@ extension ShopStore {
             }
 
             if let role = res.json["role"] as? String, !role.isEmpty {
-                var cfg = cloudConfig
-                cfg.role = role
-                if let perms = res.json["permissions"] as? [String] {
-                    cfg.permissions = perms
-                    cloudPermissions = perms
-                }
-                if let bId = res.json["brandId"] as? String { cfg.brandId = bId }
-                if let bName = res.json["brandName"] as? String { cfg.brandName = bName }
-                saveCloudConfig(cfg)
+                latestRole = role
+                if let perms = res.json["permissions"] as? [String] { latestPerms = perms }
+                if let bId = res.json["brandId"] as? String { latestBrandId = bId }
+                if let bName = res.json["brandName"] as? String { latestBrandName = bName }
             }
 
             let brandItems = (res.json["brandItems"] as? [[String: Any]]) ?? []
             let storeItems = (res.json["storeItems"] as? [[String: Any]]) ?? []
-            let combined = brandItems + storeItems
-            totalItems += combined.count
-            if !combined.isEmpty {
-                let applied = applyIncrementalItems(
-                    combined,
-                    itemRevs: itemRevs,
-                    baselinePayload: nextBaseline,
-                    dirtyKeys: dirtyKeys
-                )
-                itemRevs = applied.itemRevs
-                nextBaseline = applied.baselinePayload
-                totalSkippedDirty += applied.skippedDirtyCount
-                allSkippedDirtyDetails.append(contentsOf: applied.skippedDirtyDetails)
-                allAppliedKeys.formUnion(applied.appliedKeys)
-            }
+            if !brandItems.isEmpty { allPulledItems.append(contentsOf: brandItems) }
+            if !storeItems.isEmpty { allPulledItems.append(contentsOf: storeItems) }
 
             brandRev = max(brandRev, intValue(res.json["brandRev"], default: brandRev))
             storeRev = max(storeRev, intValue(res.json["storeRev"], default: storeRev))
@@ -943,36 +1071,321 @@ extension ShopStore {
             storeSinceItemId = nextSID
         }
 
+        guard isCloudSignedIn, cloudSessionGeneration == pullGeneration, activeStoreId == pullStoreId else {
+            return (false, "incremental", "会话或门店已切换，已丢弃旧同步结果")
+        }
+
         if hasMoreBrand || hasMoreStore {
             if !silent {
                 showToast("云端数据量较大，本次拉取未完成（品牌 v\(brandRev) / 门店 v\(storeRev)），请再次拉取", isError: true)
             }
             return (false, "incremental", "拉取未完成，请重试")
         }
-        if preferRemote && totalItems == 0 {
-            // 空云端保护（P2）：云端无数据时不清空本地，避免错登账号/新品牌误清
-            let localPayload = buildCloudPayload() ?? [:]
-            let localCount = ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"]
-                .reduce(0) { $0 + ((localPayload[$1] as? [[String: Any]])?.count ?? 0) }
-            if localCount > 0 {
-                if !silent {
-                    showToast("云端暂无数据，已保留本地数据，未执行「采用云端数据」", isError: true)
+
+        let totalItems = allPulledItems.count
+        let storeNameSnapshot = cloudStore?.name
+        let pulledItemsBox = UncheckedBox(allPulledItems)
+
+        // 后台合并（不写基线）；每次合并与重试都基于最新 state 和最新磁盘基线重算 dirtyKeys（最多 3 次）
+        var committedMerge: (
+            abortEmptyRemote: Bool,
+            decodedState: ShopState?,
+            nextBaseline: UncheckedBox<[String: Any]>,
+            nextRevs: [String: Int],
+            totalSkippedDirty: Int,
+            skippedDirtyDetails: UncheckedBox<[[String: Any]]>,
+            appliedKeys: Set<String>,
+            dirtyKeys: Set<String>
+        )? = nil
+
+        for _ in 0..<3 {
+            let mergeStartRev = localStateRevision
+            let latestStateSnapshot = state
+            let needsDirtyCheck = !preferRemote && !isCloudReadOnly && cloudConfig.hasPendingPush
+            let outcome = await Task.detached(priority: .utility) { () -> (
+                abortEmptyRemote: Bool,
+                decodedState: ShopState?,
+                nextBaseline: UncheckedBox<[String: Any]>,
+                nextRevs: [String: Int],
+                totalSkippedDirty: Int,
+                skippedDirtyDetails: UncheckedBox<[[String: Any]]>,
+                appliedKeys: Set<String>,
+                dirtyKeys: Set<String>
+            ) in
+                let latestBaseline = ShopStore.loadCloudBaselineOffMain(key: baselineKey)
+                let currentPayload = ShopStore.buildCloudPayload(from: latestStateSnapshot)
+                var dirtyKeys = Set<String>()
+                if needsDirtyCheck, let currentPayload {
+                    let base = latestBaseline.payload ?? [:]
+                    let normJSON: (Any?) -> String = { obj in
+                        let normalized = ShopStore.normalizeForCloudCompare(obj) ?? NSNull()
+                        guard JSONSerialization.isValidJSONObject(normalized),
+                              let data = try? JSONSerialization.data(withJSONObject: normalized, options: [.sortedKeys]),
+                              let str = String(data: data, encoding: .utf8) else { return "" }
+                        return str
+                    }
+                    for map in ShopStore.cloudEntityMap {
+                        if let perm = ShopStore.cloudEntityPermMap[map.entityType], !permittedPerms.contains(perm) {
+                            continue
+                        }
+                        let prevArr = ShopStore.filterItemsByOriginOffMain((base[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
+                        let curArr = ShopStore.filterItemsByOriginOffMain((currentPayload[map.key] as? [[String: Any]]) ?? [], originFilter: map.originFilter)
+                        var prevById: [String: [String: Any]] = [:]
+                        var curById: [String: [String: Any]] = [:]
+                        for item in prevArr { if let id = item["id"] as? String, !id.isEmpty { prevById[id] = item } }
+                        for item in curArr { if let id = item["id"] as? String, !id.isEmpty { curById[id] = item } }
+                        for (itemId, item) in curById {
+                            let prevItem = prevById[itemId]
+                            if prevItem == nil || normJSON(prevItem) != normJSON(item) {
+                                dirtyKeys.insert("\(map.entityType):\(itemId)")
+                            }
+                        }
+                        for itemId in prevById.keys where curById[itemId] == nil {
+                            dirtyKeys.insert("\(map.entityType):\(itemId)")
+                        }
+                    }
+                    if let curSettings = currentPayload["settings"] as? [String: Any] {
+                        let prevSettings = (base["settings"] as? [String: Any]) ?? [:]
+                        if brandSettingsPermitted &&
+                            normJSON(ShopStore.sanitizeScopedSettingsOffMain(prevSettings, scope: "brand")) !=
+                            normJSON(ShopStore.sanitizeScopedSettingsOffMain(curSettings, scope: "brand")) {
+                            dirtyKeys.insert("brand_settings:brand_settings")
+                        }
+                        if storeSettingsPermitted &&
+                            normJSON(ShopStore.sanitizeScopedSettingsOffMain(prevSettings, scope: "store")) !=
+                            normJSON(ShopStore.sanitizeScopedSettingsOffMain(curSettings, scope: "store")) {
+                            dirtyKeys.insert("store_settings:store_settings")
+                        }
+                    }
                 }
-                return (false, "incremental", "云端暂无数据，已保留本地数据")
+
+                let initialRevs = preferRemote ? [:] : latestBaseline.itemRevs
+                let initialBaseline = preferRemote ? ShopStore.emptyBaselinePayloadOffMain() : (latestBaseline.payload ?? ShopStore.emptyBaselinePayloadOffMain())
+
+                if preferRemote && totalItems == 0 {
+                    let localPayload = currentPayload ?? [:]
+                    let localCount = ["recipes", "inventory", "batches", "sopDocs", "materialCatalog", "stocktakeLogs"]
+                        .reduce(0) { $0 + ((localPayload[$1] as? [[String: Any]])?.count ?? 0) }
+                    if localCount > 0 {
+                        return (true, nil, UncheckedBox(initialBaseline), initialRevs, 0, UncheckedBox([]), [], dirtyKeys)
+                    }
+                }
+
+                var nextRevs = initialRevs
+                var nextBaseline = initialBaseline
+                var changed = false
+                var skippedDirtyCount = 0
+                var skippedDirtyDetails: [[String: Any]] = []
+                var appliedKeys = Set<String>()
+                let items = pulledItemsBox.value
+
+                if !items.isEmpty, var draft = currentPayload {
+                    for row in items {
+                        guard let entityType = row["entityType"] as? String,
+                              let itemId = row["itemId"] as? String,
+                              !entityType.isEmpty, !itemId.isEmpty else { continue }
+                        let revKey = "\(entityType):\(itemId)"
+                        if dirtyKeys.contains(revKey) {
+                            let deleted = (row["deleted"] as? Bool) ?? false
+                            let rev = ShopStore.intValueOffMain(row["rev"], default: 0)
+                            let remoteData = row["data"] as? [String: Any]
+                            let normEqJSON: (Any?) -> String = { obj in
+                                let normalized = ShopStore.normalizeForCloudCompare(obj) ?? NSNull()
+                                guard JSONSerialization.isValidJSONObject(normalized),
+                                      let data = try? JSONSerialization.data(withJSONObject: normalized, options: [.sortedKeys]),
+                                      let str = String(data: data, encoding: .utf8) else { return "" }
+                                return str
+                            }
+                            var matchesRemote = false
+                            if entityType == "brand_settings" || entityType == "store_settings" {
+                                let scope = (entityType == "brand_settings") ? "brand" : "store"
+                                let localScoped = ShopStore.sanitizeScopedSettingsOffMain((draft["settings"] as? [String: Any]) ?? [:], scope: scope)
+                                if !deleted, let remoteData {
+                                    let remoteScoped = ShopStore.sanitizeScopedSettingsOffMain(remoteData, scope: scope)
+                                    matchesRemote = (normEqJSON(localScoped) == normEqJSON(remoteScoped))
+                                }
+                            } else if let map = ShopStore.cloudEntityMap.first(where: { $0.entityType == entityType }),
+                                      let arr = draft[map.key] as? [[String: Any]] {
+                                let localItem = arr.first(where: { item in
+                                    guard (item["id"] as? String) == itemId else { return false }
+                                    if let originFilter = map.originFilter {
+                                        return (((item["origin"] as? String) == "store") ? "store" : "brand") == originFilter
+                                    }
+                                    return true
+                                })
+                                if deleted {
+                                    matchesRemote = (localItem == nil)
+                                } else if let remoteData, let localItem {
+                                    matchesRemote = (normEqJSON(localItem) == normEqJSON(remoteData))
+                                }
+                            }
+                            if matchesRemote {
+                                // 恢复场景（旧基线）：本地值与云端值语义相同，视为已同步，不报冲突也不保留待推送
+                                appliedKeys.insert(revKey)
+                                dirtyKeys.remove(revKey)
+                                if rev > 0 { nextRevs[revKey] = rev }
+                                ShopStore.applyItemToBaselinePayloadOffMain(&nextBaseline, entityType: entityType, itemId: itemId, deleted: deleted, data: remoteData)
+                                continue
+                            }
+                            if nextRevs[revKey] == nil,
+                               ShopStore.healSettingsBaselineOffMain(entityType: entityType, serverItem: row, baselinePayload: &nextBaseline, itemRevs: &nextRevs) {
+                                appliedKeys.insert(revKey)
+                                continue
+                            }
+                            skippedDirtyCount += 1
+                            var detail: [String: Any] = [
+                                "entityType": entityType,
+                                "itemId": itemId,
+                                "baseRev": nextRevs[revKey] ?? 0,
+                                "serverItem": row
+                            ]
+                            if entityType == "brand_settings" || entityType == "store_settings" {
+                                let scope = (entityType == "brand_settings") ? "brand" : "store"
+                                detail["localData"] = ShopStore.sanitizeScopedSettingsOffMain((draft["settings"] as? [String: Any]) ?? [:], scope: scope)
+                            } else if let map = ShopStore.cloudEntityMap.first(where: { $0.entityType == entityType }),
+                                      let arr = draft[map.key] as? [[String: Any]],
+                                      let localItem = arr.first(where: { item in
+                                          guard (item["id"] as? String) == itemId else { return false }
+                                          if let originFilter = map.originFilter {
+                                              return (((item["origin"] as? String) == "store") ? "store" : "brand") == originFilter
+                                          }
+                                          return true
+                                      }) {
+                                detail["localData"] = localItem
+                            }
+                            skippedDirtyDetails.append(detail)
+                            continue
+                        }
+                        appliedKeys.insert(revKey)
+                        let deleted = (row["deleted"] as? Bool) ?? false
+                        let rev = ShopStore.intValueOffMain(row["rev"], default: 0)
+                        nextRevs[revKey] = rev
+                        let data = row["data"] as? [String: Any]
+                        ShopStore.applyItemToBaselinePayloadOffMain(&nextBaseline, entityType: entityType, itemId: itemId, deleted: deleted, data: data)
+
+                        if entityType == "brand_settings" || entityType == "store_settings" || entityType == "settings" {
+                            if !deleted, let data {
+                                var mergedSettings = (draft["settings"] as? [String: Any]) ?? [:]
+                                let clean: [String: Any]
+                                if entityType == "brand_settings" {
+                                    clean = ShopStore.sanitizeScopedSettingsOffMain(data, scope: "brand")
+                                } else if entityType == "store_settings" {
+                                    clean = ShopStore.sanitizeScopedSettingsOffMain(data, scope: "store")
+                                } else {
+                                    clean = ShopStore.sanitizeSyncedSettingsOffMain(data)
+                                }
+                                for (k, v) in clean {
+                                    mergedSettings[k] = v
+                                }
+                                draft["settings"] = mergedSettings
+                                changed = true
+                            }
+                            continue
+                        }
+                        guard let map = ShopStore.cloudEntityMap.first(where: { $0.entityType == entityType }) else { continue }
+                        var arr = (draft[map.key] as? [[String: Any]]) ?? []
+                        let idx = arr.firstIndex { item in
+                            guard (item["id"] as? String) == itemId else { return false }
+                            if let originFilter = map.originFilter {
+                                let itemOrigin = ((item["origin"] as? String) == "store") ? "store" : "brand"
+                                return itemOrigin == originFilter
+                            }
+                            return true
+                        }
+                        if deleted {
+                            if let idx { arr.remove(at: idx); changed = true }
+                        } else if let data {
+                            let stamped = ShopStore.stampedOriginDataOffMain(data, originFilter: map.originFilter)
+                            if let idx { arr[idx] = stamped } else { arr.insert(stamped, at: 0) }
+                            changed = true
+                        }
+                        draft[map.key] = arr
+                    }
+
+                    let decoded: ShopState?
+                    if preferRemote {
+                        decoded = ShopStore.mergeAndDecodeState(baseState: latestStateSnapshot, payload: nextBaseline, storeName: storeNameSnapshot)
+                    } else if changed {
+                        decoded = ShopStore.mergeAndDecodeState(baseState: latestStateSnapshot, payload: draft, storeName: storeNameSnapshot)
+                    } else {
+                        decoded = nil
+                    }
+                    return (false, decoded, UncheckedBox(nextBaseline), nextRevs, skippedDirtyCount, UncheckedBox(skippedDirtyDetails), appliedKeys, dirtyKeys)
+                }
+
+                let decoded = preferRemote
+                    ? ShopStore.mergeAndDecodeState(baseState: latestStateSnapshot, payload: nextBaseline, storeName: storeNameSnapshot)
+                    : nil
+                return (false, decoded, UncheckedBox(nextBaseline), nextRevs, 0, UncheckedBox([]), [], dirtyKeys)
+            }.value
+
+            guard isCloudSignedIn, cloudSessionGeneration == pullGeneration, activeStoreId == pullStoreId else {
+                return (false, "incremental", "会话或门店已切换，已丢弃旧同步结果")
+            }
+            if localStateRevision == mergeStartRev {
+                committedMerge = outcome
+                break
             }
         }
+
+        guard let mergeOutcome = committedMerge else {
+            if !silent { showToast("同步期间本地数据持续变更，已取消本次提交并稍后自动重试", isError: true) }
+            // 放弃提交后延迟 2 秒自动重新拉取一次（仅当会话与门店未切换且当前无其他同步）
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self,
+                      self.isCloudSignedIn,
+                      self.cloudSessionGeneration == pullGeneration,
+                      self.activeStoreId == pullStoreId,
+                      !self.cloudSyncGateBusy else { return }
+                _ = await self.cloudIncrementalPull(silent: true)
+            }
+            return (false, "incremental", "本地数据持续变更，已取消覆盖")
+        }
+
+        if mergeOutcome.abortEmptyRemote {
+            if !silent {
+                showToast("云端暂无数据，已保留本地数据，未执行「采用云端数据」", isError: true)
+            }
+            return (false, "incremental", "云端暂无数据，已保留本地数据")
+        }
+
+        // 第 1 步：先提交并保存 state（isApplyingCloudPull 仅包住 state 赋值与保存）
+        if let decoded = mergeOutcome.decodedState {
+            commitDecodedCloudState(decoded, version: max(brandRev, storeRev), baselinePendingKey: pullPendingKey)
+        }
+        // 第 2 步：state 提交完成后再写冲突明细
+        let totalSkippedDirty = mergeOutcome.totalSkippedDirty
         if preferRemote {
-            applyCloudPayload(nextBaseline, storeName: cloudStore?.name, version: max(brandRev, storeRev))
             clearCloudConflictDetails()
         } else {
-            if !allSkippedDirtyDetails.isEmpty {
-                saveCloudConflictDetails(allSkippedDirtyDetails)
+            if !mergeOutcome.skippedDirtyDetails.value.isEmpty {
+                saveCloudConflictDetails(mergeOutcome.skippedDirtyDetails.value)
             }
-            clearCloudConflictDetails(keys: allAppliedKeys)
+            clearCloudConflictDetails(keys: mergeOutcome.appliedKeys)
         }
-        saveCloudBaseline(payload: nextBaseline, itemRevs: itemRevs, mergeWithDisk: !preferRemote)
-        let keepPending = !dirtyKeys.isEmpty
+        // 第 3 步：确认会话和门店未切换后，在后台写回基线（等落盘完成后再推进游标）
+        guard isCloudSignedIn, cloudSessionGeneration == pullGeneration, activeStoreId == pullStoreId else {
+            return (false, "incremental", "会话或门店已切换，已丢弃旧同步结果")
+        }
+        let baselineToSave = mergeOutcome.nextBaseline
+        let revsToSave = mergeOutcome.nextRevs
+        await Task.detached(priority: .utility) {
+            ShopStore.saveCloudBaselineOffMain(key: baselineKey, payload: baselineToSave.value, itemRevs: revsToSave, mergeWithDisk: !preferRemote)
+        }.value
+        guard isCloudSignedIn, cloudSessionGeneration == pullGeneration, activeStoreId == pullStoreId else {
+            return (false, "incremental", "会话或门店已切换，已丢弃旧同步结果")
+        }
+        // 第 4 步：最后推进游标
+        let keepPending = !mergeOutcome.dirtyKeys.isEmpty
         var cfg = cloudConfig
+        if let latestRole { cfg.role = latestRole }
+        if let latestPerms {
+            cfg.permissions = latestPerms
+            setCloudPermissionsIfChanged(latestPerms)
+        }
+        if let latestBrandId { cfg.brandId = latestBrandId }
+        if let latestBrandName { cfg.brandName = latestBrandName }
         cfg.syncMode = "incremental"
         cfg.brandRev = brandRev
         cfg.storeRev = storeRev
@@ -990,7 +1403,9 @@ extension ShopStore {
             clearCloudConflictDetails()
         }
         saveCloudConfig(cfg)
-        cloudOfflineBanner = nil
+        // 基线与游标均已落盘后才清除待提交标记
+        setCloudBaselineCommitPending(false, key: pullPendingKey)
+        setCloudOfflineBannerIfChanged(nil)
         if !silent {
             if preferRemote {
                 showToast("已采用云端数据（品牌 v\(brandRev) / 门店 v\(storeRev)）")
@@ -1007,6 +1422,9 @@ extension ShopStore {
     func cloudIncrementalPush(silent: Bool = false, force: Bool = false, isStoreMismatchRetry: Bool = false) async -> (ok: Bool, mode: String, appliedCount: Int, conflictCount: Int, message: String) {
         guard isCloudSignedIn else { return (false, "incremental", 0, 0, "请先登录门店云账号") }
         guard !isCloudReadOnly else { return (false, "incremental", 0, 0, "当前为只读账号，无法推送数据") }
+        guard !isCloudBaselineCommitPending else {
+            return (false, "incremental", 0, 0, "正在恢复云端基线，已暂停推送")
+        }
         await acquireCloudSyncGate()
         var gateReleased = false
         defer { if !gateReleased { releaseCloudSyncGate() } }
@@ -1039,7 +1457,7 @@ extension ShopStore {
             cfg.conflictVersion = 0
             saveCloudConfig(cfg)
             clearCloudConflictDetails()
-            cloudOfflineBanner = nil
+            setCloudOfflineBannerIfChanged(nil)
             return (true, "incremental", 0, 0, "无本地变更")
         }
 
@@ -1107,7 +1525,7 @@ extension ShopStore {
                     cfg.pendingAt = cfg.pendingAt?.isEmpty == false ? cfg.pendingAt : DateHelper.formatDateTime(Date())
                     cfg.lastPushError = res.error
                     saveCloudConfig(cfg)
-                    cloudOfflineBanner = "云端暂不可用，本地改动已暂存待同步"
+                    setCloudOfflineBannerIfChanged("云端暂不可用，本地改动已暂存待同步")
                 }
                 if !silent { showToast("增量推送失败：\(res.error)", isError: true) }
                 return (false, "incremental", totalApplied, totalConflicts, res.error)
@@ -1238,7 +1656,7 @@ extension ShopStore {
         } else {
             clearCloudConflictDetails()
         }
-        if totalConflicts == 0 { cloudOfflineBanner = nil }
+        if totalConflicts == 0 { setCloudOfflineBannerIfChanged(nil)}
         if !silent {
             if totalConflicts > 0 {
                 showToast("已推送 \(totalApplied) 条，\(totalConflicts) 条存在并发冲突", isError: true)
@@ -1259,6 +1677,8 @@ extension ShopStore {
         cfg.pendingPush = true
         cfg.pendingAt = DateHelper.formatDateTime(Date())
         saveCloudConfig(cfg)
+        // 基线恢复完成前禁止自动推送，仅保留 pendingPush 标记待恢复后同步
+        guard !isCloudBaselineCommitPending else { return }
         guard cloudConfig.autoSync else { return }
         // 已有冲突未处理时不盲推同一批条目（只标 pendingPush，等用户在冲突弹窗处理；
         // 手动同步/强制覆盖不受此限）

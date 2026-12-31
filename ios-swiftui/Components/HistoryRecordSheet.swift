@@ -73,7 +73,7 @@ struct HistoryRecordSheet<Item: Identifiable, Header: View, RowSummary: View, De
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

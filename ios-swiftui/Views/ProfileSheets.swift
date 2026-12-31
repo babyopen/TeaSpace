@@ -54,7 +54,7 @@ struct ExportBackupSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     Toggle("包含自定义背景图（Base64）", isOn: $includeCustomBg)
                     Toggle("包含飞鹅云打印机密钥（UKEY）", isOn: $includePrinterSecret)
@@ -75,14 +75,14 @@ struct ExportBackupSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("导出 JSON 备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("复制") {
                         UIPasteboard.general.string = cachedJson
                         store.showToast("已复制 JSON 备份")
@@ -181,90 +181,79 @@ struct CategoryManagerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.isCloudSignedIn {
-                    Section {
-                        Label(store.brandDataEditNotice, systemImage: "building.2")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .glassSheetRowBackground()
-                }
-                Section("新增分类") {
-                    HStack {
-                        TextField("输入新分类名称...", text: $newName)
-                        Button("添加") {
-                            store.addCategory(newName, domain: domain)
-                            newName = ""
-                        }
-                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+        InsetSheetContainer(
+            title: title,
+            detents: [.medium, .large],
+            initialDetent: .large,
+            leadingToolbar: {
+                Button(editMode == .active ? "完成排序" : "排序") {
+                    withAnimation {
+                        editMode = (editMode == .active) ? .inactive : .active
                     }
                 }
-                .glassSheetRowBackground()
+            }
+        ) {
+            if store.isCloudSignedIn {
+                InsetNoticeSection(text: store.brandDataEditNotice, systemImage: "building.2")
+            }
 
-                Section(editMode == .active ? "按住右侧手柄上下拖动排序" : "左滑重命名/删除，或点击右上角「排序」") {
-                    ForEach(list, id: \.self) { cat in
-                        HStack {
-                            Text(cat)
-                                .font(.body)
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                store.deleteCategory(cat, domain: domain)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                            Button {
-                                renamingOld = cat
-                                renamingText = cat
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            .tint(.orange)
-                        }
-                    }
-                    .onMove { source, destination in
-                        store.moveCategories(from: source, to: destination, domain: domain)
-                    }
-                    .onDelete { offsets in
-                        for idx in offsets {
-                            store.deleteCategory(list[idx], domain: domain)
-                        }
-                    }
-                }
-                .glassSheetRowBackground()
+            InsetInputSection(
+                title: "新增分类",
+                placeholder: "输入新分类名称...",
+                text: $newName,
+                actionTitle: "添加",
+                actionDisabled: newName.trimmingCharacters(in: .whitespaces).isEmpty
+            ) {
+                store.addCategory(newName, domain: domain)
+                newName = ""
             }
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, $editMode)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(editMode == .active ? "完成排序" : "排序") {
-                        withAnimation {
-                            editMode = (editMode == .active) ? .inactive : .active
+
+            Section(editMode == .active ? "按住右侧手柄上下拖动排序" : "左滑重命名/删除，或点击右上角「排序」") {
+                ForEach(list, id: \.self) { cat in
+                    HStack {
+                        Text(cat)
+                            .font(.body)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            store.deleteCategory(cat, domain: domain)
+                        } label: {
+                            Label("删除", systemImage: "trash")
                         }
+                        Button {
+                            renamingOld = cat
+                            renamingText = cat
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        .tint(.orange)
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                .onMove { source, destination in
+                    store.moveCategories(from: source, to: destination, domain: domain)
+                }
+                .onDelete { offsets in
+                    for idx in offsets {
+                        store.deleteCategory(list[idx], domain: domain)
+                    }
                 }
             }
-            .alert("重命名分类", isPresented: Binding(
-                get: { renamingOld != nil },
-                set: { if !$0 { renamingOld = nil } }
-            )) {
-                TextField("新名称", text: $renamingText)
-                Button("取消", role: .cancel) { renamingOld = nil }
-                Button("确定") {
-                    if let old = renamingOld {
-                        store.renameCategory(from: old, to: renamingText, domain: domain)
-                    }
-                    renamingOld = nil
+            .insetGroupedRow()
+        }
+        .environment(\.editMode, $editMode)
+        .alert("重命名分类", isPresented: Binding(
+            get: { renamingOld != nil },
+            set: { if !$0 { renamingOld = nil } }
+        )) {
+            TextField("新名称", text: $renamingText)
+            Button("取消", role: .cancel) { renamingOld = nil }
+            Button("确定") {
+                if let old = renamingOld {
+                    store.renameCategory(from: old, to: renamingText, domain: domain)
                 }
+                renamingOld = nil
             }
         }
     }
@@ -301,7 +290,7 @@ struct PrinterSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
                     Toggle("启用标签打印", isOn: $printer.enabled)
                         .disabled(!canEditBinding)
@@ -431,7 +420,7 @@ struct PrinterSettingsSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("飞鹅云标签打印")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -515,7 +504,7 @@ struct AppUpdateSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section("当前版本") {
                     LabeledContent("Tea Space iOS") {
                         Text("v\(currentVersion)\(currentBuild > 0 ? " (b\(currentBuild))" : "")")
@@ -604,12 +593,12 @@ struct AppUpdateSheet: View {
                 }
                 .glassSheetRowBackground()
             }
-            .scrollContentBackground(.hidden)
+            .insetGroupedSheetList()
             .navigationTitle("检查新版本")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
             }
             .task {

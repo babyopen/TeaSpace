@@ -81,9 +81,10 @@ enum BackupCodec {
     /// 安全清洗打印机 API 地址：非空时仅允许有效的 https:// 地址
     static func sanitizePrinterApiUrl(_ rawUrl: String) -> String {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty,
-           let parsedUrl = URL(string: trimmed),
-           parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
+        guard !trimmed.isEmpty else { return rawUrl }
+        guard let parsedUrl = URL(string: trimmed),
+              parsedUrl.scheme?.lowercased() == "https",
+              !(parsedUrl.host ?? "").isEmpty else {
             return defaultFeieApiUrl
         }
         return rawUrl
@@ -96,5 +97,30 @@ enum BackupCodec {
             return ""
         }
         return trimmed
+    }
+
+    enum CustomBgRestoreAction: Equatable {
+        case setImage(String)
+        case clear
+        case keep
+    }
+
+    /// 覆盖恢复背景图口径：字段明确为空或 null 才清除，缺少字段或非法非图片字符串则保留原背景
+    static func customBgRestoreAction(in settingsDict: [String: Any]) -> CustomBgRestoreAction {
+        guard settingsDict.keys.contains("customBg") else { return .keep }
+        guard let raw = settingsDict["customBg"], !(raw is NSNull) else { return .clear }
+        guard let str = raw as? String else { return .keep }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .clear }
+        return trimmed.hasPrefix("data:image/") ? .setImage(trimmed) : .keep
+    }
+
+    /// 从全量备份原始 JSON 中判断背景图恢复策略
+    static func customBgRestoreAction(inFullBackup data: Data) -> CustomBgRestoreAction {
+        guard let rootDict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let settingsDict = rootDict["settings"] as? [String: Any] else {
+            return .keep
+        }
+        return customBgRestoreAction(in: settingsDict)
     }
 }

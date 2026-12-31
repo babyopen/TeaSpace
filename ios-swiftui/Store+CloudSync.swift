@@ -174,11 +174,11 @@ extension ShopStore {
         return cloudRoleLabels[key] ?? (key.isEmpty ? "成员" : key)
     }
 
-    static let brandSettingKeys: Set<String> = [
+    nonisolated static let brandSettingKeys: Set<String> = [
         "recipeCategories", "inventoryCategories", "prepCategories",
         "ingredientSnippets", "stepSnippets"
     ]
-    static let storeSettingKeys: Set<String> = [
+    nonisolated static let storeSettingKeys: Set<String> = [
         "expiryWarningMinutes", "expiryWarningDays",
         "hiddenBrandRecipeIds", "hiddenBrandSopIds",
         "printer"
@@ -186,9 +186,9 @@ extension ShopStore {
     private static let userScopedSettingKeys: Set<String> = [
         "themeMode", "accentColor", "customBg", "ai", "ambientAnim"
     ]
-    static let syncedSettingKeys: Set<String> = brandSettingKeys.union(storeSettingKeys)
+    nonisolated static let syncedSettingKeys: Set<String> = brandSettingKeys.union(storeSettingKeys)
 
-    static let cloudEntityMap: [(key: String, entityType: String, originFilter: String?)] = [
+    nonisolated static let cloudEntityMap: [(key: String, entityType: String, originFilter: String?)] = [
         ("recipes", "recipe", "brand"),
         ("recipes", "storeRecipe", "store"),
         ("sopDocs", "sopDoc", "brand"),
@@ -212,7 +212,7 @@ extension ShopStore {
         "store_settings": "store"
     ]
 
-    static let cloudEntityPermMap: [String: String] = [
+    nonisolated static let cloudEntityPermMap: [String: String] = [
         "recipe": "recipeWrite",
         "sopDoc": "sopWrite",
         "materialCatalog": "brandSettingsWrite",
@@ -417,7 +417,7 @@ extension ShopStore {
            let stores = try? JSONDecoder().decode([CloudStoreInfo].self, from: data) {
             cloudStores = stores
         }
-        cloudPermissions = cloudConfig.permissions ?? cloudUser?.permissions ?? []
+        setCloudPermissionsIfChanged(cloudConfig.permissions ?? cloudUser?.permissions ?? [])
     }
 
     private func persistCurrentCloudMeta() {
@@ -469,6 +469,7 @@ extension ShopStore {
 
     func switchToStoreSandbox(storeId: String, initializeEmpty: Bool) {
         let nextSid = Self.sanitizeStoreId(storeId)
+        cloudSessionGeneration &+= 1
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
         userAiPushTask?.cancel()
@@ -524,7 +525,7 @@ extension ShopStore {
 
     func enterOfflineGuestMode() {
         offlineGuestMode = true
-        cloudOfflineBanner = "当前为离线查看模式（未登录云端）"
+        setCloudOfflineBannerIfChanged("当前为离线查看模式（未登录云端）")
     }
 
     @discardableResult
@@ -558,10 +559,23 @@ extension ShopStore {
         var clean = cfg
         let trimmed = cfg.trimmedApiUrl
         clean.apiUrl = trimmed.isEmpty ? CloudSyncConfig().trimmedApiUrl : trimmed
+        guard cloudConfig != clean else { return }
         cloudConfig = clean
         if let data = try? JSONEncoder().encode(clean) {
             UserDefaults.standard.set(data, forKey: Self.cloudConfigKey)
         }
+    }
+
+    func setCloudPermissionsIfChanged(_ next: [String]) {
+        if cloudPermissions != next { cloudPermissions = next }
+    }
+
+    func setCloudOfflineBannerIfChanged(_ next: String?) {
+        if cloudOfflineBanner != next { cloudOfflineBanner = next }
+    }
+
+    func setCloudSyncBusyIfChanged(_ next: Bool) {
+        if cloudSyncBusy != next { cloudSyncBusy = next }
     }
 
     private func cloudToken() -> String {
@@ -584,6 +598,10 @@ extension ShopStore {
             await self.flushPendingUserSyncFields()
             let meRes = await self.cloudRefreshSession()
             if meRes.ok {
+                if self.isCloudBaselineCommitPending {
+                    _ = await self.cloudIncrementalPull(silent: true)
+                    return
+                }
                 let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
                 let hasBaseline = (self.cloudConfig.brandRev ?? 0) > 0 || (self.cloudConfig.storeRev ?? 0) > 0 || (self.cloudConfig.syncRev ?? 0) > 0
                 if !self.isCloudReadOnly && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
@@ -600,6 +618,10 @@ extension ShopStore {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.flushPendingUserSyncFields()
+            if self.isCloudBaselineCommitPending {
+                _ = await self.cloudIncrementalPull(silent: true)
+                return
+            }
             let hasConflict = (self.cloudConfig.conflictVersion ?? 0) > 0
             let hasBaseline = (self.cloudConfig.brandRev ?? 0) > 0 || (self.cloudConfig.storeRev ?? 0) > 0 || (self.cloudConfig.syncRev ?? 0) > 0
             if !self.isCloudReadOnly && self.cloudConfig.hasPendingPush && !hasConflict && hasBaseline {
@@ -747,7 +769,7 @@ extension ShopStore {
         if let nextBrand { cloudBrand = nextBrand }
         if let nextStore { cloudStore = nextStore }
         if !rawStores.isEmpty || json["stores"] != nil { cloudStores = nextStores }
-        cloudPermissions = nextPerms
+        setCloudPermissionsIfChanged(nextPerms)
         if var u = cloudUser {
             if !nextRole.isEmpty { u.role = nextRole }
             u.permissions = nextPerms
@@ -802,8 +824,8 @@ extension ShopStore {
         if !cleanBrandName.isEmpty {
             body["brandName"] = cleanBrandName
         }
-        cloudSyncBusy = true
-        defer { cloudSyncBusy = false }
+        setCloudSyncBusyIfChanged(true)
+        defer { setCloudSyncBusyIfChanged(false) }
         let res = await cloudPost(action: "registerOwner", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
         guard res.ok else { return (false, res.error) }
         let nextUser = parseCloudUser(res.json["user"] as? [String: Any])
@@ -821,7 +843,7 @@ extension ShopStore {
             )
         }
         offlineGuestMode = false
-        cloudOfflineBanner = nil
+        setCloudOfflineBannerIfChanged(nil)
         if let token = res.json["token"] as? String, !token.isEmpty {
             setCloudToken(token)
         }
@@ -934,7 +956,7 @@ extension ShopStore {
             )
         }
         offlineGuestMode = false
-        cloudOfflineBanner = nil
+        setCloudOfflineBannerIfChanged(nil)
         if let token = res.json["token"] as? String, !token.isEmpty {
             setCloudToken(token)
         }
@@ -973,8 +995,8 @@ extension ShopStore {
             "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password
         ]
-        cloudSyncBusy = true
-        defer { cloudSyncBusy = false }
+        setCloudSyncBusyIfChanged(true)
+        defer { setCloudSyncBusyIfChanged(false) }
         let res = await cloudPost(action: "login", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
         guard res.ok else { return (false, res.error) }
         return await applyCloudAuthSession(res: res, cleanUrl: cleanUrl)
@@ -985,13 +1007,13 @@ extension ShopStore {
         guard res.ok else {
             if res.statusCode == 401 || res.statusCode == 403 {
                 clearLocalCloudSessionState()
-                cloudOfflineBanner = nil
+                setCloudOfflineBannerIfChanged(nil)
             } else {
-                cloudOfflineBanner = "云端暂不可用，当前为离线缓存模式"
+                setCloudOfflineBannerIfChanged("云端暂不可用，当前为离线缓存模式")
             }
             return (false, res.error)
         }
-        cloudOfflineBanner = nil
+        setCloudOfflineBannerIfChanged(nil)
         let refreshedUser = parseCloudUser(res.json["user"] as? [String: Any])
         cloudUser = refreshedUser
         applySessionEnvelope(json: res.json)
@@ -1025,12 +1047,13 @@ extension ShopStore {
     }
 
     func clearLocalCloudSessionState() {
+        cloudSessionGeneration &+= 1
         setCloudToken("")
         cloudBrand = nil
         cloudUser = nil
         cloudStore = nil
         cloudStores = []
-        cloudPermissions = []
+        setCloudPermissionsIfChanged([])
         var cfg = cloudConfig
         cfg.role = nil
         cfg.permissions = nil
@@ -1046,7 +1069,7 @@ extension ShopStore {
         _ = await cloudPost(action: "logout")
         clearLocalCloudSessionState()
         offlineGuestMode = false
-        cloudOfflineBanner = nil
+        setCloudOfflineBannerIfChanged(nil)
         cloudAutoPushTask?.cancel()
         cloudAutoPushTask = nil
         userAiPushTask?.cancel()
@@ -1058,8 +1081,8 @@ extension ShopStore {
     }
 
     func cloudChangePassword(oldPassword: String, newPassword: String) async -> (ok: Bool, message: String) {
-        cloudSyncBusy = true
-        defer { cloudSyncBusy = false }
+        setCloudSyncBusyIfChanged(true)
+        defer { setCloudSyncBusyIfChanged(false) }
         let res = await cloudPost(action: "changePassword", body: [
             "oldPassword": oldPassword,
             "newPassword": newPassword
@@ -1085,8 +1108,8 @@ extension ShopStore {
     }
 
     func cloudBindEmail(email: String, code: String) async -> (ok: Bool, message: String) {
-        cloudSyncBusy = true
-        defer { cloudSyncBusy = false }
+        setCloudSyncBusyIfChanged(true)
+        defer { setCloudSyncBusyIfChanged(false) }
         let res = await cloudPost(action: "bindEmail", body: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "code": code.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1122,8 +1145,8 @@ extension ShopStore {
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "code": code.trimmingCharacters(in: .whitespacesAndNewlines)
         ]
-        cloudSyncBusy = true
-        defer { cloudSyncBusy = false }
+        setCloudSyncBusyIfChanged(true)
+        defer { setCloudSyncBusyIfChanged(false) }
         let res = await cloudPost(action: "loginByEmailCode", body: body, apiUrlOverride: cleanUrl, requiresAuth: false)
         guard res.ok else { return (false, res.error) }
         return await applyCloudAuthSession(res: res, cleanUrl: cleanUrl)
