@@ -123,7 +123,7 @@ struct InventoryEditorSheet: View {
     }
 }
 
-private struct StocktakeDraft: Codable {
+struct StocktakeDraft: Codable {
     // 按门店隔离的暂存键，防止 A 店暂存被带到 B 店提交改错库存（与 Web getStocktakeDraftKey 对齐）
     static func storageKey(storeId: String) -> String {
         "teaspace_stocktake_draft_v1_\(ShopStore.sanitizeStoreId(storeId))"
