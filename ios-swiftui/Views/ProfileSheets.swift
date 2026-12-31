@@ -495,12 +495,13 @@ struct AppUpdateSheet: View {
     private enum UpdateState {
         case checking
         case upToDate(remoteVersion: String, build: Int?)
-        case available(remoteVersion: String, build: Int?, notes: String, releaseURL: URL?, ipaURL: URL?)
+        case available(remoteVersion: String, build: Int?, notes: String, releaseURL: URL?, ipaURL: URL?, manifestURL: URL?)
         case failed(String)
     }
 
     @State private var state: UpdateState = .checking
     @State private var apiURLText: String = UserDefaults.standard.string(forKey: "teaspace_release_api_url") ?? ""
+    @State private var manifestURLText: String = UserDefaults.standard.string(forKey: "teaspace_ota_manifest_url") ?? ""
 
     /// 默认仓库 latest Releases API（apiURLText 为空时回退到此地址）
     private static let defaultReleaseAPIURL = "https://api.github.com/repos/babyopen/TeaSpace/releases/latest"
@@ -508,6 +509,18 @@ struct AppUpdateSheet: View {
     private var currentVersion: String { ShopState.appVersion }
     private var currentBuild: Int {
         Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+    }
+
+    private func otaInstallURL(for manifestURL: URL) -> URL? {
+        guard manifestURL.scheme?.lowercased() == "https",
+              let host = manifestURL.host, !host.isEmpty else {
+            return nil
+        }
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
+        guard let encoded = manifestURL.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
+        }
+        return URL(string: "itms-services://?action=download-manifest&url=\(encoded)")
     }
 
     var body: some View {
@@ -521,7 +534,6 @@ struct AppUpdateSheet: View {
                             .foregroundStyle(AppTheme.brand(for: scheme))
                     }
                 }
-
                 .glassSheetRowBackground()
 
                 Section("检查结果") {
@@ -536,7 +548,7 @@ struct AppUpdateSheet: View {
                     case .upToDate(let v, let b):
                         Label("已是最新版本 v\(v)\(b.map { " (b\($0))" } ?? "")", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
-                    case .available(let v, let b, let notes, let releaseURL, let ipaURL):
+                    case .available(let v, let b, let notes, let releaseURL, let ipaURL, let manifestURL):
                         VStack(alignment: .leading, spacing: 8) {
                             Label("发现新版本 v\(v)\(b.map { " (b\($0))" } ?? "")", systemImage: "arrow.down.circle.fill")
                                 .font(.subheadline.weight(.semibold))
@@ -546,6 +558,15 @@ struct AppUpdateSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(6)
+                            }
+                            if let manifestURL, let installURL = otaInstallURL(for: manifestURL) {
+                                Button {
+                                    UIApplication.shared.open(installURL)
+                                } label: {
+                                    Label("立即安装更新（系统弹窗）", systemImage: "square.and.arrow.down.on.square")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
                             if let ipaURL {
                                 Link(destination: ipaURL) {
@@ -558,7 +579,9 @@ struct AppUpdateSheet: View {
                                         .font(.subheadline.weight(.semibold))
                                 }
                             }
-                            Text("提示：iOS 原生 SwiftUI 无法在 App 内热更新界面代码，下载 IPA 后仍需重新签名安装。")
+                            Text(manifestURL != nil
+                                 ? "将唤起 iOS 系统安装弹窗，点击“安装”后覆盖更新（需使用相同企业证书与 Bundle ID 签名）。"
+                                 : "提示：将企业签名的 manifest.plist（HTTPS）上传到 Release 附件或在下方填入地址，即可直接在 App 内唤起系统安装弹窗。")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -584,14 +607,25 @@ struct AppUpdateSheet: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.caption)
+                            TextField("填入 OTA manifest.plist（https://）地址", text: $manifestURLText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.caption)
                             Button("保存并重新检查") {
-                                let cleaned = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !cleaned.isEmpty,
-                                   (URL(string: cleaned)?.scheme?.lowercased() != "https" || (URL(string: cleaned)?.host ?? "").isEmpty) {
+                                let cleanedAPI = apiURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !cleanedAPI.isEmpty,
+                                   (URL(string: cleanedAPI)?.scheme?.lowercased() != "https" || (URL(string: cleanedAPI)?.host ?? "").isEmpty) {
                                     state = .failed("更新接口必须为有效的 https:// 地址")
                                     return
                                 }
-                                UserDefaults.standard.set(cleaned, forKey: "teaspace_release_api_url")
+                                let cleanedManifest = manifestURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !cleanedManifest.isEmpty,
+                                   (URL(string: cleanedManifest)?.scheme?.lowercased() != "https" || (URL(string: cleanedManifest)?.host ?? "").isEmpty) {
+                                    state = .failed("manifest.plist 地址必须为有效的 https:// 地址")
+                                    return
+                                }
+                                UserDefaults.standard.set(cleanedAPI, forKey: "teaspace_release_api_url")
+                                UserDefaults.standard.set(cleanedManifest, forKey: "teaspace_ota_manifest_url")
                                 Task { await checkForUpdate() }
                             }
                             .font(.caption.weight(.semibold))
@@ -662,9 +696,11 @@ struct AppUpdateSheet: View {
 
             var latestBuild: Int? = nil
             var ipaURL: URL? = nil
+            var manifestURL: URL? = nil
             for asset in assets {
                 let name = (asset["name"] as? String) ?? ""
-                if name.lowercased().hasSuffix(".ipa") {
+                let lowerName = name.lowercased()
+                if lowerName.hasSuffix(".ipa") {
                     if let dl = asset["browser_download_url"] as? String, let u = URL(string: dl) {
                         ipaURL = u
                     }
@@ -674,6 +710,22 @@ struct AppUpdateSheet: View {
                             latestBuild = max(latestBuild ?? 0, n)
                         }
                     }
+                } else if lowerName.hasSuffix(".plist"),
+                          let dl = asset["browser_download_url"] as? String,
+                          let u = URL(string: dl),
+                          u.scheme?.lowercased() == "https" {
+                    if lowerName == "manifest.plist" || manifestURL == nil {
+                        manifestURL = u
+                    }
+                }
+            }
+
+            if manifestURL == nil {
+                let cleanedManifest = manifestURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let customManifest = URL(string: cleanedManifest),
+                   customManifest.scheme?.lowercased() == "https",
+                   !(customManifest.host ?? "").isEmpty {
+                    manifestURL = customManifest
                 }
             }
 
@@ -687,7 +739,8 @@ struct AppUpdateSheet: View {
                     build: latestBuild,
                     notes: notes,
                     releaseURL: htmlURL,
-                    ipaURL: ipaURL
+                    ipaURL: ipaURL,
+                    manifestURL: manifestURL
                 )
             } else {
                 state = .upToDate(remoteVersion: cleanRemote.isEmpty ? currentVersion : cleanRemote, build: latestBuild)
