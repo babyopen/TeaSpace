@@ -121,8 +121,6 @@ struct AccountSettingsPage: View {
                     text: $account.phone,
                     keyboardType: .phonePad
                 )
-            } header: {
-                AdaptiveSectionHeader(title: "基本信息", hasCustomBg: hasCustomBg)
             }
             .adaptiveRowBackground(hasCustomBg)
 
@@ -138,8 +136,6 @@ struct AccountSettingsPage: View {
                             .font(.subheadline)
                             .lineLimit(1)
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "账号安全", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
             }
@@ -298,8 +294,6 @@ struct LoginSecuritySettingsPage: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            } header: {
-                AdaptiveSectionHeader(title: "验证与密码", hasCustomBg: hasCustomBg)
             } footer: {
                 Text("绑定邮箱可用于找回密码和接收账号安全通知。")
             }
@@ -387,8 +381,6 @@ struct BrandAndStoresSettingsPage: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "品牌信息", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
             }
@@ -492,8 +484,6 @@ struct BrandAndStoresSettingsPage: View {
                         Label("新建门店", systemImage: "plus.circle")
                     }
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "门店列表", hasCustomBg: hasCustomBg)
             } footer: {
                 Text("点击门店可切换当前门店；停用/删除当前门店后将自动落到其他可用门店。\(store.brandDataEditNotice)")
             }
@@ -548,8 +538,6 @@ struct BrandAndStoresSettingsPage: View {
                         }
                         .buttonStyle(.plain)
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "团队与管理", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
             }
@@ -870,8 +858,6 @@ struct MembersSettingsPage: View {
                             .padding(.vertical, 2)
                         }
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "成员列表", hasCustomBg: hasCustomBg)
                 } footer: {
                     Text("「在本店停用」只影响本店，「移出本店」解除本店关系，「停用账号」为全局停用。")
                 }
@@ -897,8 +883,6 @@ struct MembersSettingsPage: View {
                             Label("转移品牌总账号", systemImage: "arrow.left.arrow.right.circle")
                         }
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "成员操作", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
             }

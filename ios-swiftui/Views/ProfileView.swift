@@ -35,6 +35,7 @@ struct ProfileSettingsPageForm<Content: View>: View {
                 content
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(InsetSheetLayout.sectionSpacing)
             .customBackgroundIfNeeded(hasCustomBg)
             .hideTabBarWhenPushed()
         } else {
@@ -42,6 +43,7 @@ struct ProfileSettingsPageForm<Content: View>: View {
                 content
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(InsetSheetLayout.sectionSpacing)
             .customBackgroundIfNeeded(hasCustomBg)
         }
     }
@@ -426,8 +428,6 @@ struct ProfileView: View {
                     }
                     .pickerStyle(.menu)
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 40 }
-                } header: {
-                    AdaptiveSectionHeader(title: "偏好设置", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -464,8 +464,6 @@ struct ProfileView: View {
                                 .font(.subheadline)
                         }
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "门店与分类", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -487,8 +485,6 @@ struct ProfileView: View {
                     ) {
                         showAISettingsSheet = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "打印与 AI", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -534,8 +530,6 @@ struct ProfileView: View {
                         importMode = .replace
                         showImporter = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "数据与备份", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -547,8 +541,6 @@ struct ProfileView: View {
                     menuRow(icon: "info.circle", color: .gray, title: "关于 Tea Space") {
                         showAbout = true
                     }
-                } header: {
-                    AdaptiveSectionHeader(title: "关于", hasCustomBg: hasCustomBg)
                 }
                 .adaptiveRowBackground(hasCustomBg)
 
@@ -936,8 +928,6 @@ private struct MaterialCatalogSettingsPage: View {
                         .fontWeight(.semibold)
                 }
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } header: {
-                AdaptiveSectionHeader(title: "新增总部标准物料", hasCustomBg: hasCustomBg)
             }
             .adaptiveRowBackground(hasCustomBg)
 
@@ -966,8 +956,6 @@ private struct MaterialCatalogSettingsPage: View {
                     }
                     .onDelete(perform: deleteItems)
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "已维护物料（\(catalog.count)）", hasCustomBg: hasCustomBg)
             }
             .adaptiveRowBackground(hasCustomBg)
         }
@@ -1068,8 +1056,6 @@ private struct AppearanceSettingsView: View {
                         Task { _ = await store.cloudUpdateUserPrefs(themeMode: newMode) }
                     }
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "外观模式", hasCustomBg: hasCustomBg)
             }
             .adaptiveRowBackground(hasCustomBg)
 
@@ -1130,8 +1116,6 @@ private struct AppearanceSettingsView: View {
                     Spacer()
                 }
                 .padding(.vertical, 4)
-            } header: {
-                AdaptiveSectionHeader(title: "主题色", hasCustomBg: hasCustomBg)
             }
             .adaptiveRowBackground(hasCustomBg)
 
@@ -1180,8 +1164,6 @@ private struct AppearanceSettingsView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            } header: {
-                AdaptiveSectionHeader(title: "背景照片", hasCustomBg: hasCustomBg)
             } footer: {
                 Text("仅在使用自定义背景照片时可调节卡片背景不透明度。")
             }
