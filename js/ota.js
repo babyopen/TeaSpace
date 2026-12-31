@@ -7,7 +7,8 @@
  * - 通过 update-manifest.json（含 appVersion / bundleVersion / buildNumber / zipUrl / sha256）判新与校验
  */
 
-const DEFAULT_OTA_MANIFEST_URL = 'https://github.com/babyopen/TeaSpace/releases/latest/download/update-manifest.json';
+const DEFAULT_OTA_MANIFEST_URL = 'https://github.com/babyopen/TeaSpace/releases/latest/download/capacitor-manifest.json';
+const LEGACY_OTA_MANIFEST_URL = 'https://github.com/babyopen/TeaSpace/releases/latest/download/update-manifest.json';
 const OTA_MANIFEST_URL_KEY = 'teaspace_ota_manifest_url';
 const OTA_APPLIED_SHA_KEY = 'teaspace_ota_applied_sha256';
 const OTA_APPLIED_VERSION_KEY = 'teaspace_ota_applied_version';
@@ -89,24 +90,7 @@ function otaClearAppliedMeta() {
 }
 
 function otaCompareSemver(a, b) {
-  const parse = (v) => String(v || '')
-    .trim()
-    .replace(/^[vV]/, '')
-    .split(/[-+]/)[0]
-    .split('.')
-    .map(n => {
-      const num = parseInt(n, 10);
-      return Number.isFinite(num) && num >= 0 ? num : 0;
-    });
-  const pa = parse(a);
-  const pb = parse(b);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i += 1) {
-    const da = i < pa.length ? pa[i] : 0;
-    const db = i < pb.length ? pb[i] : 0;
-    if (da !== db) return da - db;
-  }
-  return 0;
+  return typeof compareSemver === 'function' ? compareSemver(a, b) : 0;
 }
 
 function otaExtractBuildNumber(versionStr) {
@@ -115,26 +99,7 @@ function otaExtractBuildNumber(versionStr) {
 }
 
 function otaValidateManifest(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const appVersion = String(raw.appVersion || raw.version || '').trim();
-  const buildNumber = Number.isFinite(Number(raw.buildNumber)) ? Math.max(0, Math.round(Number(raw.buildNumber))) : 0;
-  const bundleVersion = String(raw.bundleVersion || (appVersion ? (buildNumber > 0 ? `${appVersion}-b${buildNumber}` : appVersion) : '')).trim();
-  const zipUrl = otaSanitizeHttpsUrl(raw.zipUrl || raw.url || '');
-  const sha256Raw = String(raw.sha256 || raw.checksum || '').trim().toLowerCase();
-  const sha256 = /^[a-f0-9]{64}$/.test(sha256Raw) ? sha256Raw : '';
-  const publishedAt = String(raw.publishedAt || '').trim();
-  const tag = String(raw.tag || '').trim();
-
-  if (!appVersion || !zipUrl) return null;
-  return {
-    appVersion,
-    buildNumber,
-    bundleVersion,
-    tag,
-    zipUrl,
-    sha256,
-    publishedAt
-  };
+  return typeof validateCapacitorManifest === 'function' ? validateCapacitorManifest(raw) : null;
 }
 
 function otaIsUpdateNewer(manifest, localMeta) {
@@ -206,72 +171,61 @@ function initOtaUpdater() {
 
 async function otaCheckForUpdate(customUrl) {
   const manifestUrl = otaSanitizeHttpsUrl(customUrl !== undefined ? customUrl : otaGetManifestUrl());
-  if (!manifestUrl) {
-    return { ok: false, hasUpdate: false, reason: '请先填入有效的 https:// 更新清单地址（update-manifest.json）。' };
+  if (!manifestUrl) return { ok: false, hasUpdate: false, reason: '请先填入有效的 https:// 更新清单地址（capacitor-manifest.json）。' };
+  const sep = manifestUrl.includes('?') ? '&' : '?';
+  let fetched = await fetchUpdateJson(`${manifestUrl}${sep}t=${Date.now()}`);
+  // 兼容旧 Release：新清单 404 时回退 legacy update-manifest.json（仅默认源）
+  if (!fetched.ok && fetched.status === 404 && !otaGetCustomManifestUrl() && manifestUrl === DEFAULT_OTA_MANIFEST_URL) {
+    fetched = await fetchUpdateJson(`${LEGACY_OTA_MANIFEST_URL}?t=${Date.now()}`);
   }
+  const checkedAt = typeof recordUpdateLastChecked === 'function' ? recordUpdateLastChecked() : '';
+  if (!fetched.ok) return { ok: false, hasUpdate: false, reason: fetched.reason, status: fetched.status || 0, checkedAt };
+  const manifest = otaValidateManifest(fetched.data);
+  if (!manifest) return { ok: false, hasUpdate: false, reason: '更新清单格式无效：缺少有效 version、https zipUrl 或 64 位 SHA-256。', checkedAt };
+  const applied = otaGetAppliedMeta();
+  const hasUpdate = otaIsUpdateNewer(manifest, { appVersion: typeof APP_VERSION === 'string' ? APP_VERSION : '0.0.0', appliedSha256: applied.sha256, appliedVersion: applied.version });
+  __otaPendingManifest = hasUpdate ? manifest : null;
+  return { ok: true, hasUpdate, manifest, applied, checkedAt };
+}
 
+async function otaDownloadAndApply(manifest, onProgress) {
+  const plugin = getCapacitorUpdaterPlugin();
+  if (!plugin) return { ok: false, reason: '当前为浏览器环境，无法在页面内应用 Capacitor 热更新包。' };
+  const target = otaValidateManifest(manifest || __otaPendingManifest);
+  if (!target) return { ok: false, reason: '没有可应用的热更新清单，或清单缺少 SHA-256，请先重新检查更新。' };
+  const previous = await otaGetCurrentBundle();
+  let listener = null;
+  const emit = (percent, phase) => { if (typeof onProgress === 'function') onProgress({ percent: Math.max(0, Math.min(100, Math.round(Number(percent) || 0))), phase: phase || 'download' }); };
   try {
-    const sep = manifestUrl.includes('?') ? '&' : '?';
-    const resp = await fetch(`${manifestUrl}${sep}t=${Date.now()}`, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { Accept: 'application/json' }
-    });
-    if (!resp.ok) {
-      return { ok: false, hasUpdate: false, reason: `更新清单请求失败（HTTP ${resp.status}）。` };
+    if (typeof plugin.addListener === 'function') {
+      listener = await plugin.addListener('download', (state) => emit(state && state.percent, 'download'));
     }
-    const raw = await resp.json();
-    const manifest = otaValidateManifest(raw);
-    if (!manifest) {
-      return { ok: false, hasUpdate: false, reason: '更新清单格式无效，缺少 appVersion 或 https zipUrl。' };
-    }
-
-    const applied = otaGetAppliedMeta();
-    const hasUpdate = otaIsUpdateNewer(manifest, {
-      appVersion: typeof APP_VERSION === 'string' ? APP_VERSION : '0.0.0',
-      appliedSha256: applied.sha256,
-      appliedVersion: applied.version
-    });
-
-    __otaPendingManifest = hasUpdate ? manifest : null;
-    return { ok: true, hasUpdate, manifest, applied };
+    emit(0, 'download');
+    const bundle = await plugin.download({ url: target.zipUrl, version: target.bundleVersion || target.appVersion, checksum: target.sha256 });
+    if (!bundle || !bundle.id) throw new Error('热更新包下载完成，但未返回有效的 Bundle ID');
+    emit(100, 'verify');
+    await plugin.set({ id: bundle.id });
+    otaSaveAppliedMeta(target.sha256, target.bundleVersion || target.appVersion);
+    emit(100, 'applied');
+    return { ok: true, bundle, previous };
   } catch (err) {
+    // 安全回滚：切回更新前 bundle；无上一包则恢复内置。回滚失败也如实报告。
+    let rollback = 'none';
+    try {
+      if (previous && previous.id && previous.id !== 'builtin' && typeof plugin.set === 'function') { await plugin.set({ id: previous.id }); rollback = 'previous'; }
+      else if (typeof plugin.reset === 'function') { await plugin.reset(); rollback = 'builtin'; }
+    } catch (_) { rollback = 'failed'; }
     const msg = err && err.message ? err.message : String(err);
-    return { ok: false, hasUpdate: false, reason: `无法连接更新服务：${msg}` };
+    return { ok: false, reason: `下载、SHA-256 校验或切换热更新包失败：${msg}（回滚：${rollback === 'previous' ? '已切回上一资源包' : rollback === 'builtin' ? '已恢复内置资源包' : rollback === 'failed' ? '回滚失败，请使用「恢复内置」' : '无需回滚'}）`, rollback };
+  } finally {
+    try { if (listener && typeof listener.remove === 'function') await listener.remove(); } catch (_) {}
   }
 }
 
-async function otaDownloadAndApply(manifest) {
+async function otaListBundles() {
   const plugin = getCapacitorUpdaterPlugin();
-  if (!plugin) {
-    return { ok: false, reason: '当前为浏览器环境，无法在页面内应用 Capacitor 热更新包。' };
-  }
-  const target = otaValidateManifest(manifest || __otaPendingManifest);
-  if (!target) {
-    return { ok: false, reason: '没有可应用的热更新清单，请先重新检查更新。' };
-  }
-
-  try {
-    const payload = {
-      url: target.zipUrl,
-      version: target.bundleVersion || target.appVersion
-    };
-    if (target.sha256) {
-      payload.checksum = target.sha256;
-    }
-
-    const bundle = await plugin.download(payload);
-    if (!bundle || !bundle.id) {
-      return { ok: false, reason: '热更新包下载完成，但未返回有效的 Bundle ID。' };
-    }
-
-    otaSaveAppliedMeta(target.sha256, target.bundleVersion || target.appVersion);
-    await plugin.set({ id: bundle.id });
-    return { ok: true, bundle };
-  } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    return { ok: false, reason: `下载或切换热更新包失败：${msg}` };
-  }
+  if (!plugin || typeof plugin.list !== 'function') return [];
+  try { const res = await plugin.list(); return Array.isArray(res && res.bundles) ? res.bundles : []; } catch (_) { return []; }
 }
 
 async function otaResetToBuiltin() {

@@ -21,6 +21,7 @@
 | `REQ-007` | P1 | 本地备份、WebDAV 与个性化设置 | `US-010` | `SCR-007`, `SCR-008` | implemented |
 | `REQ-008` | P1 | iOS 原生 Liquid Glass 分层与无障碍降级 | `US-011` | `Theme.swift` + 全视图 | in_review |
 | `REQ-009` | P2 | Android 平台规范对齐与路线决策 | `US-012` | `android/` / Capacitor | specified |
+| `REQ-010` | P1 | 双通道 App 更新与发布防误发 | `US-013` | `.github/workflows/`、`js/ota.js`、iOS 原生更新检查 | in_review |
 
 ## 用户流程
 
@@ -36,3 +37,10 @@
 2. 禁止静默清空本地数据或破坏旧版 JSON 备份兼容性；修改存储键必须保留旧键兜底。
 3. 飞鹅云打印等写操作严格限定 `owner` 权限；凭据仅存安全存储。
 4. Liquid Glass 仅用于浮动导航与控件层，必须支持降低透明度与增强对比度降级。
+
+## REQ-010 双通道更新约束（2026-12-31）
+
+- 通道 A（Capacitor OTA）：`www-update.zip` + `capacitor-manifest.json` + `update-manifest.json`（兼容旧名），正式发布唯一写者为 `android-capacitor.yml`；`ios-capacitor.yml` 只产 OTA 预览 artifact，禁止双写同一 manifest 造成 SHA-256 不配对。
+- 通道 B（iOS 原生 SwiftUI）：`TeaSpace-vX-bN-unsigned.ipa`（无 `Legacy` 字样）+ `ios-release.json`（`version/build/releaseDate/changelog/ipaUrl/releaseUrl/minimumSupportedVersion/channel`），IPA 未签名、用户自签安装；`minimumSupportedVersion` 指最低仍受支持的已安装 App 版本，非 iOS 系统版本。
+- 防误发布：三条 workflow 的 Release 发布 step 必须带 `if: github.ref == 'refs/heads/main'`，功能分支（含手动触发）只产 artifact。
+- 细节与操作手册以 `README.md`「GitHub Actions 双通道更新与自动出包」为准；状态 `in_review`，待功能分支 artifact 与 main 正式发布各实测一轮后转 `implemented`。

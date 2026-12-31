@@ -253,7 +253,16 @@
           applyBtn.disabled = true;
           applyBtn.textContent = '正在下载并校验…';
         }
-        otaDownloadAndApply().then((res) => {
+        const progressWrap = document.getElementById('ota-progress-wrap');
+        const progressBar = document.getElementById('ota-progress-bar');
+        const progressText = document.getElementById('ota-progress-text');
+        if (progressWrap) progressWrap.classList.remove('hidden');
+        otaDownloadAndApply(null, ({ percent, phase }) => {
+          if (progressBar) progressBar.style.width = `${percent}%`;
+          if (progressWrap) progressWrap.setAttribute('aria-valuenow', String(percent));
+          if (progressText) progressText.textContent = phase === 'applied' ? '更新已应用，正在切换…' : phase === 'verify' ? '下载完成，正在校验并切换…' : `下载进度 ${percent}%`;
+          if (applyBtn) applyBtn.textContent = phase === 'applied' ? '更新已应用' : `正在下载 ${percent}%`;
+        }).then((res) => {
           if (res.ok) {
             showToast('热更新已下载，正在切换生效…');
           } else {
@@ -265,6 +274,8 @@
             showToast(res.reason || '热更新失败');
           }
         });
+      } else if (action === 'native-check-update') {
+        if (typeof runNativeCheckUI === 'function') runNativeCheckUI();
       } else if (action === 'ota-reset-builtin') {
         openConfirmDialog({
           title: '恢复内置资源包',
