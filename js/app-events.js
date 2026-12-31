@@ -4,7 +4,14 @@
  */
 
     document.getElementById('add-btn').addEventListener('click', () => {
-      if (typeof guardCloudWritable === 'function' && !guardCloudWritable('新增内容')) return;
+      const addPermByTab = {
+        recipes: ['recipeWrite', 'storeRecipeWrite'],
+        kb: ['sopWrite', 'storeSopWrite'],
+        inventory: 'inventoryWrite',
+        expiry: 'batchWrite'
+      };
+      const addPerm = addPermByTab[activeTab] || 'batchWrite';
+      if (typeof guardCloudWritable === 'function' && !guardCloudWritable('新增内容', addPerm)) return;
       openModal();
     });
     document.getElementById('modal-close').addEventListener('click', requestCloseModal);
@@ -14,6 +21,7 @@
     const __confirmModalEl = document.getElementById('confirm-modal');
     const __confirmCancelBtn = document.getElementById('confirm-cancel-btn');
     const __confirmOkBtn = document.getElementById('confirm-ok-btn');
+    const __confirmExtraBtn = document.getElementById('confirm-extra-btn');
     const __confirmInputEl = document.getElementById('confirm-input');
     const __submitConfirmDialog = () => {
       const inputWrap = document.getElementById('confirm-input-wrap');
@@ -29,6 +37,14 @@
     }
     if (__confirmOkBtn) {
       __confirmOkBtn.addEventListener('click', __submitConfirmDialog);
+    }
+    if (__confirmExtraBtn) {
+      __confirmExtraBtn.addEventListener('click', () => {
+        const fn = window.__confirmExtraCallback;
+        window.__confirmExtraCallback = null;
+        closeConfirmDialog();
+        if (typeof fn === 'function') fn();
+      });
     }
     if (__confirmInputEl) {
       __confirmInputEl.addEventListener('keydown', (e) => {
@@ -65,7 +81,7 @@
     let __longPressStartX = 0;
     let __longPressStartY = 0;
     const __mainEl = document.querySelector('main');
-    const __LONG_PRESS_IGNORE_SELECTOR = 'input, textarea, select, a, [data-action="toggle-favorite"], [data-action="switch-cup-size"], [data-action="switch-prep-size"], [data-action="dec-stock"], [data-action="inc-stock"], [data-action="edit-stock-qty"], [data-action="edit-inventory"], [data-action="edit-recipe"], [data-action="delete-recipe"], [data-action="recipe-history"], [data-action="edit-kb"], [data-action="delete-kb"], [data-action="kb-history"], [data-action="print-expiry"], [data-action="edit-expiry"], [data-action="remove-batch"], [data-action="toggle-hide-brand-recipe"], [data-action="toggle-hide-brand-sop"], [data-action="open-hidden-brand-items"]';
+    const __LONG_PRESS_IGNORE_SELECTOR = 'input, textarea, select, a, [data-action="toggle-favorite"], [data-action="switch-cup-size"], [data-action="switch-prep-size"], [data-action="dec-stock"], [data-action="inc-stock"], [data-action="edit-stock-qty"], [data-action="edit-recipe"], [data-action="delete-recipe"], [data-action="recipe-history"], [data-action="edit-kb"], [data-action="delete-kb"], [data-action="kb-history"], [data-action="print-expiry"], [data-action="edit-expiry"], [data-action="remove-batch"], [data-action="toggle-hide-brand-recipe"], [data-action="toggle-hide-brand-sop"], [data-action="open-hidden-brand-items"]';
     const clearLongPressTimer = () => {
       if (__longPressTimer !== null) {
         clearTimeout(__longPressTimer);
@@ -95,7 +111,6 @@
       if (__batchState.active) return;
       if (typeof isCloudReadOnly === 'function' && isCloudReadOnly()) return;
       if (e.target.closest(__LONG_PRESS_IGNORE_SELECTOR)) return;
-      if (e.target.closest('.is-expanded')) return;
       const card = e.target.closest('[data-batch-item][data-batch-tab]');
       if (!card) return;
       const tab = card.dataset.batchTab;
@@ -113,7 +128,13 @@
       }, 120);
       __longPressTimer = setTimeout(() => {
         clearLongPressTimer();
-        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据')) return;
+        const batchPermByTab = {
+          recipes: ['recipeWrite', 'storeRecipeWrite'],
+          kb: ['sopWrite', 'storeSopWrite'],
+          inventory: 'inventoryWrite',
+          expiry: 'batchWrite'
+        };
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('批量管理门店数据', batchPermByTab[tab])) return;
         __suppressNextMainClick = true;
         if (navigator && typeof navigator.vibrate === 'function') {
           try { navigator.vibrate(10); } catch (err) {}
@@ -141,7 +162,6 @@
     });
     __mainEl.addEventListener('contextmenu', (e) => {
       if (typeof isCloudReadOnly === 'function' && isCloudReadOnly()) return;
-      if (e.target.closest('.is-expanded')) return;
       if (__suppressNextMainClick || (__longPressTimer !== null && e.target.closest('[data-batch-item]'))) {
         e.preventDefault();
       }
@@ -162,17 +182,63 @@
       if (!btn) return;
       const action = btn.dataset.action;
       const id = btn.dataset.id;
-      const __writeActions = new Set([
-        'edit-recipe', 'delete-recipe', 'edit-kb', 'delete-kb',
-        'edit-inventory', 'edit-expiry', 'edit-stock-qty',
-        'dec-stock', 'inc-stock', 'start-stocktake', 'resume-stocktake-draft',
-        'discard-stocktake-draft', 'stocktake-submit', 'remove-batch',
-        'ai-confirm-expiry-draft', 'ai-confirm-stock-draft', 'ai-confirm-recipe-draft',
-        'import-merge-data', 'import-data', 'confirm-reset',
-        'batch-open-move', 'batch-recipe-new', 'batch-recipe-fav', 'batch-delete',
-        'toggle-hide-brand-recipe', 'toggle-hide-brand-sop', 'fetch-material-catalog'
-      ]);
-      if (__writeActions.has(action) && typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) {
+      // 按实体细化权限守卫：配方 / SOP 按总部 vs 本店来源，其余按实体权限；未登录本地全权。
+      const __permForAction = (() => {
+        const recipeOrigin = () => {
+          const t = state.recipes.find(r => r.id === id);
+          return t && t.origin === 'store' ? 'store' : 'brand';
+        };
+        const sopOrigin = () => {
+          const t = getSopDocs().find(d => d.id === id);
+          return t && t.origin === 'store' ? 'store' : 'brand';
+        };
+        const resolve = typeof resolveWritePermForEntity === 'function'
+          ? resolveWritePermForEntity
+          : () => '';
+        switch (action) {
+          case 'edit-recipe':
+          case 'delete-recipe':
+            return resolve('recipe', recipeOrigin());
+          case 'edit-kb':
+          case 'delete-kb':
+            return resolve('sop', sopOrigin());
+          case 'edit-inventory':
+          case 'edit-stock-qty':
+          case 'dec-stock':
+          case 'inc-stock':
+          case 'ai-confirm-stock-draft':
+            return resolve('inventory');
+          case 'edit-expiry':
+          case 'remove-batch':
+          case 'ai-confirm-expiry-draft':
+            return resolve('batch');
+          case 'start-stocktake':
+          case 'resume-stocktake-draft':
+          case 'discard-stocktake-draft':
+          case 'stocktake-submit':
+            return resolve('stocktake');
+          case 'toggle-hide-brand-recipe':
+          case 'toggle-hide-brand-sop':
+            return resolve('hiddenBrand');
+          case 'fetch-material-catalog':
+            return resolve('fetchMaterial');
+          case 'ai-confirm-recipe-draft':
+            return ['recipeWrite', 'storeRecipeWrite'];
+          case 'toggle-favorite':
+          case 'import-merge-data':
+          case 'import-data':
+          case 'confirm-reset':
+          case 'batch-open-move':
+          case 'batch-recipe-new':
+          case 'batch-recipe-fav':
+          case 'batch-delete':
+            return '__readonly__';
+          default:
+            return '';
+        }
+      })();
+      if (__permForAction && typeof guardCloudWritable === 'function'
+        && !guardCloudWritable('修改门店数据', __permForAction === '__readonly__' ? '' : __permForAction)) {
         return;
       }
 
@@ -250,7 +316,7 @@
         const target = getSopDocs().find(d => d.id === id);
         openConfirmDialog({
           title: '删除备料',
-          message: target ? `确定删除「${target.title}」吗？删除后无法恢复。` : '确定删除这条备料吗？',
+          message: target ? `确定删除「${target.title}」吗？删除后将无法恢复。` : '确定删除这条备料吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -501,8 +567,8 @@
         openConfirmDialog({
           title: '删除配方',
           message: target
-            ? `确定删除配方「${target.name}」吗？删除后无法恢复。`
-            : '确定删除这款配方吗？删除后无法恢复。',
+            ? `确定删除「${target.name}」吗？删除后将无法恢复。`
+            : '确定删除这款配方吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -567,9 +633,9 @@
         resumeInventoryStocktake();
       } else if (action === 'discard-stocktake-draft') {
         openConfirmDialog({
-          title: '丢弃盘点暂存',
-          message: '确定丢弃已暂存的盘点进度吗？丢弃后无法恢复。',
-          confirmText: '丢弃',
+          title: '确认丢弃盘点暂存？',
+          message: '丢弃后已暂存的实盘进度无法恢复。',
+          confirmText: '丢弃暂存',
           icon: 'trash-2',
           onConfirm: () => {
             clearStocktakeDraft();
@@ -675,12 +741,22 @@
           });
       } else if (action === 'stocktake-cancel') {
         if (__stocktakeState && getStocktakeStats().counted > 0) {
+          const counted = getStocktakeStats().counted;
           openConfirmDialog({
-            title: '退出盘点',
-            message: '当前已录入的实盘数据尚未提交，确定直接退出吗？',
-            confirmText: '退出',
+            title: `已录入 ${counted} 项实盘，确定退出盘点？`,
+            message: '直接退出将丢弃本次已录入的实盘数量（已保存的暂存不受影响）。',
+            confirmText: '直接退出，丢弃已录入',
+            extraText: '暂存进度，稍后继续',
             icon: 'alert-triangle',
-            onConfirm: cancelInventoryStocktake
+            onConfirm: cancelInventoryStocktake,
+            onExtra: () => {
+              if (saveStocktakeDraft()) {
+                __stocktakeState = null;
+                syncStocktakeChrome(false);
+                render();
+                showToast(`已暂存盘点进度（已核对 ${counted} 项），可随时继续`);
+              }
+            }
           });
         } else {
           cancelInventoryStocktake();
@@ -742,10 +818,19 @@
           ? `范围「${scopeLabel}」已核对 ${stats.counted}/${stats.total} 项，将更新 ${stats.diffCount} 项有差异原料（盘盈 ${stats.gainCount} / 盘亏 ${stats.lossCount}）。`
           : `范围「${scopeLabel}」已核对 ${stats.counted}/${stats.total} 项，全部账实相符，无需调整库存。`;
         openConfirmDialog({
-          title: '提交盘点结果',
+          title: '确认提交盘点结果？',
           message: msg,
-          confirmText: '提交',
+          confirmText: '确认提交',
+          extraText: '暂存进度，稍后继续',
           icon: 'clipboard-check',
+          onExtra: () => {
+            if (saveStocktakeDraft()) {
+              __stocktakeState = null;
+              syncStocktakeChrome(false);
+              render();
+              showToast(`已暂存盘点进度（已核对 ${stats.counted} 项），可随时继续`);
+            }
+          },
           onConfirm: () => {
             if (!__stocktakeState) return;
             const finalStats = getStocktakeStats();
@@ -878,20 +963,21 @@
       } else if (action === 'open-prep-settings') {
         openPrepSettingsModal();
       } else if (action === 'export-data') {
-        exportBackupJson();
-      } else if (action === 'import-merge-data') {
-        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('导入数据')) return;
-        const input = document.getElementById('import-file-input');
-        input.dataset.mode = 'merge';
-        input.click();
-      } else if (action === 'import-data') {
-        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('恢复数据备份')) return;
-        const input = document.getElementById('import-file-input');
-        input.dataset.mode = 'replace';
-        input.click();
-      } else if (action === 'confirm-reset') {
-        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('清空所有数据')) return;
-        openResetConfirmModal();
+        openExportBackupModal();
+      } else if (action === 'import-merge-data' || action === 'import-data' || action === 'confirm-reset') {
+        // 导入/覆盖/清空仅店长（isCloudOwner）可用；未登录本地模式全权
+        if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()
+          && !(typeof isCloudOwner === 'function' && isCloudOwner())) {
+          showToast('当前为只读成员，无权修改门店数据', true);
+          return;
+        }
+        if (action === 'confirm-reset') {
+          openResetConfirmModal();
+        } else {
+          const input = document.getElementById('import-file-input');
+          input.dataset.mode = action === 'import-merge-data' ? 'merge' : 'replace';
+          input.click();
+        }
       } else if (action === 'check-update') {
         openCheckUpdateModal();
       } else if (action === 'open-cloud-settings') {
@@ -968,21 +1054,22 @@
       } else if (action === 'print-expiry') {
         const target = state.batches.find(b => b.id === id);
         if (!target) return;
+        // 未就绪也进预览弹窗，弹窗内显示警告与「去配置打印机」（对齐 iOS）
         openLabelPrintModal(target);
       } else if (action === 'remove-batch') {
         const target = state.batches.find(b => b.id === id);
         openConfirmDialog({
-          title: '移除效期批次',
+          title: '已消耗',
           message: target
-            ? `确认「${target.name}」已消耗或废弃并移除记录吗？`
-            : '确认该批次已消耗或废弃并移除记录吗？',
-          confirmText: '移除',
+            ? `确定将「${target.name}」标记为已消耗并移除吗？`
+            : '确定将该批次标记为已消耗并移除吗？',
+          confirmText: '已消耗',
           icon: 'check-circle-2',
           onConfirm: () => {
             state.batches = state.batches.filter(b => b.id !== id);
             saveState();
             render();
-            showToast('已移除该批次');
+            showToast('已核销该批次');
           }
         });
       }
@@ -1093,19 +1180,23 @@
                   if (prevState.settings && prevState.settings.ai && prevState.settings.ai.apiKey && sanitizedPartial.settings && sanitizedPartial.settings.ai && !sanitizedPartial.settings.ai.apiKey) {
                     sanitizedPartial.settings.ai.apiKey = prevState.settings.ai.apiKey;
                   }
+                  // 背景口径对齐 iOS：明确空/null/空白才清，缺失/非法保留，合法才设置。
+                  const bgRestore = partial.customBgChanged && typeof applyCustomBgRestoreToSettings === 'function'
+                    ? applyCustomBgRestoreToSettings(prevState.settings, sanitizedPartial.settings, parsed && parsed.settings)
+                    : { action: 'keep', value: '' };
                   state = sanitizedPartial;
                   if (!saveState()) {
                     state = prevState;
                     return;
                   }
-                  if (partial.customBgChanged) {
+                  if (partial.customBgChanged && bgRestore.action !== 'keep') {
                     window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
                     const nextBg = state.settings.customBg || '';
                     saveCustomBg(nextBg);
                     if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
                       if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
                       if (typeof cloudUploadUserBg === 'function') {
-                        cloudUploadUserBg(nextBg, !nextBg).catch(() => {});
+                        cloudUploadUserBg(nextBg, bgRestore.action === 'clear').catch(() => {});
                       }
                     }
                   }
@@ -1180,8 +1271,6 @@
               onConfirm: () => {
                 const prevState = state;
                 const prevSizes = selectedSizes;
-                const prevBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
-                const prevBgCleared = Boolean(state.settings && state.settings.customBgCleared);
                 const prevUkey = (state.settings && state.settings.printer && state.settings.printer.ukey) || '';
                 const prevAiKey = (state.settings && state.settings.ai && state.settings.ai.apiKey) || '';
                 state = clean;
@@ -1192,24 +1281,23 @@
                 if (prevAiKey && state.settings && state.settings.ai && !state.settings.ai.apiKey) {
                   state.settings.ai.apiKey = prevAiKey;
                 }
-                if (clean.settings.customBg) {
-                  state.settings.customBgCleared = false;
-                } else {
-                  state.settings.customBg = prevBg;
-                  state.settings.customBgCleared = prevBgCleared;
-                }
+                // 背景口径对齐 iOS：明确空/null/空白才清，缺失/非法保留，合法才设置。
+                const bgRestore = typeof applyCustomBgRestoreToSettings === 'function'
+                  ? applyCustomBgRestoreToSettings(prevState.settings, state.settings, parsed && parsed.settings)
+                  : { action: clean.settings.customBg ? 'set' : 'keep', value: clean.settings.customBg || '' };
                 if (!saveState()) {
                   state = prevState;
                   selectedSizes = prevSizes;
                   return;
                 }
-                if (clean.settings.customBg) {
+                if (bgRestore.action !== 'keep') {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
-                  saveCustomBg(clean.settings.customBg);
+                  const nextBg = state.settings.customBg || '';
+                  saveCustomBg(nextBg);
                   if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
                     if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
                     if (typeof cloudUploadUserBg === 'function') {
-                      cloudUploadUserBg(clean.settings.customBg, false).catch(() => {});
+                      cloudUploadUserBg(nextBg, bgRestore.action === 'clear').catch(() => {});
                     }
                   }
                 }

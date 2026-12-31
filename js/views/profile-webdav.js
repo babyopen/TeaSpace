@@ -111,7 +111,7 @@
       if (hintEl) {
         if (hasSensitiveWebDavSelection(sel)) {
           hintEl.textContent = '已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。';
-          hintEl.style.color = '#B45309';
+          hintEl.style.color = 'var(--warning)';
         } else {
           hintEl.textContent = '默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅更新备份内包含的模块。';
           hintEl.style.color = 'var(--muted)';
@@ -741,7 +741,7 @@
         return `
           <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color: rgba(120,120,128,0.12);">
             <div class="flex items-center gap-2 min-w-0">
-              <i data-lucide="${m.icon}" class="w-4 h-4 shrink-0" style="color: ${m.sensitive ? '#D97706' : 'var(--accent-deep)'};"></i>
+              <i data-lucide="${m.icon}" class="w-4 h-4 shrink-0" style="color: ${m.sensitive ? 'var(--warning)' : 'var(--accent-deep)'};"></i>
               <span class="text-[12.5px] font-medium truncate">${escapeHtml(m.label)}</span>
             </div>
             <input id="webdav-mod-input-${m.key}" type="hidden" name="mod_${m.key}" value="${on ? '1' : '0'}" />
@@ -793,7 +793,7 @@
           <div>
             ${moduleRowsHtml}
           </div>
-          <p id="webdav-sensitive-hint" class="text-[11px] leading-relaxed pt-1" style="color: ${hasSensitive ? '#B45309' : 'var(--muted)'};">${hasSensitive ? '已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。' : '默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅更新备份内包含的模块。'}</p>
+          <p id="webdav-sensitive-hint" class="text-[11px] leading-relaxed pt-1" style="color: ${hasSensitive ? 'var(--warning)' : 'var(--muted)'};">${hasSensitive ? '已勾选包含密钥/密码的账号模块，仅建议上传到你本人控制的私人网盘或 NAS。' : '默认不上传 AI Key、WebDAV 密码与打印机 UKEY；恢复时仅更新备份内包含的模块。'}</p>
         </div>
         <div id="webdav-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
         <div class="grid grid-cols-2 gap-2.5">

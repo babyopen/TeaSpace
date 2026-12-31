@@ -78,7 +78,8 @@ function escapeHtml(str) {
     }
 
     function renderEmptyState(icon, title, desc) {
-      return `<div class="card glass empty-state"><div class="empty-state-icon"><i data-lucide="${escapeHtml(icon || 'inbox')}"></i></div><p class="empty-state-title">${escapeHtml(title || '')}</p>${desc ? `<p class="empty-state-desc">${escapeHtml(desc)}</p>` : ''}</div>`;
+      const text = String(desc || '').replace(/「(新配方|新原料|记效期|新备料)」/g, '「+」');
+      return `<div class="empty-state"><div class="empty-state-icon"><i data-lucide="${escapeHtml(icon || 'inbox')}"></i></div><p class="empty-state-title">${escapeHtml(title || '')}</p>${text ? `<p class="empty-state-desc">${escapeHtml(text)}</p>` : ''}</div>`;
     }
 
     
@@ -204,6 +205,10 @@ function escapeHtml(str) {
       }
 
       if (addBtn && addBtnText) {
+        const syncAddBtnName = () => {
+          addBtn.setAttribute('aria-label', addBtnText.textContent);
+          addBtn.setAttribute('title', addBtnText.textContent);
+        };
         if (activeTab === 'recipes') {
           addBtnText.textContent = '新配方';
           addBtn.classList.remove('hidden');
@@ -223,6 +228,7 @@ function escapeHtml(str) {
         } else {
           addBtn.classList.add('hidden');
         }
+        syncAddBtnName();
       }
 
       document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -247,7 +253,7 @@ function escapeHtml(str) {
     }
 
 
-    function openConfirmDialog({ title = '确认操作', message = '确定要继续吗？', confirmText = '确认', cancelText = '取消', icon = 'alert-triangle', danger = true, input = null, onConfirm = null } = {}) {
+    function openConfirmDialog({ title = '确认操作', message = '确定要继续吗？', confirmText = '确认', cancelText = '取消', extraText = '', icon = 'alert-triangle', danger = true, input = null, onConfirm = null, onExtra = null } = {}) {
       const modal = document.getElementById('confirm-modal');
       if (!modal) {
         if (typeof onConfirm === 'function') onConfirm(input ? String(input.value || '') : undefined);
@@ -269,6 +275,12 @@ function escapeHtml(str) {
         okBtn.classList.toggle('glass-pill-btn', !danger);
       }
       if (cancelBtn) cancelBtn.textContent = cancelText;
+      const extraBtn = document.getElementById('confirm-extra-btn');
+      if (extraBtn) {
+        extraBtn.textContent = extraText || '';
+        extraBtn.classList.toggle('hidden', !extraText);
+      }
+      window.__confirmExtraCallback = extraText && typeof onExtra === 'function' ? onExtra : null;
       if (iconEl) iconEl.setAttribute('data-lucide', icon);
 
       if (inputWrap && inputEl) {
@@ -386,6 +398,28 @@ function escapeHtml(str) {
       );
     }
 
+    // 卡片背景不透明度（对齐 iOS AppStorage nc_custom_bg_card_opacity，本地偏好不入云同步模型）
+    const CARD_OPACITY_KEY = 'nc_custom_bg_card_opacity';
+    function getStoredCardOpacity() {
+      try {
+        const v = Number(localStorage.getItem(CARD_OPACITY_KEY));
+        return Number.isFinite(v) ? v : 0;
+      } catch (e) { return 0; }
+    }
+    function resolvedCardOpacity(useDark) {
+      const stored = getStoredCardOpacity();
+      if (stored >= 0.40 && stored <= 0.96) return stored;
+      return useDark ? 0.76 : 0.80;
+    }
+    function setStoredCardOpacity(v) {
+      try {
+        if (!v) localStorage.removeItem(CARD_OPACITY_KEY);
+        else localStorage.setItem(CARD_OPACITY_KEY, String(v));
+      } catch (e) {}
+      __lastAppliedThemeKey = '';
+      applyTheme();
+    }
+
     let __lastAppliedThemeKey = '';
 
     function applyTheme() {
@@ -396,7 +430,7 @@ function escapeHtml(str) {
         : '';
       const safeBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
       const bgSig = safeBg ? `${safeBg.length}:${safeBg.slice(-24)}` : '';
-      const themeKey = `${useDark ? 1 : 0}|${accent}|${bgSig}`;
+      const themeKey = `${useDark ? 1 : 0}|${accent}|${bgSig}|${resolvedCardOpacity(useDark)}`;
       if (themeKey === __lastAppliedThemeKey) return;
       __lastAppliedThemeKey = themeKey;
 
@@ -424,6 +458,7 @@ function escapeHtml(str) {
       if (bgLayer) {
         bgLayer.style.backgroundImage = safeBg ? `url("${safeBg}")` : '';
       }
+      document.documentElement.style.setProperty('--card-bg-opacity', String(resolvedCardOpacity(useDark)));
       document.body.classList.toggle('has-custom-bg', Boolean(safeBg));
       document.documentElement.classList.remove('boot-has-custom-bg');
       document.documentElement.style.removeProperty('--boot-custom-bg');

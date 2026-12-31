@@ -79,10 +79,14 @@ struct ExportBackupSheet: View {
             .navigationTitle("导出 JSON 备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                    }
+                    .accessibilityLabel("返回")
                 }
-                ToolbarItemGroup(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("复制") {
                         UIPasteboard.general.string = cachedJson
                         store.showToast("已复制 JSON 备份")
@@ -424,12 +428,16 @@ struct PrinterSettingsSheet: View {
             .navigationTitle("飞鹅云标签打印")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
                         trimFields()
                         store.saveNow()
                         dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
                     }
+                    .accessibilityLabel("返回")
                 }
             }
         }
@@ -597,8 +605,12 @@ struct AppUpdateSheet: View {
             .navigationTitle("检查新版本")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                    }
+                    .accessibilityLabel("返回")
                 }
             }
             .task {

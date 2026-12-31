@@ -1,13 +1,6 @@
 /* Tea Space · 页面与组件专属样式（自 css/styles.css 拆分，需紧随 styles.css 之后加载） */
 
-    /* ========== 「我的」页面分组排版与自适应 ========== */
-    .profile-section-title {
-      font-size: var(--fs-footnote);
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      padding: 0 8px;
-      color: var(--muted);
-    }
+    /* ========== 「我的」页面分组排版与自适应（对齐 iOS：无分组标题，组距 16） ========== */
 
     /* 对齐 iOS 统一横向统计卡片 */
     .profile-stats-card {
@@ -82,6 +75,7 @@
     #view-profile > .profile-group-printer { order: 5; }
     #view-profile > .profile-group-data { order: 6; }
     #view-profile > .profile-group-about { order: 7; }
+    #view-profile > .profile-group-danger { order: 8; }
 
     /* 自定义主题色圆形色块 */
     .accent-swatch {
@@ -112,15 +106,15 @@
       .glass,
       .glass-strong,
       .card.glass {
-        background: #FFFBF7 !important;
+        background: #FFFFFF !important;
       }
       .modal-backdrop {
-        background: rgba(34, 24, 18, 0.56) !important;
+        background: rgba(0, 0, 0, 0.42) !important;
       }
       html[data-theme="dark"] .glass,
       html[data-theme="dark"] .glass-strong,
       html[data-theme="dark"] .card.glass {
-        background: #221B17 !important;
+        background: #1C1C1E !important;
       }
       html[data-theme="dark"] .modal-backdrop {
         background: rgba(0, 0, 0, 0.72) !important;
@@ -129,16 +123,16 @@
 
     @media (prefers-contrast: more) {
       :root {
-        --muted: rgba(38, 26, 18, 0.86);
-        --glass-border: rgba(92, 56, 30, 0.34);
+        --muted: rgba(28, 28, 30, 0.86);
+        --glass-border: rgba(60, 60, 67, 0.36);
       }
       html[data-theme="dark"] {
-        --muted: rgba(245, 236, 228, 0.88);
-        --glass-border: rgba(255, 255, 255, 0.42);
+        --muted: rgba(245, 245, 247, 0.90);
+        --glass-border: rgba(255, 255, 255, 0.44);
       }
       .glass-input,
       .select-shell {
-        border-color: rgba(92, 56, 30, 0.42) !important;
+        border-color: rgba(60, 60, 67, 0.42) !important;
       }
       html[data-theme="dark"] .glass-input,
       html[data-theme="dark"] .select-shell {
@@ -373,6 +367,14 @@
       background: color-mix(in srgb, var(--success) 14%, transparent);
       color: var(--success);
     }
+    .status-info {
+      background: color-mix(in srgb, var(--info) 14%, transparent);
+      color: var(--info);
+    }
+    .status-accent {
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      color: var(--accent);
+    }
     .status-muted {
       background: rgba(229, 231, 235, 0.68);
       color: #4B5563;
@@ -557,7 +559,7 @@
     .recipe-ing-row {
       display: flex;
       align-items: baseline;
-      justify-content: space-between;
+      justify-content: flex-start;
       gap: 12px;
       padding: 9px 14px;
     }
@@ -589,7 +591,7 @@
     .recipe-ing-val {
       flex: 1;
       min-width: 0;
-      text-align: right;
+      text-align: left;
       font-size: 13.5px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
@@ -819,7 +821,7 @@
       font-size: 13.5px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
-      text-align: right;
+      text-align: left;
       color: var(--ink);
       flex: 1;
       min-width: 0;
@@ -1208,4 +1210,33 @@
       [class~="text-[18px]"] { font-size: var(--fs-title3) !important; }
       /* 底栏标签保持 iOS Tab 档，不随阶梯放大 */
       .tab-btn [class~="text-[11px]"] { font-size: 11px !important; }
+    }
+
+    /* ========== ContentCard 极简收敛：等宽数字 / 44pt 隐形热区 / 弱化次要强调色 ========== */
+    .num-tabular {
+      font-variant-numeric: tabular-nums;
+    }
+    .hit-44 {
+      position: relative;
+    }
+    .hit-44::after {
+      content: "";
+      position: absolute;
+      inset: -6px;
+      border-radius: 9999px;
+    }
+    .search-clear::after {
+      content: "";
+      position: absolute;
+      inset: -10px;
+      border-radius: 9999px;
+    }
+    .recipe-cat-chip {
+      color: var(--muted);
+    }
+    .cup-size-pill {
+      min-height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }

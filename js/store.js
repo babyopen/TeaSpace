@@ -177,6 +177,58 @@ function sanitizeAvatarDataUrl(src) {
   return /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(val) ? val : '';
 }
 
+// 覆盖恢复背景图口径（对齐 iOS BackupCodec.customBgRestoreAction）：
+// customBg 明确为空 / null / 纯空白才清除；字段缺失或非法非 data:image 值保留原背景；合法图片才设置。
+function resolveCustomBgRestoreAction(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object'
+    || !Object.prototype.hasOwnProperty.call(rawSettings, 'customBg')) {
+    return { action: 'keep', value: '' };
+  }
+  const raw = rawSettings.customBg;
+  if (raw === null) return { action: 'clear', value: '' };
+  if (typeof raw !== 'string') return { action: 'keep', value: '' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { action: 'clear', value: '' };
+  const safe = sanitizeAvatarDataUrl(trimmed);
+  return safe ? { action: 'set', value: safe } : { action: 'keep', value: '' };
+}
+
+// 按恢复口径把背景写入目标 settings（不碰 IDB / 云端，由调用方在 saveState 成功后处理）；返回动作。
+function applyCustomBgRestoreToSettings(prevSettings, nextSettings, rawSettings) {
+  const resolved = resolveCustomBgRestoreAction(rawSettings);
+  if (!nextSettings || typeof nextSettings !== 'object') return resolved;
+  if (resolved.action === 'clear') {
+    nextSettings.customBg = '';
+    nextSettings.customBgCleared = true;
+  } else if (resolved.action === 'set') {
+    nextSettings.customBg = resolved.value;
+    nextSettings.customBgCleared = false;
+  } else {
+    nextSettings.customBg = sanitizeAvatarDataUrl(prevSettings && prevSettings.customBg);
+    nextSettings.customBgCleared = nextSettings.customBg
+      ? false
+      : Boolean(prevSettings && prevSettings.customBgCleared);
+  }
+  return resolved;
+}
+
+// 单条 / 批量打印统一 ready 口径：已绑 SN，且有云端托管（已登录）或应急直连凭证（USER+UKEY）。
+function isPrinterPrintReady(cfg, cloudSignedIn) {
+  if (!cfg || !String(cfg.sn || '').trim()) return false;
+  if (cloudSignedIn) return true;
+  return Boolean(String(cfg.user || '').trim() && String(cfg.ukey || '').trim());
+}
+
+// 效期页 60 秒自动刷新判定：仅效期 Tab 可见、页面在前台、无弹窗 / 确认框、非批量模式时刷新。
+function shouldAutoRefreshExpiry(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  return o.activeTab === 'expiry'
+    && !o.documentHidden
+    && !o.modalOpen
+    && !o.confirmOpen
+    && !o.batchActive;
+}
+
 function sanitizeAccentColor(raw) {
   const val = String(raw || '').trim();
   return /^#[0-9a-fA-F]{6}$/.test(val) ? val.toUpperCase() : '';
@@ -659,6 +711,19 @@ function addRecipeSnippet(raw, isIngredient) {
   return { ok: true, tag: clean };
 }
 
+function renameRecipeSnippet(oldTag, raw, isIngredient) {
+  let clean = String(raw || '').trim();
+  if (!clean) return { ok: false, msg: '请输入标签名称' };
+  if (!clean.endsWith('：') && !clean.endsWith(':')) clean += '：';
+  const key = isIngredient ? 'ingredientSnippets' : 'stepSnippets';
+  const current = isIngredient ? getIngredientSnippets() : getStepSnippets();
+  if (!current.includes(oldTag)) return { ok: false, msg: '未找到该标签' };
+  if (clean !== oldTag && current.includes(clean)) return { ok: false, msg: `标签「${clean}」已存在` };
+  state.settings[key] = current.map(t => (t === oldTag ? clean : t));
+  saveState();
+  return { ok: true, tag: clean };
+}
+
 function removeRecipeSnippet(tag, isIngredient) {
   const key = isIngredient ? 'ingredientSnippets' : 'stepSnippets';
   const current = isIngredient ? getIngredientSnippets() : getStepSnippets();
@@ -690,18 +755,27 @@ function fallbackCopy(text) {
   });
 }
 
-function exportBackupJson() {
+function buildExportBackupObject(opts) {
+  const includeCustomBg = Boolean(opts && opts.includeCustomBg);
+  const includePrinterSecret = Boolean(opts && opts.includePrinterSecret);
+  const safeExport = JSON.parse(JSON.stringify(state));
+  if (safeExport.settings && safeExport.settings.printer && !includePrinterSecret) {
+    safeExport.settings.printer.ukey = '';
+  }
+  if (safeExport.settings && safeExport.settings.ai) {
+    safeExport.settings.ai.apiKey = '';
+  }
+  if (safeExport.settings && !includeCustomBg) {
+    safeExport.settings.customBg = '';
+  }
+  return safeExport;
+}
+
+function exportBackupJson(opts) {
   try {
-    const safeExport = JSON.parse(JSON.stringify(state));
-    if (safeExport.settings && safeExport.settings.printer) {
-      safeExport.settings.printer.ukey = '';
-    }
-    if (safeExport.settings && safeExport.settings.ai) {
-      safeExport.settings.ai.apiKey = '';
-    }
-    if (safeExport.settings) {
-      safeExport.settings.customBg = '';
-    }
+    const includeCustomBg = Boolean(opts && opts.includeCustomBg);
+    const includePrinterSecret = Boolean(opts && opts.includePrinterSecret);
+    const safeExport = buildExportBackupObject(opts);
     const blob = new Blob([JSON.stringify(safeExport, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -711,7 +785,7 @@ function exportBackupJson() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast('已导出备份（已脱敏密钥与 AI Key，不含背景图）');
+    showToast(`已导出备份（${includePrinterSecret ? '含飞鹅 UKEY' : '已脱敏飞鹅 UKEY'}、不含 AI Key${includeCustomBg ? '，含背景图' : '，不含背景图'}）`);
   } catch (e) {
     showToast('导出失败，请重试');
   }

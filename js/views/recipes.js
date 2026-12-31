@@ -209,7 +209,7 @@
     function renderRecipes() {
       const container = document.getElementById('view-recipes');
       if (state.recipes.length === 0) {
-        container.innerHTML = renderEmptyState('book-open', '还没有配方', '点击右上角「新配方」开始添加吧。');
+        container.innerHTML = renderEmptyState('book-open', '还没有配方', '点击右上角「+」开始添加第一杯配方');
         return;
       }
 
@@ -246,7 +246,7 @@
 
       if (filtered.length === 0) {
         const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('recipes', []) : '';
-        container.innerHTML = emptyBatchHtml + renderEmptyState('search-x', '没有找到匹配的配方', '换个关键词或分类试试。') + hiddenHintHtml;
+        container.innerHTML = emptyBatchHtml + renderEmptyState('search-x', '没有匹配的配方', '换个关键词或分类试试') + hiddenHintHtml;
         return;
       }
 
@@ -258,10 +258,9 @@
         const isStoreOrigin = r.origin === 'store';
         const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('recipe', r.id);
         const canEditThis = isStoreOrigin ? canStoreWrite : canBrandWrite;
-        const originBadgeHtml = cloudOn
-          ? (isStoreOrigin
-            ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">本店自建</span>`
-            : `<span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--muted);">总部</span>`)
+        const originBadgeHtml = cloudOn ? renderOriginBadgeHtml(isStoreOrigin) : '';
+        const newBadgeHtml = isRecipeNew(r, todayStr)
+          ? '<span class="status-badge status-accent text-[10.5px] px-2 py-0.5 font-semibold">上新</span>'
           : '';
         const hiddenBadgeHtml = isHidden
           ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已隐藏</span>`
@@ -271,7 +270,7 @@
         const variants = getRecipeVariants(r);
         const activeVar = getActiveVariant(r);
         const pillsHtml = renderPillSelector({
-          label: '规格：',
+          label: '规格',
           options: variants.map(v => v.size),
           active: activeVar.size,
           action: 'switch-cup-size',
@@ -286,12 +285,12 @@
                 ${renderBatchCheckHtml('recipes', r.id)}
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(r.name)}</h3>
-                    <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(r.category)}</span>
+                    <h3 class="text-[17px] font-semibold tracking-tight truncate">${escapeHtml(r.name)}</h3>
+                    ${renderCategoryBadgeHtml(r.category)}
                     ${originBadgeHtml}
                     ${hiddenBadgeHtml}
-                    ${isRecipeNew(r, todayStr) ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">上新</span>` : ''}
-                    ${r.favorite ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已收藏</span>` : ''}
+                    ${newBadgeHtml}
+                    ${r.favorite ? '<i data-lucide="heart" class="w-3.5 h-3.5 shrink-0" style="color: var(--pink); fill: var(--pink);" aria-label="已收藏"></i>' : ''}
                   </div>
                   <p class="text-[12px] mt-1" style="color: var(--muted);">${variants.map(v => escapeHtml(v.size)).join(' · ')}</p>
                 </div>
@@ -304,18 +303,19 @@
             <div class="p-4 flex items-start justify-between gap-3 relative z-10">
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" class="w-full text-left flex items-center gap-2 flex-wrap">
-                  <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(r.name)}</h3>
-                  <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(r.category)}</span>
+                  <h3 class="text-[17px] font-semibold tracking-tight truncate">${escapeHtml(r.name)}</h3>
+                  ${renderCategoryBadgeHtml(r.category)}
                   ${originBadgeHtml}
                   ${hiddenBadgeHtml}
+                  ${newBadgeHtml}
                 </button>
                 ${pillsHtml}
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <button type="button" data-action="toggle-favorite" data-id="${escapeHtml(r.id)}" aria-label="${r.favorite ? '取消收藏' : '收藏配方'}" class="fav-btn btn-tap glass-chip w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${r.favorite ? 'is-fav' : ''}">
+                <button type="button" data-action="toggle-favorite" data-id="${escapeHtml(r.id)}" aria-label="${r.favorite ? '取消收藏' : '收藏配方'}" class="fav-btn btn-tap hit-44 glass-chip w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${r.favorite ? 'is-fav' : ''}">
                   <i data-lucide="heart" class="w-4 h-4"></i>
                 </button>
-                <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" aria-label="${expanded ? '收起配方' : '展开配方'}" class="btn-tap glass-chip w-8 h-8 rounded-full flex items-center justify-center shrink-0" style="color: var(--muted);">
+                <button type="button" data-action="toggle-recipe" data-id="${escapeHtml(r.id)}" aria-label="${expanded ? '收起配方' : '展开配方'}" class="btn-tap hit-44 w-8 h-8 flex items-center justify-center shrink-0" style="color: var(--muted); background: transparent; border: none;">
                   <i data-lucide="${expanded ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4"></i>
                 </button>
               </div>
@@ -366,7 +366,8 @@
       const tagsHtml = tags.map(tag => `
         <span class="inline-flex items-center rounded-full shrink-0 glass-chip overflow-hidden" style="border-width: 1px;">
           <button type="button" data-action="insert-recipe-snippet" data-target="${target}" data-tag="${escapeHtml(tag)}" class="btn-tap px-2.5 py-1 text-[11.5px] font-semibold" style="color: var(--accent-deep);">+ ${escapeHtml(tag)}</button>
-          <button type="button" data-action="remove-recipe-snippet" data-target="${target}" data-tag="${escapeHtml(tag)}" aria-label="删除标签 ${escapeHtml(tag)}" class="btn-tap pr-2 pl-0.5 py-1 text-[11px] opacity-60 hover:opacity-100" style="color: var(--muted);">×</button>
+          <button type="button" data-action="rename-recipe-snippet" data-target="${target}" data-tag="${escapeHtml(tag)}" aria-label="修改标签 ${escapeHtml(tag)}" class="btn-tap px-1 py-1 inline-flex items-center" style="color: var(--muted);"><i data-lucide="pencil" class="w-3 h-3"></i></button>
+          <button type="button" data-action="remove-recipe-snippet" data-target="${target}" data-tag="${escapeHtml(tag)}" aria-label="删除标签 ${escapeHtml(tag)}" class="btn-tap pr-2 pl-0.5 py-1 text-[11px] opacity-60" style="color: var(--muted);">×</button>
         </span>
       `).join('');
 
@@ -561,7 +562,7 @@
         </div>
 
         <div class="space-y-2 pt-1">
-          <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存配方'}</button>
+          <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存'}</button>
           ${isEdit ? `
             <div class="variant-editor-card space-y-2">
               <div class="flex items-center justify-between">
@@ -740,12 +741,12 @@
 
       form.dataset.mode = 'recipe-settings';
       delete form.dataset.editId;
-      title.textContent = '配方设置 · 分类管理';
+      title.textContent = '配方分类管理';
       form.innerHTML = `
         <p class="text-[12.5px] leading-relaxed" style="color: var(--muted);">按住卡片或左侧手柄上下拖动可调整顺序；默认和自定义分类都可改名，改名后已有配方会自动同步。</p>
         <div class="flex gap-2">
-          <input id="new-recipe-cat-input" type="text" placeholder="输入新分类名称（如 特调气泡）" class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
-          <button type="button" data-action="add-recipe-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">+ 添加</button>
+          <input id="new-recipe-cat-input" type="text" placeholder="输入新分类名称..." class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
+          <button type="button" data-action="add-recipe-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">添加</button>
         </div>
         <div id="recipe-cat-list" class="space-y-2"></div>
         <button type="submit" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13.5px] font-semibold">完成</button>

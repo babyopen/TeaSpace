@@ -14,6 +14,7 @@ struct CloudBrandInfo: Codable, Equatable {
     var brandId: String
     var name: String
     var ownerUserId: String?
+    var primaryStoreId: String?
     var status: String?
 }
 
@@ -180,7 +181,7 @@ extension ShopStore {
     ]
     nonisolated static let storeSettingKeys: Set<String> = [
         "expiryWarningMinutes", "expiryWarningDays",
-        "hiddenBrandRecipeIds", "hiddenBrandSopIds",
+        "hiddenBrandRecipeIds", "hiddenBrandSopIds", "hiddenInventoryIds",
         "printer"
     ]
     private static let userScopedSettingKeys: Set<String> = [
@@ -357,6 +358,24 @@ extension ShopStore {
 
     var availableCloudStores: [CloudStoreInfo] {
         cloudStores.filter { $0.isActive && !$0.isDeleted }
+    }
+
+    var primaryCloudStoreId: String {
+        let explicit = (cloudBrand?.primaryStoreId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty, cloudStores.contains(where: { $0.storeId == explicit && !$0.isDeleted }) {
+            return explicit
+        }
+        return cloudStores.first(where: { !$0.isDeleted })?.storeId ?? ""
+    }
+
+    func isPrimaryCloudStore(_ storeId: String) -> Bool {
+        !storeId.isEmpty && storeId == primaryCloudStoreId
+    }
+
+    var sortedCloudStores: [CloudStoreInfo] {
+        let primaryId = primaryCloudStoreId
+        guard !primaryId.isEmpty else { return cloudStores }
+        return cloudStores.filter { $0.storeId == primaryId } + cloudStores.filter { $0.storeId != primaryId }
     }
 
     /// 总部（品牌级）数据编辑提示：配方/SOP/物料库/分类改动全店生效
@@ -688,10 +707,13 @@ extension ShopStore {
         guard let dict,
               let brandId = dict["brandId"] as? String,
               let name = dict["name"] as? String else { return nil }
+        let rawPrimary = (dict["primaryStoreId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryStoreId = (rawPrimary?.isEmpty == false) ? rawPrimary : nil
         return CloudBrandInfo(
             brandId: brandId,
             name: name,
             ownerUserId: dict["ownerUserId"] as? String,
+            primaryStoreId: primaryStoreId,
             status: dict["status"] as? String
         )
     }

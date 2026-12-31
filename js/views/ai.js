@@ -396,10 +396,10 @@
         });
         const needsCat = Boolean(card.categoryNeedsPick || !card.category);
         const catSubHtml = needsCat
-          ? `<span style="color: #D97706; font-weight: 600;">待选择分类</span> · ${variants.length} 种规格`
+          ? `<span style="color: var(--warning); font-weight: 600;">待选择分类</span> · ${variants.length} 种规格`
           : `${escapeHtml(card.category)} · ${variants.length} 种规格`;
         const badgeText = needsCat ? '待选分类' : '待确认';
-        const badgeColor = needsCat ? '#D97706' : 'var(--accent-deep)';
+        const badgeColor = needsCat ? 'var(--warning)' : 'var(--accent-deep)';
         const confirmBtnText = needsCat ? '选择分类并添加' : '确认添加配方';
         return `
           <div class="variant-editor-card mt-2 space-y-2.5">
@@ -454,8 +454,8 @@
       const quickList = getDynamicAiQuickPrompts();
       const quickHtml = quickList.map(item => {
         const toneStyle = item.tone === 'danger'
-          ? 'style="color:#C81E1E;"'
-          : (item.tone === 'warn' ? 'style="color:#D97706;"' : '');
+          ? 'style="color:var(--danger);"'
+          : (item.tone === 'warn' ? 'style="color:var(--warning);"' : '');
         return `<button type="button" data-action="ai-quick" data-q="${escapeHtml(item.q)}" class="filter-pill btn-tap" ${toneStyle}>${escapeHtml(item.label)}</button>`;
       }).join('') + `<button type="button" data-action="ai-insert-template" class="filter-pill btn-tap inline-flex items-center gap-1" style="color: var(--accent-deep);"><i data-lucide="file-plus-2" class="w-3.5 h-3.5"></i><span>导入模板</span></button>`;
       const quickDock = document.getElementById('ai-quick-dock');

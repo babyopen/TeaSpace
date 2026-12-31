@@ -71,20 +71,22 @@ struct CategoryBadge: View {
     }
 }
 
-/// 总部/本店来源徽标（与 Web originBadge 对齐，仅云端登录时展示）
+/// 门店自建来源徽标（仅云端登录且为门店自建时展示“自建”，总部条目不展示）
 struct OriginBadge: View {
     @Environment(\.colorScheme) private var scheme
     let isStoreOrigin: Bool
     var body: some View {
-        let tint: Color = isStoreOrigin ? .green : .blue
-        Text(isStoreOrigin ? "本店自建" : "总部")
-            .font(.caption2.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        if isStoreOrigin {
+            let tint: Color = .green
+            Text("自建")
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(tint.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        }
     }
 }
 
@@ -110,12 +112,12 @@ struct HiddenBrandItemsSheet: View {
 
     var body: some View {
         InsetSheetContainer(title: "已隐藏的总部条目") {
-            if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty {
+            if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty && store.hiddenInventoryItems.isEmpty {
                 Section {
                     ContentUnavailableView(
-                        "没有已隐藏的总部条目",
+                        "没有已隐藏的条目",
                         systemImage: "eye",
-                        description: Text("在本店隐藏的总部配方与备料会出现在这里，可随时恢复显示")
+                        description: Text("在本店隐藏的配方、备料与仓库原料会出现在这里，可随时恢复显示")
                     )
                     .listRowBackground(Color.clear)
                 }
@@ -160,7 +162,27 @@ struct HiddenBrandItemsSheet: View {
                 }
                 .insetGroupedRow()
             }
-            if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty {
+            if !store.hiddenInventoryItems.isEmpty {
+                Section("仓库原料（\(store.hiddenInventoryItems.count)）") {
+                    ForEach(store.hiddenInventoryItems) { item in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.body.weight(.medium))
+                                Text(item.category).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复显示") {
+                                store.setInventoryHidden(item.id, hidden: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .disabled(!store.canHideInventory)
+                        }
+                    }
+                }
+                .insetGroupedRow()
+            }
+            if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty || !store.hiddenInventoryItems.isEmpty {
                 Section {
                     Button("全部恢复显示") {
                         store.restoreAllHiddenBrandItems()
@@ -168,7 +190,7 @@ struct HiddenBrandItemsSheet: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(AppTheme.brand(for: scheme))
                     .frame(maxWidth: .infinity)
-                    .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop)
+                    .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop && !store.canHideInventory)
                 }
                 .insetGroupedRow()
             }
@@ -255,8 +277,7 @@ struct RecipesView: View {
 
     /// 无搜索词时被本店隐藏过滤掉的总部配方数（底部提示行计数，与 Web 一致）
     private var hiddenBrandRecipeCount: Int {
-        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-              store.isCloudSignedIn, !store.canWriteBrandRecipes else { return 0 }
+        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return 0 }
         var count = 0
         for r in store.state.recipes where !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) {
             count += 1
@@ -270,8 +291,7 @@ struct RecipesView: View {
         let effectiveFilter = activeFilters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.recipes.filter { r in
             if !isSearching {
-                if store.isCloudSignedIn && !store.canWriteBrandRecipes
-                    && !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) { return false }
+                if !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) { return false }
                 if effectiveFilter == "收藏" { return r.favorite }
                 if effectiveFilter == "上新" { return r.isCurrentlyNew }
                 if effectiveFilter != "全部" && r.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
@@ -311,12 +331,16 @@ struct RecipesView: View {
         let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
 
         return NavigationStack {
+            ScrollViewReader { scrollProxy in
             List {
-                // 分类筛选栏
-                Section {
-                    FilterBarView(options: currentFilters, selection: $selectedFilter)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
+                // 顶部分类胶囊栏（在顶部时展开显示，上滑后收起为导航栏左侧 [ = ] 按钮）
+                if searchText.trimmingCharacters(in: .whitespaces).isEmpty && !currentFilters.isEmpty {
+                    Section {
+                        FilterBarView(options: currentFilters, selection: $selectedFilter)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+                    .id("recipe-top-filter")
                 }
 
                 // 配方列表
@@ -381,6 +405,16 @@ struct RecipesView: View {
                                                 editorTarget = .edit(recipe)
                                             } label: {
                                                 Label("编辑配方", systemImage: "pencil")
+                                            }
+                                        }
+
+                                        if store.canHideBrandRecipes && !recipe.isStoreOrigin {
+                                            let isHidden = store.isBrandRecipeHidden(recipe.id)
+                                            Button {
+                                                store.setBrandRecipeHidden(recipe.id, hidden: !isHidden)
+                                                if !isHidden && expandedId == recipe.id { expandedId = nil }
+                                            } label: {
+                                                Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
                                             }
                                         }
 
@@ -453,7 +487,7 @@ struct RecipesView: View {
                 hiddenSelectedCount: hiddenSelCount,
                 allVisibleSelected: allSelected,
                 hasVisibleItems: !visibleIds.isEmpty,
-                searchPrompt: "搜索饮品、原料或步骤...",
+                searchPrompt: "搜索饮品、原料...",
                 searchText: $searchText,
                 onToggleSelectAll: {
                     if allSelected {
@@ -462,15 +496,43 @@ struct RecipesView: View {
                         selectedIds.formUnion(visibleIds)
                     }
                 },
-                onCancelBatch: { exitBatchMode() }
-            ) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("备料") {
-                        showPrep = true
+                onCancelBatch: { exitBatchMode() },
+                leading: {
+                    let activeFilter = currentFilters.contains(selectedFilter) ? selectedFilter : "全部"
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            ForEach(currentFilters, id: \.self) { option in
+                                Button {
+                                    selectedFilter = option
+                                    withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.88, reduceMotion: reduceMotion)) {
+                                        scrollProxy.scrollTo("recipe-top-filter", anchor: .top)
+                                    }
+                                } label: {
+                                    if activeFilter == option {
+                                        Label(option, systemImage: "checkmark")
+                                    } else {
+                                        Text(option)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: activeFilter == "全部" ? "equal" : "equal.circle.fill")
+                                .foregroundStyle(activeFilter == "全部" ? Color.primary : AppTheme.brand(for: scheme))
+                        }
+                        .accessibilityLabel("筛选分类，当前\(activeFilter)")
                     }
                 }
-                if !store.isCloudReadOnly {
-                    ToolbarItem(placement: .topBarTrailing) {
+            ) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showPrep = true
+                    } label: {
+                        Text("备料")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityLabel("备料")
+
+                    if !store.isCloudReadOnly {
                         Button {
                             createKind = .recipe
                             sharedCreateTitle = ""
@@ -478,50 +540,71 @@ struct RecipesView: View {
                         } label: {
                             Label("新增配方", systemImage: "plus")
                         }
+                        .accessibilityLabel("新增配方")
                     }
                 }
             }
             .batchBottomToolbar(
                 isActive: isBatchMode,
                 hideTabBar: isBatchMode,
-                items: [
-                    BatchActionItem(
-                        id: "move",
-                        title: "移动",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchMoveSheet = true
-                    },
-                    BatchActionItem(
-                        id: "new",
-                        title: batchAllNew ? "取消上新" : "上新",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
-                        exitBatchMode()
-                    },
-                    BatchActionItem(
-                        id: "fav",
-                        title: batchAllFavorite ? "取消收藏" : "收藏",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
-                        exitBatchMode()
-                    },
-                    BatchActionItem(
-                        id: "delete",
-                        title: "删除",
-                        isDestructive: true,
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchDeleteConfirm = true
+                items: {
+                    let selectedBrandRecipes = selectedRecipes.filter { !$0.isStoreOrigin }
+                    let allSelectedBrandHidden = !selectedBrandRecipes.isEmpty && selectedBrandRecipes.allSatisfy { store.isBrandRecipeHidden($0.id) }
+                    var items: [BatchActionItem] = [
+                        BatchActionItem(
+                            id: "move",
+                            title: "移动",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchMoveSheet = true
+                        },
+                        BatchActionItem(
+                            id: "new",
+                            title: batchAllNew ? "取消上新" : "上新",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
+                            exitBatchMode()
+                        },
+                        BatchActionItem(
+                            id: "fav",
+                            title: batchAllFavorite ? "取消收藏" : "收藏",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
+                            exitBatchMode()
+                        }
+                    ]
+                    if store.canHideBrandRecipes {
+                        items.append(
+                            BatchActionItem(
+                                id: "hide",
+                                title: allSelectedBrandHidden ? "恢复" : "隐藏",
+                                isDisabled: selectedBrandRecipes.isEmpty
+                            ) {
+                                store.batchSetRecipesHidden(ids: selectedIds, hidden: !allSelectedBrandHidden)
+                                exitBatchMode()
+                            }
+                        )
                     }
-                ]
+                    items.append(
+                        BatchActionItem(
+                            id: "delete",
+                            title: "删除",
+                            isDestructive: true,
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchDeleteConfirm = true
+                        }
+                    )
+                    return items
+                }()
             )
             .sheet(isPresented: $showPrep) {
                 PrepSheetWrapper()
                     .environmentObject(store)
                     .tint(AppTheme.brand(for: scheme))
+            }
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
@@ -630,8 +713,8 @@ struct RecipesView: View {
     private func recipeHeaderBadges(_ recipe: Recipe, showFavorite: Bool = false) -> some View {
         HStack(spacing: 6) {
             CategoryBadge(text: recipe.category)
-            if store.isCloudSignedIn {
-                OriginBadge(isStoreOrigin: recipe.isStoreOrigin)
+            if store.isCloudSignedIn && recipe.isStoreOrigin {
+                OriginBadge(isStoreOrigin: true)
             }
             if store.isCloudSignedIn && !recipe.isStoreOrigin && store.isBrandRecipeHidden(recipe.id) {
                 HiddenBrandBadge()
@@ -823,45 +906,6 @@ struct RecipesView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    if store.canHideBrandRecipes && !recipe.isStoreOrigin {
-                        let isHidden = store.isBrandRecipeHidden(recipe.id)
-                        Button {
-                            store.setBrandRecipeHidden(recipe.id, hidden: !isHidden)
-                            if !isHidden && expandedId == recipe.id { expandedId = nil }
-                        } label: {
-                            Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if recipe.isStoreOrigin ? store.canWriteStoreRecipes : store.canWriteBrandRecipes {
-                        Button {
-                            editorTarget = .edit(recipe)
-                        } label: {
-                            Label("编辑配方", systemImage: "pencil")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            pendingDeleteRecipe = recipe
-                        } label: {
-                            Label("删除配方", systemImage: "trash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.red)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
                 .padding(.top, 4)
         }

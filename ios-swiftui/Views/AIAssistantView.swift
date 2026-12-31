@@ -7,6 +7,8 @@ struct AIAssistantView: View {
     @Environment(\.colorScheme) private var scheme
 
     var returnTab: MainTab = .recipes
+    var swipeProgress: Binding<CGFloat>? = nil
+    var onSwipeReturn: (() -> Void)? = nil
     var onReturn: (() -> Void)? = nil
 
     @State private var inputText = ""
@@ -154,6 +156,9 @@ struct AIAssistantView: View {
             ) { result in
                 handleImportedFile(result)
             }
+        }
+        .edgeSwipeBack(dragProgress: swipeProgress) {
+            (onSwipeReturn ?? onReturn)?()
         }
     }
 

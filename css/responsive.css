@@ -37,6 +37,136 @@
       gap: 14px;
     }
 
+    /* 顶栏（全宽对齐 iOS）：新增纯 + 图标、获取纯图标、备料入口纯文字 */
+    .search-toolbar-row #add-btn:not(.hidden),
+    .search-toolbar-row #import-catalog-btn:not(.hidden) {
+      width: 44px; height: 44px; padding: 0; border-radius: 9999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--glass-strong-bg, rgba(255, 255, 255, 0.78));
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border: 0.5px solid rgba(60, 60, 67, 0.08);
+      box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.16);
+      color: var(--accent);
+    }
+    .search-toolbar-row #add-btn #add-btn-text,
+    .search-toolbar-row #import-catalog-btn .topbar-btn-label,
+    .search-toolbar-row #kb-entry-btn svg { display: none; }
+    .search-toolbar-row #kb-entry-btn:not(.hidden) {
+      height: 44px; padding: 0 2px; background: transparent; border: none;
+      box-shadow: none; color: var(--accent); font-size: 17px; font-weight: 400;
+    }
+    .search-toolbar-row #add-btn svg,
+    .search-toolbar-row #import-catalog-btn svg { width: 20px; height: 20px; }
+    .search-toolbar-row #add-btn.hidden,
+    .search-toolbar-row #import-catalog-btn.hidden,
+    .search-toolbar-row #kb-entry-btn.hidden { display: none !important; }
+    /* 云同步菜单（拉取/推送/自动推送收进菜单，对齐 iOS） */
+    .cloud-sync-menu > summary { list-style: none; }
+    .cloud-sync-menu > summary::-webkit-details-marker { display: none; }
+    .cloud-sync-menu-pop {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 30;
+      min-width: 220px; padding: 6px; border-radius: 16px;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .cloud-sync-menu-item {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      padding: 9px 10px; border-radius: 10px; border: none; background: transparent;
+      color: var(--ink); font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer;
+    }
+
+    /* ========== 手机顶栏（对齐 iOS 导航栏 + searchable 玻璃胶囊） ========== */
+    @media (max-width: 639px) {
+      .app-shell > main {
+        padding-top: 8px;
+      }
+      /* 让搜索行能 sticky 到 main 全高；筛选行随内容滚动（同 iOS） */
+      #search-filter-area {
+        display: contents;
+      }
+      #search-filter-area.hidden {
+        display: none !important;
+      }
+      #search-filter-area > .search-toolbar-row {
+        position: sticky;
+        top: calc(env(safe-area-inset-top, 0px) + 8px);
+        z-index: 20;
+        height: 44px;
+      }
+      #search-filter-area > #filter-bar {
+        margin-top: 8px;
+      }
+      .search-toolbar-row .search-wrap {
+        height: 44px;
+      }
+      .search-toolbar-row #search-input {
+        height: 44px;
+        box-sizing: border-box;
+        padding-top: 0;
+        padding-bottom: 0;
+        border-radius: 9999px;
+        background: var(--glass-strong-bg, rgba(255, 255, 255, 0.78));
+        backdrop-filter: blur(20px) saturate(180%);
+        -webkit-backdrop-filter: blur(20px) saturate(180%);
+        border: 0.5px solid rgba(60, 60, 67, 0.08);
+        box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.16);
+      }
+      html[data-theme="dark"] .search-toolbar-row #search-input {
+        border-color: rgba(255, 255, 255, 0.12);
+      }
+      .search-toolbar-row #search-input:focus {
+        background: var(--glass-strong-bg, rgba(255, 255, 255, 0.78));
+      }
+      /* 新增纯 + / 获取纯图标 / 备料纯文字（全宽规则见上） */
+      .search-toolbar-row #add-btn:not(.hidden),
+      .search-toolbar-row #import-catalog-btn:not(.hidden) {
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .search-toolbar-row #add-btn #add-btn-text,
+      .search-toolbar-row #import-catalog-btn .topbar-btn-label,
+      .search-toolbar-row #kb-entry-btn svg {
+        display: none;
+      }
+      .search-toolbar-row #add-btn,
+      .search-toolbar-row #import-catalog-btn {
+        background: var(--glass-strong-bg, rgba(255, 255, 255, 0.78));
+        backdrop-filter: blur(20px) saturate(180%);
+        -webkit-backdrop-filter: blur(20px) saturate(180%);
+        border: 0.5px solid rgba(60, 60, 67, 0.08);
+        box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.16);
+      }
+      .search-toolbar-row #add-btn {
+        color: var(--accent);
+        box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.16);
+      }
+      .search-toolbar-row #kb-entry-btn:not(.hidden) {
+        height: 44px;
+        padding: 0 2px;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        color: var(--accent);
+        font-size: 17px;
+        font-weight: 400;
+      }
+      .search-toolbar-row #add-btn svg,
+      .search-toolbar-row #import-catalog-btn svg {
+        width: 20px;
+        height: 20px;
+      }
+      .search-toolbar-row #add-btn.hidden,
+      .search-toolbar-row #import-catalog-btn.hidden,
+      .search-toolbar-row #kb-entry-btn.hidden {
+        display: none !important;
+      }
+    }
+
     /* 平板竖屏/横屏（>= 640px） */
     @media (min-width: 640px) {
       .app-shell {
@@ -123,7 +253,11 @@
       #view-inventory > .text-center,
       #view-expiry > .text-center,
       #view-recipes > .text-center,
-      #view-kb > .text-center {
+      #view-kb > .text-center,
+      #view-recipes > .empty-state,
+      #view-kb > .empty-state,
+      #view-inventory > .empty-state,
+      #view-expiry > .empty-state {
         grid-column: 1 / -1;
       }
 
@@ -155,6 +289,7 @@
         gap: 16px 18px;
         align-items: stretch;
       }
+      #view-profile:not(.hidden) > * { margin-top: 0 !important; }
 
       #view-profile > :nth-child(1) {
         grid-column: 1;
@@ -277,7 +412,7 @@
       /* 桌面端收敛最大宽度并微调间距，保持等高对称双栏 */
       #view-profile:not(.hidden) {
         max-width: 1020px;
-        gap: 20px 22px;
+        gap: 16px 18px;
       }
 
       .bottom-nav-default,
@@ -287,7 +422,7 @@
       }
 
       .bottom-nav {
-        padding: 7px 10px;
+        padding: 4px 10px;
       }
 
       #modal > div {

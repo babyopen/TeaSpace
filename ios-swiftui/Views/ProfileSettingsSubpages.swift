@@ -11,6 +11,7 @@ struct MaterialCatalogSettingsPage: View {
     @State private var shelfLife = ""
     @State private var minQtyText = "3"
     @State private var note = ""
+    @State private var editingItem: MaterialCatalogItem?
 
     private var isDirty: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -78,23 +79,43 @@ struct MaterialCatalogSettingsPage: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(catalog) { item in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(item.name)
-                                    .font(.body.weight(.semibold))
-                                Spacer()
-                                Text(item.category)
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(.secondary.opacity(0.14), in: Capsule())
+                        Button {
+                            editingItem = item
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(item.name)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(item.category)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(.secondary.opacity(0.14), in: Capsule())
+                                }
+                                Text(metaLine(for: item))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            Text(metaLine(for: item))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                deleteItem(id: item.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            Button {
+                                editingItem = item
+                            } label: {
+                                Label("修改", systemImage: "pencil")
+                            }
+                            .tint(.orange)
                         }
                     }
-                    .onDelete(perform: deleteItems)
                 }
             }
             .insetGroupedRow()
@@ -103,6 +124,15 @@ struct MaterialCatalogSettingsPage: View {
             if category.isEmpty {
                 category = categories.first ?? "小料"
             }
+        }
+        .sheet(item: $editingItem) { item in
+            MaterialCatalogEditSheet(
+                item: item,
+                categories: categories
+            ) { updated in
+                updateItem(updated)
+            }
+            .glassSheetStyle()
         }
     }
 
@@ -141,12 +171,126 @@ struct MaterialCatalogSettingsPage: View {
         store.showToast("已添加到总部物料库：\(trimmed)")
     }
 
-    private func deleteItems(at offsets: IndexSet) {
+    private func updateItem(_ updated: MaterialCatalogItem) {
         var list = store.state.materialCatalog ?? []
-        list.remove(atOffsets: offsets)
+        guard let idx = list.firstIndex(where: { $0.id == updated.id }) else { return }
+        list[idx] = updated
+        store.state.materialCatalog = list
+        store.saveNow(triggerCloudPush: true)
+        store.showToast("已修改总部物料：\(updated.name)")
+    }
+
+    private func deleteItem(id: String) {
+        var list = store.state.materialCatalog ?? []
+        list.removeAll { $0.id == id }
         store.state.materialCatalog = list
         store.saveNow(triggerCloudPush: true)
         store.showToast("已删除总部物料")
+    }
+}
+
+private struct MaterialCatalogEditSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let item: MaterialCatalogItem
+    let categories: [String]
+    let onSave: (MaterialCatalogItem) -> Void
+
+    @State private var name: String
+    @State private var category: String
+    @State private var unit: String
+    @State private var spec: String
+    @State private var shelfLife: String
+    @State private var minQtyText: String
+    @State private var note: String
+
+    private var displayCategories: [String] {
+        if !item.category.isEmpty && !categories.contains(item.category) {
+            return [item.category] + categories
+        }
+        return categories
+    }
+
+    private var isDirty: Bool {
+        name != item.name
+            || category != item.category
+            || unit != item.unit
+            || spec != item.spec
+            || shelfLife != item.shelfLife
+            || note != item.note
+            || (max(0, Double(minQtyText) ?? 0)) != item.minQty
+    }
+
+    private var canSave: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    init(
+        item: MaterialCatalogItem,
+        categories: [String],
+        onSave: @escaping (MaterialCatalogItem) -> Void
+    ) {
+        self.item = item
+        self.categories = categories
+        self.onSave = onSave
+        _name = State(initialValue: item.name)
+        _category = State(initialValue: item.category.isEmpty ? (categories.first ?? "小料") : item.category)
+        _unit = State(initialValue: item.unit)
+        _spec = State(initialValue: item.spec)
+        _shelfLife = State(initialValue: item.shelfLife)
+        let q = item.minQty.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(item.minQty)) : String(item.minQty)
+        _minQtyText = State(initialValue: item.minQty > 0 ? q : "0")
+        _note = State(initialValue: item.note)
+    }
+
+    var body: some View {
+        InsetSheetContainer(
+            title: "修改总部物料",
+            detents: [.medium, .large],
+            initialDetent: .large,
+            isDirty: isDirty,
+            leadingToolbar: {
+                Button("保存") {
+                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let updated = MaterialCatalogItem(
+                        id: item.id,
+                        name: trimmed,
+                        category: category.isEmpty ? (displayCategories.first ?? "小料") : category,
+                        unit: unit.trimmingCharacters(in: .whitespaces).isEmpty ? "袋" : unit.trimmingCharacters(in: .whitespaces),
+                        spec: spec.trimmingCharacters(in: .whitespaces),
+                        shelfLife: shelfLife.trimmingCharacters(in: .whitespaces),
+                        minQty: max(0, Double(minQtyText) ?? 0),
+                        note: note.trimmingCharacters(in: .whitespaces)
+                    )
+                    onSave(updated)
+                    dismiss()
+                }
+                .fontWeight(.semibold)
+                .disabled(!canSave)
+            }
+        ) {
+            Section {
+                TextField("物料名称 *", text: $name)
+                Picker("分类", selection: $category) {
+                    ForEach(displayCategories, id: \.self) { cat in
+                        Text(cat).tag(cat)
+                    }
+                }
+                TextField("单位（如：袋/瓶/盒）", text: $unit)
+                TextField("规格（选填）", text: $spec)
+                TextField("保质期（选填）", text: $shelfLife)
+                HStack {
+                    Text("建议预警值")
+                    Spacer()
+                    TextField("3", text: $minQtyText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                }
+                TextField("备注（选填）", text: $note)
+            }
+            .insetGroupedRow()
+        }
     }
 }
 

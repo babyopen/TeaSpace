@@ -79,7 +79,7 @@ function openCloudMemberPermissionsModal(userId) {
   form.dataset.editId = member.userId;
   form.dataset.memberRole = member.role || 'viewer';
   form.dataset.storeId = member.storeId || member.scopeId || getCurrentCloudStoreId();
-  title.textContent = `权限设置 · ${member.displayName || member.username}`;
+  title.textContent = '配置成员权限';
 
   const renderGroup = (groupKey, groupTitle) => {
     const items = visiblePerms.filter((p) => p.group === groupKey);
@@ -213,20 +213,20 @@ function openCloudSyncModal(initialTab) {
         <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0" style="color: var(--accent-deep);">品牌 v${brandRev} · 门店 v${storeRev}</span>
       </div>
       ${cfg.lastSyncAt ? `<p class="text-[11.5px]" style="color: var(--muted);">最近同步：${escapeHtml(cfg.lastSyncAt)}</p>` : ''}
-      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? (() => { const details = loadCloudConflictDetails(); const lines = cloudConflictSummaryLines(details); return `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: #C81E1E;">检测到 ${details.length > 0 ? details.length : ''} 条记录并发冲突：请选择保留哪一端的数据（建议先导出 JSON 备份）。</p>${lines.length > 0 ? `<div class="text-[11.5px] leading-relaxed" style="color: var(--muted);">${lines.map((l) => escapeHtml(l)).join('<br>')}${details.length > lines.length ? `<br>· 其余 ${details.length - lines.length} 条略` : ''}</div>` : ''}<div class="grid grid-cols-3 gap-2"><button type="button" data-action="cloud-conflict-cancel" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">取消</button><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: #DC2626;">强制覆盖云端</button></div></div>`; })() : ''}
-      ${canPush && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
-      ${!canPush ? `<p class="text-[11.5px] font-semibold" style="color: #B45309;">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
+      ${canPush && cfg.pendingPush && cfg.conflictVersion > 0 ? (() => { const details = loadCloudConflictDetails(); const lines = cloudConflictSummaryLines(details); return `<div class="space-y-2 pt-1"><p class="text-[11.5px] font-semibold" style="color: var(--danger);">检测到 ${details.length > 0 ? details.length : ''} 条记录并发冲突：请选择保留哪一端的数据（建议先导出 JSON 备份）。</p>${lines.length > 0 ? `<div class="text-[11.5px] leading-relaxed" style="color: var(--muted);">${lines.map((l) => escapeHtml(l)).join('<br>')}${details.length > lines.length ? `<br>· 其余 ${details.length - lines.length} 条略` : ''}</div>` : ''}<div class="grid grid-cols-3 gap-2"><button type="button" data-action="cloud-conflict-cancel" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">取消</button><button type="button" data-action="cloud-resolve-remote" class="btn-tap glass-chip py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">采用云端数据</button><button type="button" data-action="cloud-resolve-local" class="btn-tap py-1.5 rounded-full text-[12px] font-semibold text-white" style="background: var(--danger);">强制覆盖云端</button></div></div>`; })() : ''}
+      ${canPush && cfg.pendingPush && !(cfg.conflictVersion > 0) ? `<p class="text-[11.5px] font-semibold" style="color: var(--warning);">有本地改动尚未同步到云端${cfg.lastPushError ? `（${escapeHtml(cfg.lastPushError)}）` : ''}。</p>` : ''}
+      ${!canPush ? `<p class="text-[11.5px] font-semibold" style="color: var(--warning);">当前账号为只读权限：可查看与拉取最新门店数据，无法修改或推送。</p>` : ''}
     </div>
 
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
 
     <div class="grid ${canPush ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
       <button type="button" data-action="cloud-pull" class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5" style="color: var(--accent-deep);">
-        <i data-lucide="cloud-download" class="w-4 h-4"></i> 拉取最新数据
+        <i data-lucide="cloud-download" class="w-4 h-4"></i> 拉取云端增量
       </button>
       ${canPush ? `
         <button type="button" data-action="cloud-push" class="btn-tap glass-pill-btn py-2.5 rounded-full text-[13px] font-semibold text-white inline-flex items-center justify-center gap-1.5">
-          <i data-lucide="cloud-upload" class="w-4 h-4"></i> ${cfg.pendingPush ? '立即补传' : '推送当前数据'}
+          <i data-lucide="cloud-upload" class="w-4 h-4"></i> 推送本地变更
         </button>
       ` : ''}
     </div>
@@ -234,7 +234,7 @@ function openCloudSyncModal(initialTab) {
     ${canPush ? `
       <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
         <div>
-          <p class="text-[13.5px] font-semibold">自动同步到云端</p>
+          <p class="text-[13.5px] font-semibold">自动推送（2 秒防抖）</p>
           <p class="text-[11px]" style="color: var(--muted);">修改有权限的数据后自动推送</p>
         </div>
         <button type="button" role="switch" aria-checked="${cfg.autoSync ? 'true' : 'false'}" data-action="cloud-toggle-auto-sync" class="ios-switch ${cfg.autoSync ? 'is-on' : ''}">
@@ -264,7 +264,7 @@ function openCloudCreateMemberModal() {
   const stores = cloudUsableStores();
   form.dataset.mode = 'cloud-create-member';
   delete form.dataset.editId;
-  title.textContent = '新增门店账号';
+  title.textContent = '新增成员';
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     <div>
@@ -498,7 +498,7 @@ function openCloudDeletedStoresModal() {
   showModal();
   cloudListDeletedStores().then((res) => {
     if (!res.ok) {
-      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: #C81E1E;">${escapeHtml(res.error || '读取失败')}</p>
+      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: var(--danger);">${escapeHtml(res.error || '读取失败')}</p>
         <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>`;
       return;
     }
@@ -586,12 +586,12 @@ function openCloudAuditLogsModal(offset = 0) {
   cloudListAuditLogs(offset, 50).then((res) => {
     const prevHtml = offset > 0 ? (document.getElementById('cloud-audit-list') || {}).innerHTML || '' : '';
     if (!res.ok) {
-      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: #C81E1E;">${escapeHtml(res.error || '读取失败')}</p>
+      form.innerHTML = `<p class="text-[12.5px] text-center py-3" style="color: var(--danger);">${escapeHtml(res.error || '读取失败')}</p>
         <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>`;
       return;
     }
     form.innerHTML = `
-      ${res.auditUnavailable ? '<p class="text-[12px]" style="color: #B45309;">审计集合尚未创建（部署需建 audit_logs 集合+索引），暂无记录。</p>' : ''}
+      ${res.auditUnavailable ? '<p class="text-[12px]" style="color: var(--warning);">审计集合尚未创建（部署需建 audit_logs 集合+索引），暂无记录。</p>' : ''}
       <div id="cloud-audit-list" class="variant-editor-card space-y-0">${prevHtml}${renderCloudAuditLogsHtml(res.logs)}</div>
       ${res.hasMore ? `<button type="button" data-action="cloud-audit-more" data-offset="${offset + 50}" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">加载更多</button>` : ''}
       <button type="button" data-action="edit-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold">返回</button>
@@ -606,7 +606,7 @@ function openCloudChangePasswordModal() {
   if (!title || !form) return;
   form.dataset.mode = 'cloud-change-password';
   delete form.dataset.editId;
-  title.textContent = '修改登录密码';
+  title.textContent = '修改密码';
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     <div>
@@ -635,7 +635,7 @@ function openCloudBindEmailModal() {
   const currentEmail = (user.emailVerified && user.email) ? user.email : '';
   form.dataset.mode = 'cloud-bind-email';
   delete form.dataset.editId;
-  title.textContent = currentEmail ? '更换绑定邮箱' : '绑定邮箱';
+  title.textContent = currentEmail ? '更换邮箱' : '绑定邮箱';
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     ${currentEmail ? `<p class="text-[12px]" style="color: var(--muted);">当前已绑定：${escapeHtml(currentEmail)}</p>` : `<p class="text-[12px]" style="color: var(--muted);">绑定后可用于邮箱验证码登录及找回密码。</p>`}
@@ -691,10 +691,10 @@ function openCloudTransferBrandOwnerModal() {
   const candidates = (__cloudCachedMembers || []).filter(m => m && m.userId !== selfId && !m.isBrandOwner && m.active !== false && m.accountActive !== false && m.membershipActive !== false);
   form.dataset.mode = 'cloud-transfer-owner';
   delete form.dataset.editId;
-  title.textContent = '转移品牌总账号';
+  title.textContent = '转移总账号';
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
-    <p class="text-[12px] leading-relaxed" style="color: #B45309;">转移后对方将成为品牌总账号（拥有全部门店与配方管理权限），你的账号将降级为当前门店店长。请谨慎操作。</p>
+    <p class="text-[12px] leading-relaxed" style="color: var(--warning);">转移后对方将成为品牌总账号（拥有全部门店与配方管理权限），你的账号将降级为当前门店店长。请谨慎操作。</p>
     ${candidates.length === 0
       ? `<p class="text-[12.5px] text-center py-3" style="color: var(--muted);">暂无可转移的启用成员，请先在成员列表新增账号或点击刷新。</p>`
       : `<div>
@@ -714,7 +714,7 @@ function openCloudTransferBrandOwnerModal() {
         </div>`}
     <div class="grid ${candidates.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
       <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
-      ${candidates.length > 0 ? `<button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: #DC2626;">确认转移</button>` : ''}
+      ${candidates.length > 0 ? `<button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: var(--danger);">确认转移</button>` : ''}
     </div>
   `;
   showModal();
@@ -733,7 +733,7 @@ function openCloudDeleteAccountModal() {
   form.innerHTML = `
     <div id="cloud-status-box" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     ${isBrandOwner ? `
-      <div class="variant-editor-card space-y-1.5 text-[12px] leading-relaxed" style="color: #C81E1E;">
+      <div class="variant-editor-card space-y-1.5 text-[12px] leading-relaxed" style="color: var(--danger);">
         <p class="font-semibold">当前账号为品牌总账号</p>
         <p>如仅想退出品牌管理，请先「转移品牌总账号」。若继续注销并解散品牌，将永久删除品牌、全部门店、业务数据及关联成员账号，且无法恢复。</p>
       </div>
@@ -755,7 +755,7 @@ function openCloudDeleteAccountModal() {
     </div>
     <div class="grid grid-cols-2 gap-2.5">
       <button type="button" data-action="edit-account" class="btn-tap glass-chip py-2.5 rounded-full text-[13.5px] font-semibold">返回</button>
-      <button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: #DC2626;">${isBrandOwner ? '确认解散并注销' : '确认注销'}</button>
+      <button type="submit" class="btn-tap py-2.5 rounded-full text-[13.5px] font-bold text-white" style="background: var(--danger);">${isBrandOwner ? '确认解散并注销' : '确认注销'}</button>
     </div>
   `;
   showModal();
@@ -865,7 +865,7 @@ function renderAuthGate() {
         <button type="button" data-gate-action="tab" data-tab="register" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${isReg ? 'glass-pill-btn text-white' : ''}" ${!isReg ? 'style="color: var(--muted);"' : ''}>创建门店</button>
       </div>
 
-      <div id="auth-gate-error" class="hidden mb-3 px-3 py-2 rounded-2xl text-[12.5px] font-medium" style="color: #C81E1E; background: rgba(239, 68, 68, 0.12);"></div>
+      <div id="auth-gate-error" class="hidden mb-3 px-3 py-2 rounded-2xl text-[12.5px] font-medium" style="color: var(--danger); background: rgba(239, 68, 68, 0.12);"></div>
 
       <form id="auth-gate-form" class="space-y-3">
         ${isReg ? `

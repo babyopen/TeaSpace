@@ -622,18 +622,27 @@ struct PrepSheetWrapper: View {
     @Environment(\.dismiss) private var dismiss
     var onBatchModeChange: ((Bool) -> Void)? = nil
     @State private var selectedDetent: PresentationDetent = .large
+    @State private var isBatchMode = false
 
     var body: some View {
         NavigationStack {
-            PrepView(onBatchModeChange: onBatchModeChange)
+            PrepView(onBatchModeChange: { active in
+                isBatchMode = active
+                onBatchModeChange?(active)
+            })
                 .navigationTitle("备料标准")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            dismiss()
+                    if !isBatchMode {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                dismiss()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.body.weight(.semibold))
+                            }
+                            .accessibilityLabel("返回")
                         }
-                        .fontWeight(.semibold)
                     }
                 }
         }

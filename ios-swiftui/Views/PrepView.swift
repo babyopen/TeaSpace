@@ -86,8 +86,7 @@ struct PrepView: View {
 
     /// 无搜索词时被本店隐藏过滤掉的总部备料数（底部提示行计数，与 Web 一致）
     private func computeHiddenBrandSopCount() -> Int {
-        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-              store.isCloudSignedIn, !store.canWriteBrandSop else { return 0 }
+        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return 0 }
         var count = 0
         for d in store.state.sopDocs where !d.isStoreOrigin && store.isBrandSopHidden(d.id) {
             count += 1
@@ -101,8 +100,7 @@ struct PrepView: View {
         let effectiveFilter = activeFilters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.sopDocs.filter { doc in
             if !isSearching {
-                if store.isCloudSignedIn && !store.canWriteBrandSop
-                    && !doc.isStoreOrigin && store.isBrandSopHidden(doc.id) { return false }
+                if !doc.isStoreOrigin && store.isBrandSopHidden(doc.id) { return false }
                 if effectiveFilter != "全部" && doc.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
             }
@@ -198,7 +196,19 @@ struct PrepView: View {
                                         } label: {
                                             Label("编辑备料", systemImage: "pencil")
                                         }
+                                    }
 
+                                    if store.canHideBrandSop && !doc.isStoreOrigin {
+                                        let isHidden = store.isBrandSopHidden(doc.id)
+                                        Button {
+                                            store.setBrandSopHidden(doc.id, hidden: !isHidden)
+                                            if !isHidden && expandedId == doc.id { expandedId = nil }
+                                        } label: {
+                                            Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
+                                        }
+                                    }
+
+                                    if doc.isStoreOrigin ? store.canWriteStoreSop : store.canWriteBrandSop {
                                         Divider()
 
                                         Button(role: .destructive) {
@@ -261,7 +271,7 @@ struct PrepView: View {
             onCancelBatch: { exitBatchMode() }
         ) {
             if !store.isCloudReadOnly {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         createKind = .prep
                         sharedCreateTitle = ""
@@ -272,23 +282,42 @@ struct PrepView: View {
                 }
             }
         }
-        .batchBottomToolbar(isActive: isBatchMode, items: [
-            BatchActionItem(
-                id: "move",
-                title: "移动",
-                isDisabled: selectedIds.isEmpty
-            ) {
-                showBatchMoveSheet = true
-            },
-            BatchActionItem(
-                id: "delete",
-                title: "删除",
-                isDestructive: true,
-                isDisabled: selectedIds.isEmpty
-            ) {
-                showBatchDeleteConfirm = true
+        .batchBottomToolbar(isActive: isBatchMode, items: {
+            let selectedBrandSops = store.state.sopDocs.filter { selectedIds.contains($0.id) && !$0.isStoreOrigin }
+            let allSelectedBrandHidden = !selectedBrandSops.isEmpty && selectedBrandSops.allSatisfy { store.isBrandSopHidden($0.id) }
+            var items: [BatchActionItem] = [
+                BatchActionItem(
+                    id: "move",
+                    title: "移动",
+                    isDisabled: selectedIds.isEmpty
+                ) {
+                    showBatchMoveSheet = true
+                }
+            ]
+            if store.canHideBrandSop {
+                items.append(
+                    BatchActionItem(
+                        id: "hide",
+                        title: allSelectedBrandHidden ? "恢复" : "隐藏",
+                        isDisabled: selectedBrandSops.isEmpty
+                    ) {
+                        store.batchSetSopHidden(ids: selectedIds, hidden: !allSelectedBrandHidden)
+                        exitBatchMode()
+                    }
+                )
             }
-        ])
+            items.append(
+                BatchActionItem(
+                    id: "delete",
+                    title: "删除",
+                    isDestructive: true,
+                    isDisabled: selectedIds.isEmpty
+                ) {
+                    showBatchDeleteConfirm = true
+                }
+            )
+            return items
+        }())
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
         .sheet(item: $editorTarget) { target in
             Group {
@@ -421,8 +450,8 @@ struct PrepView: View {
     private func prepHeaderBadges(_ doc: SopDoc) -> some View {
         HStack(spacing: 6) {
             CategoryBadge(text: doc.category)
-            if store.isCloudSignedIn {
-                OriginBadge(isStoreOrigin: doc.isStoreOrigin)
+            if store.isCloudSignedIn && doc.isStoreOrigin {
+                OriginBadge(isStoreOrigin: true)
             }
             if store.isCloudSignedIn && !doc.isStoreOrigin && store.isBrandSopHidden(doc.id) {
                 HiddenBrandBadge()
@@ -628,45 +657,6 @@ struct PrepView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    if store.canHideBrandSop && !doc.isStoreOrigin {
-                        let isHidden = store.isBrandSopHidden(doc.id)
-                        Button {
-                            store.setBrandSopHidden(doc.id, hidden: !isHidden)
-                            if !isHidden && expandedId == doc.id { expandedId = nil }
-                        } label: {
-                            Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if doc.isStoreOrigin ? store.canWriteStoreSop : store.canWriteBrandSop {
-                        Button {
-                            editorTarget = .edit(doc)
-                        } label: {
-                            Label("编辑", systemImage: "pencil")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            pendingDeleteDoc = doc
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.red)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
                 .padding(.top, 4)
         }

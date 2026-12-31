@@ -6,7 +6,7 @@
       const container = document.getElementById('view-expiry');
       if (state.batches.length === 0) {
         if (typeof exitBatchMode === 'function') exitBatchMode(false);
-        container.innerHTML = renderEmptyState('calendar-clock', '暂无效期记录', '点击右上角「记效期」添加。');
+        container.innerHTML = renderEmptyState('calendar-clock', '暂无匹配的效期记录', '点击右上角「+」记录新的开封/制作批次');
         return;
       }
 
@@ -33,15 +33,15 @@
         <div class="grid grid-cols-3 gap-2.5">
           <div class="card glass p-3.5 text-center">
             <p class="text-[11px] font-medium" style="color: var(--muted);">已过期</p>
-            <p class="text-[22px] font-bold mt-0.5 num-danger">${expiredCount}</p>
+            <p class="text-[22px] font-bold mt-1 num-tabular num-danger">${expiredCount}</p>
           </div>
           <div class="card glass p-3.5 text-center">
             <p class="text-[11px] font-medium" style="color: var(--muted);">临期 ≤${escapeHtml(formatWarnThreshold(warnMins))}</p>
-            <p class="text-[22px] font-bold mt-0.5 num-warning">${soonCount}</p>
+            <p class="text-[22px] font-bold mt-1 num-tabular num-warning">${soonCount}</p>
           </div>
           <div class="card glass p-3.5 text-center">
             <p class="text-[11px] font-medium" style="color: var(--muted);">正常</p>
-            <p class="text-[22px] font-bold mt-0.5 num-ok">${safeCount}</p>
+            <p class="text-[22px] font-bold mt-1 num-tabular num-ok">${safeCount}</p>
           </div>
         </div>
       `;
@@ -66,7 +66,7 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('expiry', visibleIds) : '';
 
       const listHtml = filteredBatches.length === 0
-        ? renderEmptyState('search-x', '没有找到匹配的效期批次', '换个关键词或筛选试试。')
+        ? renderEmptyState('search-x', '暂无匹配的效期记录', '点击右上角「+」记录新的开封/制作批次')
         : filteredBatches.map(b => {
         const info = getExpiryInfo(b, warnMins);
 
@@ -93,18 +93,18 @@
                 <h3 class="text-[15px] font-bold truncate">${escapeHtml(b.name)}</h3>
                 <p class="text-[12px] mt-0.5" style="color: var(--muted);">到期：${escapeHtml(info.displayExpiry)} · ${escapeHtml(b.storage)}</p>
               </div>
-              <span class="status-badge ${info.badgeCls} shrink-0 text-[11.5px] font-semibold px-2.5 py-1">${escapeHtml(info.badgeText)}</span>
+              <span class="status-badge ${info.badgeCls} shrink-0 text-[11.5px] font-semibold px-2.5 py-1 num-tabular">${escapeHtml(info.badgeText)}</span>
             </div>
             ${b.note ? `<p class="text-[12px] leading-relaxed relative z-10" style="color: var(--muted);">${escapeHtml(b.note)}</p>` : ''}
-            <div class="flex items-center justify-end gap-1.5 pt-2.5 border-t relative z-10" style="border-color: var(--divider);">
-              <button type="button" data-action="print-expiry" data-id="${escapeHtml(b.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-2.5 py-1.5 rounded-full" style="color: var(--accent-deep);">
+            <div class="flex items-center justify-end gap-2 pt-2.5 border-t relative z-10" style="border-color: var(--divider);">
+              <button type="button" data-action="print-expiry" data-id="${escapeHtml(b.id)}" class="btn-tap hit-44 glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-3 py-2 rounded-full" style="color: var(--muted);">
                 <i data-lucide="printer" class="w-3.5 h-3.5"></i> 打印
               </button>
-              <button type="button" data-action="edit-expiry" data-id="${escapeHtml(b.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-2.5 py-1.5 rounded-full" style="color: var(--accent-deep);">
+              <button type="button" data-action="edit-expiry" data-id="${escapeHtml(b.id)}" class="btn-tap hit-44 glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-3 py-2 rounded-full" style="color: var(--muted);">
                 <i data-lucide="pencil" class="w-3.5 h-3.5"></i> 编辑
               </button>
-              <button type="button" data-action="remove-batch" data-id="${escapeHtml(b.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--ink);">
-                <i data-lucide="check" class="w-3.5 h-3.5"></i> 已消耗/废弃
+              <button type="button" data-action="remove-batch" data-id="${escapeHtml(b.id)}" class="btn-tap hit-44 glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3.5 py-2 rounded-full" style="color: var(--accent-deep);">
+                <i data-lucide="check" class="w-3.5 h-3.5"></i> 已消耗
               </button>
             </div>
           </article>
@@ -309,7 +309,7 @@
           deleteAction: 'delete-expiry-modal',
           deleteId: isEdit ? batch.id : '',
           extraHtml: `<button type="button" data-action="save-and-print-expiry" class="btn-tap glass-chip inline-flex items-center justify-center gap-1.5 py-3 rounded-full text-[14px] font-bold" style="color: var(--accent-deep);"><i data-lucide="printer" class="w-4 h-4"></i> 打印</button>`,
-          submitText: isEdit ? '保存修改' : '保存记录'
+          submitText: isEdit ? '保存修改' : '保存'
         })}
       `;
       syncExpiryModeUI();
@@ -451,4 +451,22 @@
     function openEditExpiryModal(id) {
       const batch = state.batches.find(b => b.id === id);
       if (batch) openExpiryModal(batch);
+    }
+
+    // 效期状态 60 秒自动刷新：仅效期 Tab 可见且无弹窗 / 批量操作时重渲染，避免打断操作。
+    if (typeof window !== 'undefined' && !window.__expiryAutoRefreshTimer) {
+      window.__expiryAutoRefreshTimer = setInterval(() => {
+        const modalEl = document.getElementById('modal');
+        const confirmEl = document.getElementById('confirm-modal');
+        const shouldRefresh = typeof shouldAutoRefreshExpiry === 'function'
+          ? shouldAutoRefreshExpiry({
+            activeTab: typeof activeTab !== 'undefined' ? activeTab : '',
+            documentHidden: Boolean(document.hidden),
+            modalOpen: Boolean(modalEl && !modalEl.classList.contains('hidden')),
+            confirmOpen: Boolean(confirmEl && !confirmEl.classList.contains('hidden')),
+            batchActive: typeof isBatchActiveFor === 'function' && isBatchActiveFor('expiry')
+          })
+          : false;
+        if (shouldRefresh && typeof render === 'function') render();
+      }, 60000);
     }

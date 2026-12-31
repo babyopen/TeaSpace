@@ -47,6 +47,20 @@ struct InventoryView: View {
     @State private var fetchCatalogTotal = 0
     @State private var fetchCatalogNewCount = 0
     @State private var fetchCatalogSkipped = 0
+    @State private var showHiddenBrandItems = false
+
+    private var hiddenInventoryCount: Int {
+        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return 0 }
+        return store.state.inventory.filter { store.isInventoryHidden($0.id) }.count
+    }
+
+    private var selectedInventoryItems: [InventoryItem] {
+        store.state.inventory.filter { selectedIds.contains($0.id) }
+    }
+
+    private var batchAllHidden: Bool {
+        !selectedInventoryItems.isEmpty && selectedInventoryItems.allSatisfy { store.isInventoryHidden($0.id) }
+    }
 
     private var visibleItemIds: [String] {
         filteredItems.map(\.id)
@@ -129,6 +143,7 @@ struct InventoryView: View {
         let effectiveFilter = filters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.inventory.filter { item in
             if !isSearching {
+                if store.isInventoryHidden(item.id) { return false }
                 if effectiveFilter == "仅看缺货" && !item.isLowStock { return false }
                 if effectiveFilter != "全部" && effectiveFilter != "仅看缺货" && item.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
                 return true
@@ -334,6 +349,15 @@ struct InventoryView: View {
                                             Label("编辑原料", systemImage: "pencil")
                                         }
 
+                                        if store.canHideInventory {
+                                            let isHidden = store.isInventoryHidden(item.id)
+                                            Button {
+                                                store.setInventoryHidden(item.id, hidden: !isHidden)
+                                            } label: {
+                                                Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
+                                            }
+                                        }
+
                                         Divider()
 
                                         Button(role: .destructive) {
@@ -347,11 +371,31 @@ struct InventoryView: View {
                         }
                     }
                 }
+                if hiddenInventoryCount > 0 {
+                    Section {
+                        Button {
+                            showHiddenBrandItems = true
+                        } label: {
+                            Text("已隐藏 \(hiddenInventoryCount) 项原料，点击查看并恢复显示")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .multilineTextAlignment(.center)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(10)
             .contentMargins(.top, 4, for: .scrollContent)
             .customBackgroundIfNeeded(!store.state.settings.customBg.isEmpty)
+            .sheet(isPresented: $showHiddenBrandItems) {
+                HiddenBrandItemsSheet()
+                    .glassSheetStyle()
+                    .tint(AppTheme.brand(for: scheme))
+            }
             .searchableBatchToolbar(
                 isBatchMode: isBatchMode,
                 selectedCount: selectedIds.count,
@@ -410,23 +454,40 @@ struct InventoryView: View {
                     }
                 }
             }
-            .batchBottomToolbar(isActive: isBatchMode, items: [
-                BatchActionItem(
-                    id: "move",
-                    title: "移动",
-                    isDisabled: selectedIds.isEmpty
-                ) {
-                    showBatchMoveSheet = true
-                },
-                BatchActionItem(
-                    id: "delete",
-                    title: "删除",
-                    isDestructive: true,
-                    isDisabled: selectedIds.isEmpty
-                ) {
-                    showBatchDeleteConfirm = true
+            .batchBottomToolbar(isActive: isBatchMode, items: {
+                var items: [BatchActionItem] = [
+                    BatchActionItem(
+                        id: "move",
+                        title: "移动",
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchMoveSheet = true
+                    }
+                ]
+                if store.canHideInventory {
+                    items.append(
+                        BatchActionItem(
+                            id: "hide",
+                            title: batchAllHidden ? "恢复" : "隐藏",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            store.batchSetInventoryHidden(ids: selectedIds, hidden: !batchAllHidden)
+                            exitBatchMode()
+                        }
+                    )
                 }
-            ])
+                items.append(
+                    BatchActionItem(
+                        id: "delete",
+                        title: "删除",
+                        isDestructive: true,
+                        isDisabled: selectedIds.isEmpty
+                    ) {
+                        showBatchDeleteConfirm = true
+                    }
+                )
+                return items
+            }())
         }
         .task(id: store.activeStoreId) {
             savedStocktakeDraft = StocktakeDraft.load(storeId: store.activeStoreId)
@@ -556,6 +617,9 @@ struct InventoryView: View {
                     .lineLimit(1)
                 if item.isLowStock {
                     StatusBadge(text: "需补货", color: AppTheme.statusDanger(for: scheme))
+                }
+                if store.isInventoryHidden(item.id) {
+                    HiddenBrandBadge()
                 }
             }
             HStack(spacing: 6) {

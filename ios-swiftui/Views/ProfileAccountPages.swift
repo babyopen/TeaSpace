@@ -426,8 +426,9 @@ struct BrandAndStoresSettingsPage: View {
             }
 
             Section {
-                ForEach(store.cloudStores) { s in
+                ForEach(store.sortedCloudStores) { s in
                     let isCurrent = s.storeId == store.cloudStore?.storeId
+                    let isPrimary = store.isPrimaryCloudStore(s.storeId)
                     HStack(spacing: 12) {
                         Button {
                             guard !isCurrent, s.isActive, !s.isDeleted else { return }
@@ -448,6 +449,14 @@ struct BrandAndStoresSettingsPage: View {
                                     HStack(spacing: 6) {
                                         Text(s.name)
                                             .foregroundStyle(s.isActive ? .primary : .secondary)
+                                        if isPrimary {
+                                            Text("主")
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundStyle(.orange)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color.orange.opacity(0.16), in: Capsule())
+                                        }
                                         if isCurrent {
                                             Text("当前门店")
                                                 .font(.caption2.weight(.semibold))
@@ -481,7 +490,7 @@ struct BrandAndStoresSettingsPage: View {
                                         Label("修改门店名称", systemImage: "pencil")
                                     }
                                 }
-                                if store.isCloudBrandOwner {
+                                if store.isCloudBrandOwner && !isPrimary {
                                     Button(role: s.isActive ? .destructive : nil) {
                                         let nextStatus = s.isActive ? "archived" : "active"
                                         Task {
@@ -525,7 +534,7 @@ struct BrandAndStoresSettingsPage: View {
                     }
                 }
             } footer: {
-                Text("点击门店可切换当前门店；停用/删除当前门店后将自动落到其他可用门店。\(store.brandDataEditNotice)")
+                Text("「主」门店为总账号默认门店（不可停用或删除），其余门店共享总部数据；点击门店可切换当前门店。\(store.brandDataEditNotice)")
             }
             .insetGroupedRow()
 

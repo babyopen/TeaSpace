@@ -124,7 +124,7 @@
             }
             if (resultBox) {
               resultBox.classList.remove('hidden');
-              resultBox.style.color = '#C81E1E';
+              resultBox.style.color = 'var(--danger)';
               resultBox.textContent = `打印失败：${res.msg}`;
             }
             showToast(`打印失败：${res.msg}`);
@@ -142,7 +142,7 @@
         const showErr = (msg) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = '#C81E1E';
+            box.style.color = 'var(--danger)';
             box.textContent = msg;
           }
           showToast(msg, true);
@@ -201,7 +201,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '创建失败';
             }
             showToast(res.error || '创建失败', true);
@@ -219,7 +219,7 @@
         const showBoxErr = (msg) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = '#C81E1E';
+            box.style.color = 'var(--danger)';
             box.textContent = msg;
           }
           showToast(msg, true);
@@ -271,7 +271,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '修改失败';
             }
             showToast(res.error || '修改失败', true);
@@ -294,7 +294,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '绑定失败';
             }
             showToast(res.error || '绑定失败', true);
@@ -323,7 +323,7 @@
             if (submitBtn) submitBtn.disabled = false;
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '创建门店失败';
             }
             showToast(res.error || '创建门店失败', true);
@@ -359,7 +359,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '转移失败';
             }
             showToast(res.error || '转移失败', true);
@@ -405,7 +405,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '保存权限失败';
             }
             showToast(res.error || '保存权限失败', true);
@@ -458,7 +458,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '注销失败';
             }
             showToast(res.error || '注销失败', true);
