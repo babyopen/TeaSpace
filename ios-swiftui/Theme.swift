@@ -346,19 +346,6 @@ struct SoftActionPillModifier<S: Shape>: ViewModifier {
     }
 }
 
-struct ContentCardModifier: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    var cornerRadius: CGFloat = 16
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(AppTheme.surfaceCard(for: scheme))
-            )
-    }
-}
-
 struct FilterChipModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -437,10 +424,6 @@ extension View {
         modifier(ConditionalGlassPill(enabled: enabled))
     }
 
-    func contentCard(cornerRadius: CGFloat = 16) -> some View {
-        modifier(ContentCardModifier(cornerRadius: cornerRadius))
-    }
-
     func filterChip(selected: Bool) -> some View {
         modifier(FilterChipModifier(selected: selected))
     }
@@ -454,6 +437,14 @@ extension View {
     func adaptiveRowBackground(_ hasCustomBg: Bool) -> some View {
         listRowBackground(AdaptiveRowBackground(hasCustomBg: hasCustomBg))
     }
+}
+
+enum AppRadius {
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 10
+    static let lg: CGFloat = 12
+    static let card: CGFloat = 14
+    static let sheet: CGFloat = 22
 }
 
 enum AppMotion {
@@ -535,28 +526,6 @@ struct AdaptiveRowBackground: View {
                 .fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12).opacity(opacity) : Color.white.opacity(opacity))
         } else {
             AppTheme.surfaceCard(for: scheme)
-        }
-    }
-}
-
-struct AdaptiveSectionHeader: View {
-    @Environment(\.colorScheme) private var scheme
-    let title: String
-    let hasCustomBg: Bool
-
-    var body: some View {
-        if hasCustomBg {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.primary.opacity(0.88))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(
-                    scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.68),
-                    in: Capsule()
-                )
-        } else {
-            Text(title)
         }
     }
 }

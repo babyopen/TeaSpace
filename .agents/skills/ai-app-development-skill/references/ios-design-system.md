@@ -21,18 +21,11 @@
 - 统一 spacing、radius、typography、color、elevation/material tokens。
 - 内容优先，避免装饰性玻璃、渐变和阴影互相竞争。
 
-## 4. 组件命名建议
-- `AppTabBar` / `RootTabView`
-- `ScreenHeader`
-- `SearchField`
-- `PrimaryButton`
-- `EmptyStateView`
-- `ErrorStateView`
-- `LoadingView`
-- `SettingsRow`
-- `ContentCard`
-
-命名按项目现有约定调整，不要为了统一而破坏已有 API。
+## 4. 组件命名与复用约定
+- 以项目现有 `Components/` 与 `Theme.swift` 命名为准：`FilterBarView`、`ToolbarSearchField`、`searchableBatchToolbar`、`BatchCheckCircle`、`batchBottomToolbar`、`BatchMoveCategorySheet`、`GlassEditorSheet`、`HistoryRecordSheet`、`LabelPrintSheet`、`PillSelectorView`、`StatusBadge`、`AppRadius`。
+- 空状态优先复用系统原生 `ContentUnavailableView`，不再重复包一层 `EmptyStateView`。
+- 已清理零引用的 `ContentCardModifier` / `contentCard`，新代码不要重新引入同名空壳组件。
+- 命名按项目现有约定调整，不要为了统一而破坏已有 API。
 
 ## 5. iPad 适配
 - 使用可用宽度、size class 和布局容器进行适配。

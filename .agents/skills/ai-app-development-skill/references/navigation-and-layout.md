@@ -11,9 +11,9 @@
 | 场景 | iOS 常见选择 | Android 常见选择 |
 |---|---|---|
 | 顶级目的地 | Tab Bar / TabView | NavigationBar / Rail / Drawer |
-| 层级页面 | NavigationStack | Navigation Compose / NavHost |
+| 层级页面 | 二级页面用底部 Sheet（「完成」在右上角），三级页面在 Sheet 的 `NavigationStack` 内推入，不弹第二层 Sheet | Navigation Compose / NavHost |
 | iPad 多栏 | NavigationSplitView | Adaptive panes / list-detail |
-| 临时任务 | Sheet / Full-screen cover | ModalBottomSheet / Dialog |
+| 临时任务 | Sheet（统一加 `.glassSheetStyle()`） | ModalBottomSheet / Dialog |
 | 页面内切换 | Picker / Segmented control / Tabs | TabRow / Segmented-style control |
 
 以上是常见映射，不代表两平台组件行为完全相同。

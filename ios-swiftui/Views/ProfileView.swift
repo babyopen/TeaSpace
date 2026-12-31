@@ -1021,12 +1021,12 @@ private struct AppearanceSettingsView: View {
     @State private var pickedPhoto: PhotosPickerItem?
 
     private let accentPresets: [(hex: String, color: Color, label: String)] = [
-        (hex: "", color: Color(red: 0.000, green: 0.478, blue: 1.000), label: "默认蓝"),
-        (hex: "#C86D2D", color: Color(red: 0.784, green: 0.427, blue: 0.176), label: "琥珀橙"),
-        (hex: "#2F7D5B", color: Color(red: 0.184, green: 0.490, blue: 0.357), label: "茶韵青"),
-        (hex: "#C2416C", color: Color(red: 0.761, green: 0.255, blue: 0.424), label: "洛神粉"),
-        (hex: "#6D4CC2", color: Color(red: 0.427, green: 0.298, blue: 0.761), label: "香芋紫"),
-        (hex: "#4A433D", color: Color(red: 0.290, green: 0.263, blue: 0.239), label: "焙茶灰")
+        (hex: "", color: Color(hex: "#007AFF", scheme: .light) ?? .accentColor, label: "默认蓝"),
+        (hex: "#C86D2D", color: Color(hex: "#C86D2D", scheme: .light) ?? .orange, label: "琥珀橙"),
+        (hex: "#2F7D5B", color: Color(hex: "#2F7D5B", scheme: .light) ?? .green, label: "茶韵青"),
+        (hex: "#C2416C", color: Color(hex: "#C2416C", scheme: .light) ?? .pink, label: "洛神粉"),
+        (hex: "#6D4CC2", color: Color(hex: "#6D4CC2", scheme: .light) ?? .purple, label: "香芋紫"),
+        (hex: "#4A433D", color: Color(hex: "#4A433D", scheme: .light) ?? .gray, label: "焙茶灰")
     ]
 
     private var hasCustomBg: Bool {
