@@ -338,6 +338,7 @@ struct WebDAVSettingsSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 
     private func runTest() {
@@ -525,6 +526,7 @@ struct CloudCreateMemberSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -619,6 +621,7 @@ struct CloudMemberPermissionsSheet: View {
                 selectedPerms = ShopStore.effectivePermissionSet(role: member.role, overrides: member.permissionOverrides)
             }
         }
+        .glassSheetStyle()
     }
 
     private func binding(for key: String) -> Binding<Bool> {
@@ -715,6 +718,7 @@ struct CloudCreateStoreSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -815,6 +819,7 @@ struct CloudTransferBrandOwnerSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -913,6 +918,7 @@ struct CloudDeleteAccountSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -969,6 +975,7 @@ struct CloudChangePasswordSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -1050,6 +1057,7 @@ struct CloudBindEmailSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 
     private func submit() {
@@ -1159,6 +1167,7 @@ struct CloudAddMembershipSheet: View {
                 }
             }
         }
+        .glassSheetStyle()
     }
 }
 
@@ -1241,6 +1250,7 @@ struct CloudDeletedStoresSheet: View {
             }
             .task { await load() }
         }
+        .glassSheetStyle()
     }
 
     private func load() async {
@@ -1348,6 +1358,7 @@ struct CloudAuditLogsSheet: View {
             }
             .task { await reload() }
         }
+        .glassSheetStyle()
     }
 
     private func reload() async {
