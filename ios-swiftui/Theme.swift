@@ -68,10 +68,6 @@ enum AppTheme {
         Color(.secondarySystemGroupedBackground)
     }
 
-    static func surfaceTertiary(for scheme: ColorScheme) -> Color {
-        Color(.tertiarySystemGroupedBackground)
-    }
-
     static func statusDanger(for scheme: ColorScheme) -> Color {
         Color(.systemRed)
     }
@@ -567,11 +563,8 @@ struct InsetSheetContainer<Content: View, LeadingToolbar: View, DestinationModif
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    leadingToolbar()
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(doneTitle) {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
                         if let onDone {
                             onDone()
                         } else if isDirty {
@@ -579,8 +572,14 @@ struct InsetSheetContainer<Content: View, LeadingToolbar: View, DestinationModif
                         } else {
                             dismiss()
                         }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
                     }
-                    .fontWeight(.semibold)
+                    .accessibilityLabel("返回")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    leadingToolbar()
                 }
             }
             .confirmationDialog(

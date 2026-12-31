@@ -155,7 +155,7 @@
         ];
       } else if (activeTab === 'inventory' || activeTab === 'kb') {
         buttons = [
-          { action: 'batch-open-move', icon: 'folder-input', label: '移动分类', cls: 'is-accent' },
+          { action: 'batch-open-move', icon: 'folder-input', label: '移动', cls: 'is-accent' },
           { action: 'batch-delete', icon: 'trash-2', label: '删除', cls: 'is-danger' }
         ];
       } else if (activeTab === 'expiry') {
@@ -182,7 +182,7 @@
       const tabLabel = tab === 'recipes' ? '配方' : (tab === 'inventory' ? '原料' : '备料');
       form.dataset.mode = 'batch-move-category';
       delete form.dataset.editId;
-      title.textContent = `移动分类（${__batchState.selected.size} 项${tabLabel}）`;
+      title.textContent = `移动${tabLabel}分类`;
       const chipsHtml = cats.map(c => `
         <button type="button" data-action="batch-pick-cat-chip" data-cat="${escapeHtml(c)}" class="cup-size-pill btn-tap">${escapeHtml(c)}</button>
       `).join('');
@@ -194,7 +194,7 @@
           <label class="field-label">或输入自定义新分类（选填）</label>
           <input id="batch-pick-cat-custom" name="customCategory" type="text" placeholder="例如：季节限定" class="glass-input w-full" />
         </div>
-        <button id="batch-pick-cat-submit" type="submit" disabled style="opacity: 0.45;" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">确认移动</button>
+        <button id="batch-pick-cat-submit" type="submit" disabled style="opacity: 0.45;" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">移动(${__batchState.selected.size})</button>
       `;
       showModal();
       refreshIcons();
@@ -264,15 +264,16 @@
       let hiddenCount = 0;
       ids.forEach(id => { if (!visibleSet.has(id)) hiddenCount += 1; });
       const hiddenHint = hiddenCount > 0 ? `（其中 ${hiddenCount} 项不在当前筛选结果中）` : '';
-      const tabLabel = tab === 'recipes' ? '款配方' : (tab === 'inventory' ? '项原料' : (tab === 'kb' ? '项备料' : '条效期记录'));
-      const titleText = tab === 'expiry' ? '批量移除效期批次' : '批量删除';
+      const tabLabel = tab === 'recipes' ? '个配方' : (tab === 'inventory' ? '项原料' : (tab === 'kb' ? '项备料' : '个效期批次'));
+      const titleText = tab === 'expiry' ? '批量核销效期批次'
+        : (tab === 'recipes' ? '批量删除配方' : (tab === 'inventory' ? '批量删除原料' : '批量删除备料'));
       const msgText = tab === 'expiry'
-        ? `确认选中的 ${count} 条效期批次已消耗或废弃并移除吗？${hiddenHint}`
-        : `确定删除选中的 ${count} ${tabLabel}吗？${hiddenHint}删除后无法恢复。`;
+        ? `确定将选中的 ${count} 个效期批次标记为已消耗并移除吗？${hiddenHint}`
+        : `确定删除选中的 ${count} ${tabLabel}吗？${hiddenHint}删除后将无法恢复。`;
       openConfirmDialog({
         title: titleText,
         message: msgText,
-        confirmText: tab === 'expiry' ? '移除' : '删除',
+        confirmText: tab === 'expiry' ? `已消耗(${count})` : `删除(${count})`,
         icon: tab === 'expiry' ? 'check-circle-2' : 'trash-2',
         onConfirm: () => {
           if (tab === 'recipes') {
@@ -291,7 +292,7 @@
           saveState();
           exitBatchMode(false);
           render();
-          showToast(tab === 'expiry' ? `已移除 ${count} 条效期记录` : `已删除 ${count} ${tabLabel}`);
+          showToast(tab === 'expiry' ? `已核销 ${count} 个效期批次` : `已删除 ${count} ${tabLabel}`);
         }
       });
     }
@@ -299,11 +300,15 @@
     async function runBatchExpiryPrint() {
       if (__batchPrinting || !isBatchActiveFor('expiry') || __batchState.selected.size === 0) return;
       const cfg = getPrinterSettings();
-      if (!cfg || !cfg.sn) {
-        showToast('请先绑定飞鹅打印机');
+      const printerReady = typeof isPrinterPrintReady === 'function'
+        ? isPrinterPrintReady(cfg, typeof isCloudSignedIn === 'function' && isCloudSignedIn())
+        : Boolean(cfg && cfg.sn);
+      if (!printerReady) {
+        showToast(cfg && cfg.sn ? '请先登录门店账号通过云端使用打印机，或填写应急直连 USER / UKEY' : '尚未配置飞鹅云打印机，请先绑定打印机 SN', true);
         openPrinterSettingsModal();
         return;
       }
+      const copies = Math.max(1, Math.min(20, Number(cfg.copies) || 1));
       const targets = state.batches.filter(b => __batchState.selected.has(b.id));
       if (targets.length === 0) return;
       __batchPrinting = true;
@@ -313,7 +318,7 @@
         showToast(`正在逐条打印 ${targets.length} 条标签…`);
         for (let i = 0; i < targets.length; i += 1) {
           try {
-            const res = await printExpiryLabel(targets[i], cfg, 1);
+            const res = await printExpiryLabel(targets[i], cfg, copies);
             if (res && res.ok) okCount++;
             else failCount++;
           } catch (err) {
@@ -528,7 +533,7 @@
       applyTheme();
       const isStocktakeActive = activeTab === 'inventory' && Boolean(__stocktakeState);
       if (typeof syncStocktakeChrome === 'function') syncStocktakeChrome(isStocktakeActive);
-      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai' || isStocktakeActive);
+      document.getElementById('search-filter-area').classList.toggle('hidden', activeTab === 'profile' || activeTab === 'ai' || isStocktakeActive || isBatchActiveFor(activeTab));
       document.getElementById('view-recipes').classList.toggle('hidden', activeTab !== 'recipes');
       document.getElementById('view-inventory').classList.toggle('hidden', activeTab !== 'inventory');
       document.getElementById('view-expiry').classList.toggle('hidden', activeTab !== 'expiry');

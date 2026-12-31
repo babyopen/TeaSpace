@@ -12,6 +12,7 @@
       --bg-base: #F2F2F7;
       --surface-card: #FFFFFF;
       --surface-elevated: rgba(255, 255, 255, 0.86);
+      --glass-strong-bg: rgba(255, 255, 255, 0.78);
       --ink: #1C1C1E;
       --muted: rgba(60, 60, 67, 0.60);
       --accent: #007AFF;
@@ -25,6 +26,8 @@
       --danger: #FF3B30;
       --warning: #FF9500;
       --success: #34C759;
+      --info: #007AFF;
+      --pink: #FF2D55;
       /* 字号阶梯（对齐 iOS Dynamic Type 默认档） */
       --fs-caption: 12px;
       --fs-footnote: 13px;
@@ -53,9 +56,12 @@
       --divider: rgba(84, 84, 88, 0.55);
       --surface-card: #1C1C1E;
       --surface-elevated: rgba(28, 28, 30, 0.86);
+      --glass-strong-bg: rgba(44, 44, 46, 0.72);
       --danger: #FF453A;
       --warning: #FF9F0A;
       --success: #30D158;
+      --info: #0A84FF;
+      --pink: #FF375F;
     }
 }
 
@@ -73,7 +79,10 @@ html[data-theme="dark"] {
       --divider: rgba(84, 84, 88, 0.55);
       --surface-card: #1C1C1E;
       --surface-elevated: rgba(28, 28, 30, 0.86);
+      --glass-strong-bg: rgba(44, 44, 46, 0.72);
       --danger: #FF453A;
       --warning: #FF9F0A;
       --success: #30D158;
+      --info: #0A84FF;
+      --pink: #FF375F;
     }

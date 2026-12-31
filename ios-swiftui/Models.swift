@@ -613,6 +613,7 @@ struct AppSettings: Codable, Equatable {
     var stepSnippets: [String]
     var hiddenBrandRecipeIds: [String]?
     var hiddenBrandSopIds: [String]?
+    var hiddenInventoryIds: [String]?
     var printer: PrinterSettings
     var ai: AISettings
 
@@ -631,6 +632,7 @@ struct AppSettings: Codable, Equatable {
         stepSnippets: [String] = ShopState.defaultStepSnippets,
         hiddenBrandRecipeIds: [String]? = nil,
         hiddenBrandSopIds: [String]? = nil,
+        hiddenInventoryIds: [String]? = nil,
         printer: PrinterSettings = PrinterSettings(),
         ai: AISettings = AISettings()
     ) {
@@ -648,6 +650,7 @@ struct AppSettings: Codable, Equatable {
         self.stepSnippets = stepSnippets
         self.hiddenBrandRecipeIds = hiddenBrandRecipeIds
         self.hiddenBrandSopIds = hiddenBrandSopIds
+        self.hiddenInventoryIds = hiddenInventoryIds
         self.printer = printer
         self.ai = ai
     }
@@ -655,7 +658,7 @@ struct AppSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case expiryWarningMinutes, expiryWarningDays, ambientAnim, themeMode, accentColor
         case customBg, customBgCleared, recipeCategories, inventoryCategories, prepCategories
-        case ingredientSnippets, stepSnippets, hiddenBrandRecipeIds, hiddenBrandSopIds, printer, ai
+        case ingredientSnippets, stepSnippets, hiddenBrandRecipeIds, hiddenBrandSopIds, hiddenInventoryIds, printer, ai
     }
 
     init(from decoder: Decoder) throws {
@@ -677,6 +680,7 @@ struct AppSettings: Codable, Equatable {
         stepSnippets = try c.decodeIfPresent([String].self, forKey: .stepSnippets) ?? ShopState.defaultStepSnippets
         hiddenBrandRecipeIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrandRecipeIds)
         hiddenBrandSopIds = try c.decodeIfPresent([String].self, forKey: .hiddenBrandSopIds)
+        hiddenInventoryIds = try c.decodeIfPresent([String].self, forKey: .hiddenInventoryIds)
         printer = try c.decodeIfPresent(PrinterSettings.self, forKey: .printer) ?? PrinterSettings()
         ai = try c.decodeIfPresent(AISettings.self, forKey: .ai) ?? AISettings()
     }

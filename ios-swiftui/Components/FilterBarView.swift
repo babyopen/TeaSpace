@@ -68,7 +68,7 @@ struct ToolbarSearchField: View {
 }
 
 /// 四个主页面共用的原生导航栏（搜索框占标题位，多选态切为已选计数与全选/取消）
-struct SearchableBatchToolbarModifier<Trailing: ToolbarContent>: ViewModifier {
+struct SearchableBatchToolbarModifier<Leading: ToolbarContent, Trailing: ToolbarContent>: ViewModifier {
     let isBatchMode: Bool
     let selectedCount: Int
     var hiddenSelectedCount: Int = 0
@@ -79,6 +79,7 @@ struct SearchableBatchToolbarModifier<Trailing: ToolbarContent>: ViewModifier {
     @Binding var searchText: String
     let onToggleSelectAll: () -> Void
     let onCancelBatch: () -> Void
+    let leading: (() -> Leading)?
     @ToolbarContentBuilder let trailing: () -> Trailing
 
     func body(content: Content) -> some View {
@@ -96,6 +97,9 @@ struct SearchableBatchToolbarModifier<Trailing: ToolbarContent>: ViewModifier {
                             .disabled(isBusy)
                     }
                 } else {
+                    if let leading {
+                        leading()
+                    }
                     ToolbarItem(placement: .principal) {
                         ToolbarSearchField(prompt: searchPrompt, text: $searchText)
                     }
@@ -116,7 +120,7 @@ struct SearchableBatchToolbarModifier<Trailing: ToolbarContent>: ViewModifier {
 }
 
 extension View {
-    func searchableBatchToolbar<Trailing: ToolbarContent>(
+    func searchableBatchToolbar<Leading: ToolbarContent, Trailing: ToolbarContent>(
         isBatchMode: Bool,
         selectedCount: Int,
         hiddenSelectedCount: Int = 0,
@@ -127,6 +131,7 @@ extension View {
         searchText: Binding<String>,
         onToggleSelectAll: @escaping () -> Void,
         onCancelBatch: @escaping () -> Void,
+        @ToolbarContentBuilder leading: @escaping () -> Leading,
         @ToolbarContentBuilder trailing: @escaping () -> Trailing
     ) -> some View {
         modifier(
@@ -141,7 +146,131 @@ extension View {
                 searchText: searchText,
                 onToggleSelectAll: onToggleSelectAll,
                 onCancelBatch: onCancelBatch,
+                leading: leading,
                 trailing: trailing
+            )
+        )
+    }
+
+    func searchableBatchToolbar<Trailing: ToolbarContent>(
+        isBatchMode: Bool,
+        selectedCount: Int,
+        hiddenSelectedCount: Int = 0,
+        allVisibleSelected: Bool,
+        hasVisibleItems: Bool,
+        isBusy: Bool = false,
+        searchPrompt: String,
+        searchText: Binding<String>,
+        onToggleSelectAll: @escaping () -> Void,
+        onCancelBatch: @escaping () -> Void,
+        @ToolbarContentBuilder trailing: @escaping () -> Trailing
+    ) -> some View {
+        modifier(
+            SearchableBatchToolbarModifier<ToolbarItem<Void, EmptyView>, Trailing>(
+                isBatchMode: isBatchMode,
+                selectedCount: selectedCount,
+                hiddenSelectedCount: hiddenSelectedCount,
+                allVisibleSelected: allVisibleSelected,
+                hasVisibleItems: hasVisibleItems,
+                isBusy: isBusy,
+                searchPrompt: searchPrompt,
+                searchText: searchText,
+                onToggleSelectAll: onToggleSelectAll,
+                onCancelBatch: onCancelBatch,
+                leading: nil,
+                trailing: trailing
+            )
+        )
+    }
+}
+
+// MARK: - 通用左边缘右滑返回手势（跟手位移 + 阻尼回弹）
+
+struct EdgeSwipeBackModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let edgeWidth: CGFloat
+    let threshold: CGFloat
+    var dragProgress: Binding<CGFloat>? = nil
+    let onDismiss: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var viewWidth: CGFloat = 420
+    @State private var isTrackingEdge = false
+    @State private var isDismissing = false
+    @State private var hapticTick = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                if newWidth > 0 {
+                    viewWidth = newWidth
+                }
+            }
+            .offset(x: reduceMotion ? 0 : dragOffset)
+            .shadow(color: dragOffset > 0 ? .black.opacity(0.18) : .clear, radius: 14, x: -6, y: 0)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard !isDismissing else { return }
+                        if !isTrackingEdge {
+                            guard value.startLocation.x <= edgeWidth else { return }
+                            let dx = value.translation.width
+                            let dy = abs(value.translation.height)
+                            guard dx > 0, dx > dy * 1.15 else { return }
+                            isTrackingEdge = true
+                        }
+                        let next = max(0, value.translation.width)
+                        dragOffset = next
+                        dragProgress?.wrappedValue = min(1, next / max(viewWidth, 1))
+                    }
+                    .onEnded { value in
+                        guard isTrackingEdge, !isDismissing else { return }
+                        isTrackingEdge = false
+                        let dx = value.translation.width
+                        let predictedDx = value.predictedEndTranslation.width
+                        let shouldDismiss = dx >= threshold || predictedDx >= threshold * 2.1
+
+                        if shouldDismiss {
+                            isDismissing = true
+                            hapticTick += 1
+                            withAnimation(AppMotion.spring(response: 0.24, dampingFraction: 0.92, reduceMotion: reduceMotion)) {
+                                dragOffset = reduceMotion ? 0 : max(viewWidth, 360)
+                                dragProgress?.wrappedValue = 1
+                            }
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: reduceMotion ? 0 : 180_000_000)
+                                onDismiss()
+                                dragOffset = 0
+                                isDismissing = false
+                            }
+                        } else {
+                            withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.86, reduceMotion: reduceMotion)) {
+                                dragOffset = 0
+                                dragProgress?.wrappedValue = 0
+                            }
+                        }
+                    }
+            )
+            .sensoryFeedback(.impact(weight: .light), trigger: hapticTick)
+    }
+}
+
+extension View {
+    /// 通用左边缘右滑返回（带跟手位移、左侧阴影、视差进度回传与回弹；避免与页面内横向滚动冲突）
+    func edgeSwipeBack(
+        edgeWidth: CGFloat = 32,
+        threshold: CGFloat = 95,
+        dragProgress: Binding<CGFloat>? = nil,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        modifier(
+            EdgeSwipeBackModifier(
+                edgeWidth: edgeWidth,
+                threshold: threshold,
+                dragProgress: dragProgress,
+                onDismiss: onDismiss
             )
         )
     }

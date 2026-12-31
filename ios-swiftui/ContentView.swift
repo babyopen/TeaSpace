@@ -42,6 +42,9 @@ struct ContentView: View {
     @State private var visitedTabs: Set<MainTab> = [.recipes]
     @State private var dragX: CGFloat? = nil
     @State private var showPrep = false
+    @State private var showAI = false
+    @State private var aiDragProgress: CGFloat = 0
+    @State private var containerWidth: CGFloat = 393
 
     @State private var recipeSearch = ""
     @State private var recipeFilter = "全部"
@@ -123,8 +126,27 @@ struct ContentView: View {
         }
     }
 
+    private func openAI() {
+        aiDragProgress = 0
+        withAnimation(AppMotion.spring(response: 0.30, dampingFraction: 0.88, reduceMotion: reduceMotion)) {
+            showAI = true
+        }
+    }
+
     private func returnFromAI() {
-        withAnimation(AppMotion.spring(response: 0.30, dampingFraction: 0.84, reduceMotion: reduceMotion)) {
+        withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.90, reduceMotion: reduceMotion)) {
+            showAI = false
+            aiDragProgress = 0
+            selectedTab = lastMainTab
+        }
+    }
+
+    private func finishSwipeReturnFromAI() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showAI = false
+            aiDragProgress = 0
             selectedTab = lastMainTab
         }
     }
@@ -147,33 +169,87 @@ struct ContentView: View {
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     private var nativeLiquidGlassTabView: some View {
-        TabView(selection: $selectedTab) {
-            Tab(MainTab.recipes.title, systemImage: MainTab.recipes.systemImage, value: MainTab.recipes) {
-                RecipesView(showPrep: $showPrep, searchText: $recipeSearch, selectedFilter: $recipeFilter)
+        let tabSelection = Binding<MainTab>(
+            get: { selectedTab == .ai ? lastMainTab : selectedTab },
+            set: { newValue in
+                if newValue == .ai {
+                    openAI()
+                } else {
+                    selectedTab = newValue
+                    lastMainTab = newValue
+                    if !visitedTabs.contains(newValue) {
+                        visitedTabs.insert(newValue)
+                    }
+                }
             }
+        )
+        let parallaxOffset = reduceMotion ? 0 : max(0, (1 - aiDragProgress) * containerWidth * 0.24)
 
-            Tab(MainTab.inventory.title, systemImage: MainTab.inventory.systemImage, value: MainTab.inventory) {
-                InventoryView(searchText: $inventorySearch, selectedFilter: $inventoryFilter)
+        return ZStack {
+            TabView(selection: tabSelection) {
+                Tab(MainTab.recipes.title, systemImage: MainTab.recipes.systemImage, value: MainTab.recipes) {
+                    RecipesView(showPrep: $showPrep, searchText: $recipeSearch, selectedFilter: $recipeFilter)
+                }
+
+                Tab(MainTab.inventory.title, systemImage: MainTab.inventory.systemImage, value: MainTab.inventory) {
+                    InventoryView(searchText: $inventorySearch, selectedFilter: $inventoryFilter)
+                }
+                .badge(store.lowStockCount)
+
+                Tab(MainTab.expiry.title, systemImage: MainTab.expiry.systemImage, value: MainTab.expiry) {
+                    ExpiryView(searchText: $expirySearch, selectedFilter: $expiryFilter)
+                }
+                .badge(store.expiryAlertCount)
+
+                Tab(MainTab.profile.title, systemImage: MainTab.profile.systemImage, value: MainTab.profile) {
+                    ProfileView()
+                }
+
+                Tab(value: MainTab.ai, role: aiTabRole) {
+                    Color.clear
+                } label: {
+                    Label(MainTab.ai.title, systemImage: MainTab.ai.systemImage)
+                }
             }
-            .badge(store.lowStockCount)
+            .tint(AppTheme.brand(for: scheme))
+            .tabBarMinimizeBehavior(.never)
+            .offset(x: showAI ? -parallaxOffset : 0)
+            .allowsHitTesting(!showAI)
+            .accessibilityHidden(showAI)
 
-            Tab(MainTab.expiry.title, systemImage: MainTab.expiry.systemImage, value: MainTab.expiry) {
-                ExpiryView(searchText: $expirySearch, selectedFilter: $expiryFilter)
-            }
-            .badge(store.expiryAlertCount)
+            if showAI {
+                Color.black
+                    .opacity(0.24 * (1 - aiDragProgress))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .zIndex(9)
 
-            Tab(MainTab.profile.title, systemImage: MainTab.profile.systemImage, value: MainTab.profile) {
-                ProfileView()
-            }
-
-            Tab(value: MainTab.ai, role: .search) {
-                AIAssistantView(returnTab: lastMainTab, onReturn: returnFromAI)
-            } label: {
-                Label(MainTab.ai.title, systemImage: MainTab.ai.systemImage)
+                AIAssistantView(
+                    returnTab: lastMainTab,
+                    swipeProgress: $aiDragProgress,
+                    onSwipeReturn: finishSwipeReturnFromAI,
+                    onReturn: returnFromAI
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                .zIndex(10)
             }
         }
-        .tint(AppTheme.brand(for: scheme))
-        .tabBarMinimizeBehavior(.never)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0 { containerWidth = newWidth }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private var aiTabRole: TabRole {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            return .prominent
+        }
+        #endif
+        return .search
     }
     #endif
 
@@ -210,14 +286,13 @@ struct ContentView: View {
                         .accessibilityHidden(selectedTab != .profile)
                         .zIndex(selectedTab == .profile ? 1 : 0)
                 }
-                if selectedTab == .ai {
-                    AIAssistantView(returnTab: lastMainTab, onReturn: returnFromAI)
-                        .zIndex(2)
-                }
             }
+            .offset(x: showAI && !reduceMotion ? -max(0, (1 - aiDragProgress) * containerWidth * 0.24) : 0)
+            .allowsHitTesting(!showAI)
+            .accessibilityHidden(showAI)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if selectedTab != .ai {
+            if !showAI {
                 HStack(spacing: 12) {
                     SlidingGlassTabBar(
                         selectedTab: $selectedTab,
@@ -226,9 +301,7 @@ struct ContentView: View {
                     )
 
                     Button {
-                        withAnimation(AppMotion.spring(response: 0.26, dampingFraction: 0.82, reduceMotion: reduceMotion)) {
-                            selectedTab = .ai
-                        }
+                        openAI()
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: 19, weight: .semibold))
@@ -246,8 +319,31 @@ struct ContentView: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+
+            if showAI {
+                Color.black
+                    .opacity(0.24 * (1 - aiDragProgress))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .zIndex(9)
+
+                AIAssistantView(
+                    returnTab: lastMainTab,
+                    swipeProgress: $aiDragProgress,
+                    onSwipeReturn: finishSwipeReturnFromAI,
+                    onReturn: returnFromAI
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                .zIndex(10)
+            }
         }
-        .animation(AppMotion.spring(response: 0.30, dampingFraction: 0.84, reduceMotion: reduceMotion), value: selectedTab == .ai)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0 { containerWidth = newWidth }
+        }
+        .animation(AppMotion.spring(response: 0.30, dampingFraction: 0.84, reduceMotion: reduceMotion), value: showAI)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

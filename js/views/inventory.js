@@ -280,7 +280,7 @@
       if (subEl) subEl.textContent = `盘盈 ${stats.gainCount} · 盘亏 ${stats.lossCount}`;
       if (submitBtn) {
         submitBtn.disabled = stats.counted === 0;
-        submitBtn.textContent = stats.diffCount > 0 ? `提交盘点（更新 ${stats.diffCount} 项）` : '完成盘点';
+        submitBtn.textContent = stats.diffCount > 0 ? `提交(${stats.diffCount})` : '完成';
       }
       if (draftBtn) {
         draftBtn.disabled = stats.counted === 0;
@@ -353,9 +353,9 @@
           </div>
           <div class="grid grid-cols-3 gap-2 relative z-10">
             <button id="stocktake-save-draft-btn" type="button" data-action="stocktake-save-draft" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-chip py-2.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1" style="color: var(--accent-deep);">
-              <i data-lucide="bookmark" class="w-3.5 h-3.5"></i> 暂存
+              <i data-lucide="bookmark" class="w-3.5 h-3.5"></i> 暂存进度
             </button>
-            <button id="stocktake-submit-btn" type="button" data-action="stocktake-submit" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-pill-btn col-span-2 py-2.5 rounded-full text-[13.5px] font-bold text-white stocktake-submit-btn">${stats.diffCount > 0 ? `提交盘点（更新 ${stats.diffCount} 项）` : '完成盘点'}</button>
+            <button id="stocktake-submit-btn" type="button" data-action="stocktake-submit" ${stats.counted === 0 ? 'disabled' : ''} class="btn-tap glass-pill-btn col-span-2 py-2.5 rounded-full text-[13.5px] font-bold text-white stocktake-submit-btn">${stats.diffCount > 0 ? `提交(${stats.diffCount})` : '完成'}</button>
           </div>
         </div>
       `;
@@ -389,8 +389,7 @@
         });
 
       if (visibleItems.length === 0) {
-        const emptyMsg = q ? '没有找到匹配的盘点原料，换个关键词试试。' : '当前筛选下没有需要显示的盘点项。';
-        return renderEmptyState('clipboard-list', '暂无盘点项', emptyMsg);
+        return renderEmptyState('clipboard-list', q ? '没有匹配的盘点原料' : '当前筛选下无盘点项', '');
       }
       return visibleItems.map(item => {
         const book = Number(__stocktakeState.bookMap[item.id] ?? 0);
@@ -434,7 +433,7 @@
         if (typeof exitBatchMode === 'function') exitBatchMode(false);
         __stocktakeState = null;
         syncStocktakeChrome(false);
-        container.innerHTML = renderEmptyState('package', '仓库是空的', '点击右上角「新原料」入库第一项。');
+        container.innerHTML = renderEmptyState('package', '还没有原料', '点击右上角「+」添加库存原料');
         return;
       }
 
@@ -458,18 +457,18 @@
       });
 
       const scopeText = cat === '全部' && !q
-        ? `开始盘点（${filteredInv.length} 种）`
-        : `盘点当前筛选（${filteredInv.length} 种）`;
+        ? `开始盘点（${filteredInv.length}）`
+        : `盘点筛选（${filteredInv.length}）`;
 
       const summaryHtml = `
         <div class="grid grid-cols-2 gap-3 stocktake-span-full">
           <div class="card glass p-4 text-center">
             <p class="text-[12px] font-medium" style="color: var(--muted);">原料总种类</p>
-            <p class="text-[24px] font-bold tracking-tight mt-0.5">${state.inventory.length} <span class="text-[12px] font-medium" style="color: var(--muted);">种</span></p>
+            <p class="text-[24px] font-bold tracking-tight mt-1 num-tabular">${state.inventory.length} <span class="text-[12px] font-medium" style="color: var(--muted);">种</span></p>
           </div>
           <div class="card glass p-4 text-center">
             <p class="text-[12px] font-medium" style="color: var(--muted);">库存偏低</p>
-            <p class="text-[24px] font-bold tracking-tight mt-0.5 ${lowCount > 0 ? 'num-danger' : 'num-ok'}">${lowCount} <span class="text-[12px] font-medium" style="color: var(--muted);">项</span></p>
+            <p class="text-[24px] font-bold tracking-tight mt-1 num-tabular ${lowCount > 0 ? 'num-danger' : 'num-ok'}">${lowCount} <span class="text-[12px] font-medium" style="color: var(--muted);">项</span></p>
           </div>
           <div class="col-span-2 grid grid-cols-2 gap-2.5">
             <button type="button" data-action="start-stocktake" class="btn-tap card glass px-3 py-2.5 flex items-center justify-center gap-1.5 text-[13px] font-semibold" style="color: var(--accent-deep);">
@@ -507,7 +506,7 @@
       const batchHeaderHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('inventory', visibleIds) : '';
 
       const listHtml = filteredInv.length === 0
-        ? renderEmptyState('search-x', '没有找到匹配的原料', '换个关键词或筛选试试。')
+        ? renderEmptyState('search-x', '没有匹配的原料', '换个关键词或筛选条件试试')
         : filteredInv.map(item => {
         const isLow = Number(item.qty) <= Number(item.minQty);
         if (batchOn) {
@@ -518,36 +517,29 @@
               <div class="min-w-0 flex-1 relative z-10">
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <h3 class="text-[15px] font-bold truncate">${escapeHtml(item.name)}</h3>
-                  <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);">${escapeHtml(item.category)}</span>
                   ${isLow ? `<span class="status-badge status-danger text-[11px] px-2 py-0.5 font-semibold">需补货</span>` : ''}
                 </div>
-                <p class="text-[12px] mt-1" style="color: var(--muted);">当前库存：${escapeHtml(item.qty)} ${escapeHtml(item.unit)} · 警戒值：≤ ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}</p>
+                <p class="text-[12px] mt-1 num-tabular" style="color: var(--muted);">${escapeHtml(item.category)} · 警戒 ≤ ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}</p>
               </div>
             </article>
           `;
         }
         return `
           <article class="card glass p-4 flex items-center justify-between gap-3" data-batch-tab="inventory" data-batch-item="${escapeHtml(item.id)}">
-            <div class="min-w-0 flex-1 relative z-10">
+            <button type="button" data-action="edit-inventory" data-id="${escapeHtml(item.id)}" aria-label="编辑原料 ${escapeHtml(item.name)}" class="min-w-0 flex-1 relative z-10 text-left btn-tap" style="background: transparent; border: none; padding: 0;">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <h3 class="text-[15px] font-bold truncate">${escapeHtml(item.name)}</h3>
-                <span class="glass-chip text-[11px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);">${escapeHtml(item.category)}</span>
                 ${isLow ? `<span class="status-badge status-danger text-[11px] px-2 py-0.5 font-semibold">需补货</span>` : ''}
               </div>
-              <div class="flex items-center gap-2 mt-1.5 flex-wrap">
-                <p class="text-[12px]" style="color: var(--muted);">警戒值：≤ ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}</p>
-                <button type="button" data-action="edit-inventory" data-id="${escapeHtml(item.id)}" class="btn-tap inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full glass-chip" style="color: var(--accent-deep);">
-                  <i data-lucide="pencil" class="w-3 h-3"></i> 编辑
-                </button>
-              </div>
-            </div>
+              <p class="text-[12px] mt-1 num-tabular" style="color: var(--muted);">${escapeHtml(item.category)} · 警戒 ≤ ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}</p>
+            </button>
             <div class="flex items-center gap-1.5 shrink-0 relative z-10">
-              <button type="button" data-action="dec-stock" data-id="${escapeHtml(item.id)}" class="btn-tap glass-chip w-9 h-9 rounded-full flex items-center justify-center font-bold text-[16px]">−</button>
+              <button type="button" data-action="dec-stock" data-id="${escapeHtml(item.id)}" aria-label="减少${escapeHtml(item.name)}库存" class="btn-tap hit-44 glass-chip w-9 h-9 rounded-full flex items-center justify-center font-bold text-[16px]">−</button>
               <button type="button" data-action="edit-stock-qty" data-id="${escapeHtml(item.id)}" aria-label="点击自定义输入${escapeHtml(item.name)}库存数量" class="btn-tap min-w-[54px] px-1.5 py-1 rounded-xl text-center" style="background: transparent; border: none;">
-                <span class="text-[16px] font-bold ${isLow ? 'num-danger' : ''}">${escapeHtml(item.qty)}</span>
+                <span class="text-[16px] font-bold num-tabular ${isLow ? 'num-danger' : ''}">${escapeHtml(item.qty)}</span>
                 <span class="text-[11px]" style="color: var(--muted);">${escapeHtml(item.unit)}</span>
               </button>
-              <button type="button" data-action="inc-stock" data-id="${escapeHtml(item.id)}" class="btn-tap glass-pill-btn w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-[16px]">+</button>
+              <button type="button" data-action="inc-stock" data-id="${escapeHtml(item.id)}" aria-label="增加${escapeHtml(item.name)}库存" class="btn-tap hit-44 glass-pill-btn w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-[16px]">+</button>
             </div>
           </article>
         `;
@@ -580,12 +572,12 @@
 
       form.dataset.mode = 'inventory-settings';
       delete form.dataset.editId;
-      title.textContent = '仓库设置 · 原料分类';
+      title.textContent = '仓库分类管理';
       form.innerHTML = `
         <p class="text-[12.5px] leading-relaxed" style="color: var(--muted);">按住卡片或左侧手柄上下拖动可调整顺序；默认和自定义分类都可改名，改名后已有原料会自动同步。</p>
         <div class="flex gap-2">
-          <input id="new-inv-cat-input" type="text" placeholder="输入新原料分类（如 鲜果类）" class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
-          <button type="button" data-action="add-inv-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">+ 添加</button>
+          <input id="new-inv-cat-input" type="text" placeholder="输入新分类名称..." class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
+          <button type="button" data-action="add-inv-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">添加</button>
         </div>
         <div id="inv-cat-list" class="space-y-2"></div>
         <button type="submit" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13.5px] font-semibold">完成</button>
@@ -641,17 +633,17 @@
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="field-label">当前数量 *</label>
+            <label class="field-label">当前库存</label>
             <input name="qty" type="number" min="0" step="any" inputmode="decimal" required value="${isEdit ? escapeHtml(item.qty) : '0'}" class="glass-input w-full" />
           </div>
           <div>
-            <label class="field-label">缺货警戒值</label>
+            <label class="field-label">补货警戒值</label>
             <input name="minQty" type="number" min="0" step="any" inputmode="decimal" required value="${isEdit ? escapeHtml(item.minQty) : '2'}" class="glass-input w-full" />
           </div>
         </div>
         <div class="${isEdit ? 'grid grid-cols-3 gap-2.5 pt-1' : ''}">
           ${isEdit ? `<button type="button" data-action="delete-inventory-modal" data-id="${escapeHtml(item.id)}" class="btn-tap btn-danger-soft py-3 rounded-full text-[13.5px] font-semibold">删除原料</button>` : ''}
-          <button type="submit" class="btn-tap glass-pill-btn ${isEdit ? 'col-span-2' : 'w-full'} py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存原料'}</button>
+          <button type="submit" class="btn-tap glass-pill-btn ${isEdit ? 'col-span-2' : 'w-full'} py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存'}</button>
         </div>
       `;
       showModal();

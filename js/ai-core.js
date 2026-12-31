@@ -362,10 +362,12 @@ function buildLocalAiResult(rawQuestion) {
 
   if (/(打印|飞鹅|贴纸|标签|小票)/.test(low)) {
     const cfg = getPrinterSettings();
-    const ready = Boolean(cfg.user && cfg.ukey && cfg.sn);
+    const ready = typeof isPrinterPrintReady === 'function'
+      ? isPrinterPrintReady(cfg, typeof isCloudSignedIn === 'function' && isCloudSignedIn())
+      : Boolean(cfg.sn);
     textParts.push(ready
       ? `飞鹅标签打印机已配置（SN：${cfg.sn}，${cfg.paperWidth}×${cfg.paperHeight}mm，默认 ${cfg.copies} 份）。在「效期」页点「打印」即可直接出贴。`
-      : '飞鹅标签打印机尚未配置。请到「我的 → 打印与设备 → 飞鹅标签打印机」填写 USER、UKEY 与 SN。');
+      : '飞鹅标签打印机尚未配置。请先登录门店账号，到「我的 → 打印与 AI → 飞鹅云打印机」填写打印机编号 SN，并用机身 KEY 识别码绑定（云端托管，无需填写 USER / UKEY）。');
   }
 
   if (/(统计|概况|汇总|总览|多少)/.test(low)) {

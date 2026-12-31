@@ -631,11 +631,25 @@ function isOwnedBgFileId(fileId, userId) {
   return fid.includes(`user-bg/${uid}/`);
 }
 
-function sanitizeBrand(doc) {
+function resolvePrimaryStoreId(brand, stores = []) {
+  const explicit = String((brand && brand.primaryStoreId) || '').trim();
+  const list = Array.isArray(stores) ? stores : [];
+  const alive = list.filter((s) => s && !isStoreDeleted(s));
+  if (explicit) {
+    if (alive.length === 0 || alive.some((s) => s.storeId === explicit)) {
+      return explicit;
+    }
+  }
+  const sorted = alive.slice().sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  return (sorted[0] && sorted[0].storeId) || '';
+}
+
+function sanitizeBrand(doc, primaryStoreId = '') {
   return {
     brandId: doc.brandId,
     name: doc.name || '未命名品牌',
     ownerUserId: doc.ownerUserId || '',
+    primaryStoreId: String(primaryStoreId || (doc && doc.primaryStoreId) || ''),
     dataVersion: Number(doc.dataVersion || 0),
     createdAt: doc.createdAt || '',
     updatedAt: doc.updatedAt || ''
@@ -1311,6 +1325,7 @@ exports.main = async (event) => {
         brandId,
         name: brandName,
         ownerUserId: userId,
+        primaryStoreId: storeId,
         dataVersion: 0,
         createdAt: now,
         updatedAt: now
@@ -1382,7 +1397,7 @@ exports.main = async (event) => {
         ok: true,
         token: session.token,
         expiresAt: session.expiresAt,
-        brand: sanitizeBrand(brandDoc),
+        brand: sanitizeBrand(brandDoc, resolvePrimaryStoreId(brandDoc, [storeDoc])),
         store: sanitizeStore(storeDoc),
         stores: [sanitizeStore(storeDoc)],
         role: 'brand_owner',
@@ -1432,7 +1447,7 @@ exports.main = async (event) => {
         ok: true,
         token: session.token,
         expiresAt: session.expiresAt,
-        brand: sanitizeBrand(ctx.brand),
+        brand: sanitizeBrand(ctx.brand, resolvePrimaryStoreId(ctx.brand, ctx.accessibleStores)),
         store: sanitizeStore(ctx.store),
         stores: ctx.accessibleStores.map(sanitizeStore),
         role: ctx.role,
@@ -1621,7 +1636,7 @@ exports.main = async (event) => {
         ok: true,
         token: session.token,
         expiresAt: session.expiresAt,
-        brand: sanitizeBrand(ctx.brand),
+        brand: sanitizeBrand(ctx.brand, resolvePrimaryStoreId(ctx.brand, ctx.accessibleStores)),
         store: sanitizeStore(ctx.store),
         stores: ctx.accessibleStores.map(sanitizeStore),
         role: ctx.role,
@@ -1644,7 +1659,7 @@ exports.main = async (event) => {
     if (action === 'me') {
       return formatResponse({
         ok: true,
-        brand: sanitizeBrand(auth.brand),
+        brand: sanitizeBrand(auth.brand, resolvePrimaryStoreId(auth.brand, auth.accessibleStores)),
         store: sanitizeStore(auth.store),
         stores: auth.accessibleStores.map(sanitizeStore),
         role: auth.role,
@@ -1913,7 +1928,7 @@ exports.main = async (event) => {
     if (action === 'listMyStores') {
       return formatResponse({
         ok: true,
-        brand: sanitizeBrand(auth.brand),
+        brand: sanitizeBrand(auth.brand, resolvePrimaryStoreId(auth.brand, auth.accessibleStores)),
         activeStoreId: auth.store.storeId,
         stores: auth.accessibleStores.map(sanitizeStore)
       }, 200, httpMode);
@@ -1947,7 +1962,7 @@ exports.main = async (event) => {
       await rememberLastStore(auth.user, nextCtx.store.storeId);
       return formatResponse({
         ok: true,
-        brand: sanitizeBrand(nextCtx.brand),
+        brand: sanitizeBrand(nextCtx.brand, resolvePrimaryStoreId(nextCtx.brand, nextCtx.accessibleStores)),
         store: sanitizeStore(nextCtx.store),
         stores: nextCtx.accessibleStores.map(sanitizeStore),
         role: nextCtx.role,
@@ -2544,7 +2559,7 @@ exports.main = async (event) => {
       await writeAuditLog(auth, 'brand.rename', 'brand', auth.brand.brandId, auth.store.storeId, { from: fromName, to: name });
       return formatResponse({
         ok: true,
-        brand: sanitizeBrand({ ...auth.brand, name, updatedAt: now })
+        brand: sanitizeBrand({ ...auth.brand, name, updatedAt: now }, resolvePrimaryStoreId(auth.brand, auth.accessibleStores))
       }, 200, httpMode);
     }
 
@@ -2598,6 +2613,9 @@ exports.main = async (event) => {
       if (!targetStore) {
         return formatResponse({ ok: false, error: '未找到该门店（已删除门店请先恢复）' }, 404, httpMode, responseCors);
       }
+      if (nextStatus === 'archived' && targetStoreId === resolvePrimaryStoreId(auth.brand, auth.accessibleStores)) {
+        return formatResponse({ ok: false, error: '主门店为总账号默认门店，不可停用' }, 400, httpMode, responseCors);
+      }
       if (nextStatus === 'archived' && targetStore.status !== 'archived') {
         const usableCount = auth.accessibleStores.filter((s) => isStoreUsable(s)).length;
         if (usableCount <= 1) {
@@ -2628,6 +2646,9 @@ exports.main = async (event) => {
       }
       if (isStoreDeleted(targetStore)) {
         return formatResponse({ ok: false, error: '该门店已删除，可在已删除列表中恢复' }, 400, httpMode, responseCors);
+      }
+      if (targetStoreId === resolvePrimaryStoreId(auth.brand, allStores)) {
+        return formatResponse({ ok: false, error: '主门店为总账号默认门店，不可删除' }, 400, httpMode, responseCors);
       }
       if (!confirmName || confirmName !== String(targetStore.name || '').trim()) {
         return formatResponse({ ok: false, error: '请输入完整的门店名称以确认删除' }, 400, httpMode, responseCors);

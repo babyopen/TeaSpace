@@ -24,7 +24,7 @@
       const showStoreInAccountSub = usableStoreCount <= 1 && displayStoreName;
       const accountCard = cloudSignedTop
         ? `
-          <div class="card glass-strong overflow-hidden">
+          <div class="card glass overflow-hidden">
             <button type="button" data-action="edit-account" class="p-4 w-full text-left btn-tap flex items-center gap-3 relative">
               <div class="glass-icon-badge w-13 h-13 rounded-full flex items-center justify-center text-white text-lg font-bold shrink-0 overflow-hidden relative z-10" style="width:52px;height:52px;">${renderAvatarContent({ ...acc, userName: displayUserName })}</div>
               <div class="min-w-0 flex-1 relative z-10">
@@ -47,7 +47,7 @@
           </div>
         `
         : `
-          <div class="card glass-strong p-5 text-center space-y-3">
+          <div class="card glass p-5 text-center space-y-3">
             <div class="w-14 h-14 mx-auto rounded-full flex items-center justify-center glass-chip relative z-10" style="color: var(--muted);">
               <i data-lucide="user-round" class="w-7 h-7"></i>
             </div>
@@ -62,33 +62,47 @@
       const statsCard = `
         <div class="card glass profile-stats-card">
           <div class="profile-stat-col">
-            <p class="text-[21px] font-bold leading-tight">${state.recipes.length}</p>
+            <p class="text-[21px] font-bold leading-tight num-tabular">${state.recipes.length}</p>
             <p class="text-[11px] font-medium mt-0.5" style="color: var(--muted);">配方</p>
           </div>
           <span class="profile-stat-divider" aria-hidden="true"></span>
           <div class="profile-stat-col">
-            <p class="text-[21px] font-bold leading-tight">${state.inventory.length}</p>
+            <p class="text-[21px] font-bold leading-tight num-tabular">${state.inventory.length}</p>
             <p class="text-[11px] font-medium mt-0.5" style="color: var(--muted);">原料</p>
           </div>
           <span class="profile-stat-divider" aria-hidden="true"></span>
           <div class="profile-stat-col">
-            <p class="text-[21px] font-bold leading-tight">${state.batches.length}</p>
+            <p class="text-[21px] font-bold leading-tight num-tabular">${state.batches.length}</p>
             <p class="text-[11px] font-medium mt-0.5" style="color: var(--muted);">效期</p>
           </div>
         </div>
       `;
 
+      const warnOptions = [
+        { value: '60', label: '1 小时' },
+        { value: '120', label: '2 小时' },
+        { value: '240', label: '4 小时' },
+        { value: '480', label: '8 小时' },
+        { value: '720', label: '12 小时' },
+        { value: '1440', label: '24 小时' }
+      ];
+      if (!warnOptions.some(opt => opt.value === String(warnMins))) {
+        const legacyLabel = warnMins < 60
+          ? `提前 ${warnMins} 分钟（旧档位）`
+          : `提前 ${Math.round(warnMins / 60 * 10) / 10} 小时（旧档位）`;
+        warnOptions.unshift({ value: String(warnMins), label: legacyLabel });
+      }
+
       const themeModeLabels = { auto: '自动', light: '浅色', dark: '深色' };
       const curThemeLabel = themeModeLabels[getThemeMode()] || '自动';
 
       const generalSettingsGroup = `
-        <div class="profile-group-general space-y-1.5">
-          <p class="profile-section-title">偏好设置</p>
+        <div class="profile-group-general">
           <div class="card glass overflow-hidden">
             <details class="relative z-10">
               <summary class="settings-row w-full cursor-pointer list-none select-none flex items-center justify-between">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="indigo">
+                  <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
                     <i data-lucide="paintbrush" class="w-4 h-4"></i>
                   </div>
                   <p class="text-[14px] font-semibold">外观与主题</p>
@@ -123,7 +137,7 @@
                     <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="pink">
                       <i data-lucide="image" class="w-4 h-4"></i>
                     </div>
-                    <p class="text-[14px] font-semibold">背景照片</p>
+                    <p class="text-[14px] font-semibold">更换背景照片</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     ${sanitizeAvatarUrl(state.settings && state.settings.customBg) ? `<button type="button" data-action="clear-bg-image" class="btn-tap glass-chip px-2.5 py-1.5 rounded-full text-[12px] font-semibold" style="color: var(--muted);">恢复默认</button>` : ''}
@@ -136,7 +150,7 @@
                     <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
                       <i data-lucide="palette" class="w-4 h-4"></i>
                     </div>
-                    <p class="text-[14px] font-semibold">主题色</p>
+                    <p class="text-[14px] font-semibold">自定义主题色</p>
                   </div>
                   <div class="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                     ${[
@@ -158,12 +172,27 @@
                     <button type="button" id="reset-accent-btn" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11.5px] font-semibold ${sanitizeAccentColor(state.settings && state.settings.accentColor) ? '' : 'hidden'}" style="color: var(--muted);">恢复默认</button>
                   </div>
                 </div>
+                ${sanitizeAvatarUrl(state.settings && state.settings.customBg) ? `
+                <div class="settings-row relative z-10 flex-wrap">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="gray">
+                      <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                    </div>
+                    <p class="text-[14px] font-semibold">卡片背景不透明度</p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span id="card-opacity-value" class="text-[12px] font-semibold num-tabular" style="color: var(--muted);">${Math.round((typeof resolvedCardOpacity === 'function' ? resolvedCardOpacity(document.documentElement.getAttribute('data-theme') === 'dark') : 0.8) * 100)}%</span>
+                    ${(typeof getStoredCardOpacity === 'function' && getStoredCardOpacity() >= 0.40) ? '<button type="button" id="card-opacity-reset" class="btn-tap glass-chip px-2 py-1 rounded-full text-[11.5px] font-semibold" style="color: var(--accent-deep);">默认</button>' : ''}
+                    <input id="card-opacity-slider" type="range" min="45" max="95" step="5" aria-label="卡片背景不透明度" value="${Math.round((typeof resolvedCardOpacity === 'function' ? resolvedCardOpacity(document.documentElement.getAttribute('data-theme') === 'dark') : 0.8) * 100)}" style="width: 120px; accent-color: var(--accent);" />
+                  </div>
+                  <p class="text-[11px] w-full" style="color: var(--muted);">仅在使用自定义背景照片时可调节卡片背景不透明度。</p>
+                </div>` : ''}
               </div>
             </details>
 
             <div class="settings-row relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="orange">
                   <i data-lucide="bell-ring" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">临期提醒阈值</p>
@@ -172,16 +201,7 @@
                 id: 'setting-warn-minutes',
                 compact: true,
                 selected: String(warnMins),
-                options: [
-                  { value: '15', label: '提前 15 分钟' },
-                  { value: '30', label: '提前 30 分钟' },
-                  { value: '60', label: '提前 1 小时' },
-                  { value: '120', label: '提前 2 小时' },
-                  { value: '240', label: '提前 4 小时' },
-                  { value: '480', label: '提前 8 小时' },
-                  { value: '720', label: '提前 12 小时' },
-                  { value: '1440', label: '提前 24 小时' }
-                ]
+                options: warnOptions
               })}
             </div>
           </div>
@@ -189,12 +209,25 @@
       `;
 
       const categorySettingsGroup = `
-        <div class="profile-group-category space-y-1.5">
-          <p class="profile-section-title">门店与分类</p>
+        <div class="profile-group-category">
           <div class="card glass overflow-hidden">
+            ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn()) ? `
+            <button type="button" data-action="edit-account" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
+                  <i data-lucide="building-2" class="w-4 h-4"></i>
+                </div>
+                <p class="text-[14px] font-semibold">品牌与门店</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-[13px]" style="color: var(--muted);">${(cloudCfgTop && Array.isArray(cloudCfgTop.stores) ? cloudCfgTop.stores.length : 0)} 家门店</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>` : ''}
+
             <button type="button" data-action="open-recipe-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="brown">
                   <i data-lucide="tags" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">配方分类</p>
@@ -204,7 +237,7 @@
 
             <button type="button" data-action="open-inventory-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="emerald">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="teal">
                   <i data-lucide="boxes" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">仓库分类</p>
@@ -214,7 +247,7 @@
 
             <button type="button" data-action="open-prep-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="indigo">
                   <i data-lucide="chef-hat" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">备料分类</p>
@@ -224,7 +257,7 @@
             ${(typeof isCloudSignedIn === 'function' && isCloudSignedIn() && typeof hasCloudPermission === 'function' && hasCloudPermission('brandSettingsWrite')) ? `
             <button type="button" data-action="open-material-catalog" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="cyan">
                   <i data-lucide="package-search" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">总部物料库</p>
@@ -240,26 +273,24 @@
 
       const printerCfg = getPrinterSettings();
       const printerReady = Boolean(printerCfg.sn);
-      const printerBadgeText = printerReady
-        ? (typeof getPrinterRegionLabel === 'function' ? `${getPrinterRegionLabel(printerCfg.region)}` : '已配置')
-        : '未配置';
+      const printerBadgeText = printerReady ? '已配置' : '未配置';
 
       const aiCfg = getAiSettings();
       const aiReady = aiCfg.enabled && Boolean(aiCfg.apiKey);
+      const aiBadgeText = aiReady ? '已开启' : '未配置';
 
       const printerGroup = `
-        <div class="profile-group-printer space-y-1.5">
-          <p class="profile-section-title">打印与 AI</p>
+        <div class="profile-group-printer">
           <div class="card glass overflow-hidden">
             <button type="button" data-action="open-printer-settings" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="amber">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
                   <i data-lucide="printer" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">飞鹅云标签打印</p>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${printerReady ? 'num-ok' : ''}" ${printerReady ? '' : 'style="color: var(--muted);"'}>${printerBadgeText}</span>
+                <span class="text-[13px]" style="color: var(--muted);">${printerBadgeText}</span>
                 <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
               </div>
             </button>
@@ -272,7 +303,7 @@
                 <p class="text-[14px] font-semibold">AI 助手与模型</p>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${aiReady ? 'num-ok' : ''}" ${aiReady ? '' : 'style="color: var(--muted);"'}>${aiReady ? '混合模式' : '离线模式'}</span>
+                <span class="text-[13px]" style="color: var(--muted);">${aiBadgeText}</span>
                 <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
               </div>
             </button>
@@ -286,8 +317,10 @@
       const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
       const cloudCanPush = cloudSignedIn && !(typeof isCloudReadOnly === 'function' && isCloudReadOnly());
       const cloudReadOnly = cloudSignedIn && !cloudCanPush;
-      const lockedCls = cloudReadOnly ? ' is-locked' : '';
-      const lockedChevron = cloudReadOnly ? '<i data-lucide="lock" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>' : '<i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>';
+      // 导入/覆盖/清空仅店长可用（对齐 iOS isReadOnlyLocked = 已登录 && !isCloudOwner）
+      const ownerLocked = cloudSignedIn && !(typeof isCloudOwner === 'function' && isCloudOwner());
+      const lockedCls = ownerLocked ? ' is-locked' : '';
+      const lockedChevron = ownerLocked ? '<i data-lucide="lock" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>' : '<i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>';
       const cloudHasConflict = cloudSignedIn && Number(cloudCfg.conflictVersion || 0) > 0;
       const cloudBusy = typeof isCloudSyncBusy === 'function' && isCloudSyncBusy();
       const cloudLastSyncShort = cloudCfg.lastSyncAt ? String(cloudCfg.lastSyncAt).slice(5) : '';
@@ -301,38 +334,35 @@
         ? `
             <div class="settings-row w-full flex items-center justify-between gap-2 relative z-10">
               <button type="button" data-action="open-cloud-settings" class="btn-tap flex items-center gap-2.5 min-w-0 flex-1 text-left">
-                <span class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
+                <span class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="orange">
                   <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                 </span>
                 <span class="min-w-0">
                   <span class="block text-[14px] font-semibold">云同步</span>
-                  <span class="block text-[11px] truncate" style="color: ${cloudHasConflict ? '#C81E1E' : (cloudCfg.pendingPush ? 'var(--warning-text, #B45309)' : 'var(--muted)')};">${escapeHtml(cloudSubText)}</span>
+                  <span class="block text-[11px] truncate" style="color: ${cloudHasConflict ? 'var(--danger)' : (cloudCfg.pendingPush ? 'var(--warning)' : 'var(--muted)')};">${escapeHtml(cloudSubText)}</span>
                 </span>
               </button>
               <div class="flex items-center gap-1.5 shrink-0">
                 <span data-cloud-sync-busy class="sync-spinner ${cloudBusy ? '' : 'hidden'}" aria-label="同步中"></span>
                 <button type="button" data-action="cloud-manual-sync" data-cloud-sync-btn ${cloudBusy ? 'disabled' : ''} class="btn-tap glass-chip px-3 py-1 rounded-full text-[11.5px] font-semibold ${cloudBusy ? 'opacity-60' : ''}" style="color: var(--accent-deep);">同步</button>
-                <button type="button" data-action="open-cloud-settings" aria-label="云同步选项" class="btn-tap glass-chip w-7 h-7 rounded-full inline-flex items-center justify-center" style="color: var(--muted);"><i data-lucide="more-horizontal" class="w-4 h-4"></i></button>
+                <details class="cloud-sync-menu relative">
+                  <summary aria-label="更多同步选项" class="btn-tap glass-chip w-7 h-7 rounded-full inline-flex items-center justify-center list-none cursor-pointer" style="color: var(--muted);"><i data-lucide="more-horizontal" class="w-4 h-4"></i></summary>
+                  <div class="cloud-sync-menu-pop glass-strong">
+                    <button type="button" data-action="cloud-pull-inline" class="btn-tap cloud-sync-menu-item"><i data-lucide="cloud-download" class="w-4 h-4"></i> 拉取云端增量</button>
+                    ${cloudCanPush ? `<button type="button" data-action="cloud-push-inline" class="btn-tap cloud-sync-menu-item"><i data-lucide="cloud-upload" class="w-4 h-4"></i> 推送本地变更</button>
+                    <div class="cloud-sync-menu-item" style="cursor: default;">
+                      <span class="flex-1">自动推送（2 秒防抖）</span>
+                      <button type="button" role="switch" aria-checked="${cloudCfg.autoSync !== false ? 'true' : 'false'}" data-action="cloud-toggle-auto-sync" class="ios-switch ${cloudCfg.autoSync !== false ? 'is-on' : ''} shrink-0"><span class="ios-switch-thumb"></span></button>
+                    </div>` : ''}
+                  </div>
+                </details>
               </div>
             </div>
-            ${cloudCanPush ? `
-            <div class="settings-row w-full flex items-center justify-between gap-2 relative z-10">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
-                  <i data-lucide="cloud-upload" class="w-4 h-4"></i>
-                </div>
-                <p class="text-[14px] font-semibold">自动同步</p>
-              </div>
-              <button type="button" role="switch" aria-checked="${cloudCfg.autoSync !== false ? 'true' : 'false'}" data-action="cloud-toggle-auto-sync" class="ios-switch ${cloudCfg.autoSync !== false ? 'is-on' : ''} shrink-0">
-                <span class="ios-switch-thumb"></span>
-              </button>
-            </div>` : ''}
           `
         : '';
 
       const dataSettingsGroup = `
-        <div class="profile-group-data space-y-1.5">
-          <p class="profile-section-title">数据与备份</p>
+        <div class="profile-group-data">
           <div class="card glass overflow-hidden">
             ${cloudSyncRow}
 
@@ -347,7 +377,7 @@
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <span class="glass-chip px-2 py-0.5 rounded-full text-[11px] font-semibold ${webdavReady ? 'num-ok' : ''}" ${webdavReady ? '' : 'style="color: var(--muted);"'}>${webdavReady ? '已配置' : '未配置'}</span>
+                <span class="text-[13px]" style="color: var(--muted);">${webdavReady ? '已配置' : '未配置'}</span>
                 <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
               </div>
             </button>
@@ -355,7 +385,7 @@
             <button type="button" data-action="export-data" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="blue">
-                  <i data-lucide="download" class="w-4 h-4"></i>
+                  <i data-lucide="share" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">导出 JSON 备份</p>
               </div>
@@ -364,7 +394,7 @@
 
             <button type="button" data-action="import-merge-data" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="emerald">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="teal">
                   <i data-lucide="file-plus-2" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">增量导入</p>
@@ -374,8 +404,8 @@
 
             <button type="button" data-action="import-data" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="purple">
-                  <i data-lucide="upload" class="w-4 h-4"></i>
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="indigo">
+                  <i data-lucide="download-cloud" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">覆盖恢复备份</p>
               </div>
@@ -386,34 +416,35 @@
       `;
 
       const aboutGroup = `
-        <div class="profile-group-about space-y-1.5">
-          <p class="profile-section-title">关于</p>
+        <div class="profile-group-about">
           <div class="card glass overflow-hidden">
-            <div class="settings-row relative z-10">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="accent">
-                  <i data-lucide="info" class="w-4 h-4"></i>
-                </div>
-                <p class="text-[14px] font-semibold">Tea Space</p>
-              </div>
-              <span class="glass-chip shrink-0 px-2.5 py-1 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">v${escapeHtml(APP_VERSION)}</span>
-            </div>
-
             <button type="button" data-action="check-update" class="settings-row w-full text-left btn-tap relative z-10">
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="green">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="mint">
                   <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                 </div>
                 <p class="text-[14px] font-semibold">检查新版本</p>
               </div>
               <i data-lucide="chevron-right" class="w-4 h-4 shrink-0" style="color: var(--muted);"></i>
             </button>
+            <button type="button" data-action="check-update" class="settings-row w-full text-left btn-tap relative z-10">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="profile-icon-badge w-7 h-7 rounded-lg flex items-center justify-center shrink-0" data-tone="gray">
+                  <i data-lucide="info" class="w-4 h-4"></i>
+                </div>
+                <p class="text-[14px] font-semibold">关于 Tea Space</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-[13px]" style="color: var(--muted);">v${escapeHtml(APP_VERSION)}</span>
+                <i data-lucide="chevron-right" class="w-4 h-4" style="color: var(--muted);"></i>
+              </div>
+            </button>
           </div>
         </div>
       `;
 
       const dangerGroup = `
-        <div class="profile-group-danger space-y-1.5">
+        <div class="profile-group-danger">
           <div class="card glass overflow-hidden">
             <button type="button" data-action="confirm-reset" class="settings-row w-full text-left btn-tap relative z-10${lockedCls}">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -425,7 +456,7 @@
               ${lockedChevron}
             </button>
           </div>
-          <p class="text-[11.5px] leading-relaxed px-1" style="color: var(--muted);">${cloudReadOnly ? '当前账号为只读权限：可查看与导出数据，导入、恢复与清空已被锁定。' : '清空操作不可撤销，建议提前导出 JSON 备份或确认云同步已完成。'}</p>
+          <p class="text-[11.5px] leading-relaxed px-1 mt-1.5" style="color: var(--muted);">${ownerLocked ? '当前为只读成员，无权导入、覆盖或清空门店数据。' : '清空操作不可撤销，建议提前导出 JSON 备份或确认云同步已完成。'}</p>
         </div>
       `;
 
@@ -515,6 +546,23 @@
           showToast(`外观已切换为：${label}`);
         });
       });
+
+      const opacitySlider = document.getElementById('card-opacity-slider');
+      if (opacitySlider) {
+        opacitySlider.addEventListener('input', (e) => {
+          const pct = Math.max(45, Math.min(95, Number(e.target.value) || 80));
+          const valEl = document.getElementById('card-opacity-value');
+          if (valEl) valEl.textContent = `${pct}%`;
+          if (typeof setStoredCardOpacity === 'function') setStoredCardOpacity(pct / 100);
+        });
+      }
+      const opacityReset = document.getElementById('card-opacity-reset');
+      if (opacityReset) {
+        opacityReset.addEventListener('click', () => {
+          if (typeof setStoredCardOpacity === 'function') setStoredCardOpacity(0);
+          render();
+        });
+      }
 
       const warnSelect = document.getElementById('setting-warn-minutes');
       if (warnSelect) {
@@ -682,8 +730,8 @@
                 <span class="text-[12px]" style="color: var(--muted);">绑定邮箱</span>
                 <span class="text-[12px] font-medium truncate" style="color: ${(accUser.emailVerified && accUser.email) ? 'var(--ink)' : 'var(--muted)'};">${escapeHtml((accUser.emailVerified && accUser.email) ? accUser.email : '未绑定邮箱')}</span>
               </div>
-              <button type="button" data-action="cloud-open-bind-email" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">${(accUser.emailVerified && accUser.email) ? '更换绑定邮箱' : '绑定邮箱'}</button>
-              <button type="button" data-action="cloud-open-change-pwd" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--ink);">修改登录密码</button>
+              <button type="button" data-action="cloud-open-bind-email" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--accent-deep);">${(accUser.emailVerified && accUser.email) ? '更换邮箱' : '绑定邮箱'}</button>
+              <button type="button" data-action="cloud-open-change-pwd" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold" style="color: var(--ink);">修改密码</button>
               <button type="button" data-action="cloud-open-delete-account" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13px] font-semibold num-danger">注销账号</button>
             </div>
             ${storesHtml}
@@ -704,12 +752,12 @@
                     <i data-lucide="users" class="w-3.5 h-3.5"></i> 已有账号加店
                   </button>
                 </div>
-                ${accBrandOwner ? `<button type="button" data-action="cloud-open-transfer-owner" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">转移品牌总账号</button>` : ''}
+                ${accBrandOwner ? `<button type="button" data-action="cloud-open-transfer-owner" class="btn-tap glass-chip w-full py-2 rounded-full text-[12.5px] font-semibold" style="color: var(--muted);">转移总账号</button>` : ''}
               </div>
             ` : ''}
           `;
         })() : ''}
-        ${isEdit ? `<button type="button" data-action="logout-modal" class="btn-tap account-logout-link">退出登录 / 切换门店</button>` : ''}
+        ${isEdit ? `<button type="button" data-action="logout-modal" class="btn-tap account-logout-link">退出登录</button>` : ''}
       `;
 
       const fileInput = document.getElementById('avatar-file-input');
@@ -965,6 +1013,35 @@
       });
     }
 
+    function openExportBackupModal() {
+      const title = document.getElementById('modal-title');
+      const form = document.getElementById('modal-form');
+      if (!title || !form) return;
+      form.dataset.mode = 'export-backup';
+      delete form.dataset.editId;
+      title.textContent = '导出 JSON 备份';
+      form.innerHTML = `
+        <div class="variant-editor-card space-y-3">
+          <p class="text-[12.5px] font-semibold" style="color: var(--muted);">导出选项</p>
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <span class="text-[13.5px] font-semibold">包含自定义背景图（Base64）</span>
+            <input id="export-include-bg" type="checkbox" class="w-5 h-5 shrink-0" style="accent-color: var(--accent);" />
+          </label>
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <span class="text-[13.5px] font-semibold">包含飞鹅云打印机密钥（UKEY）</span>
+            <input id="export-include-ukey" type="checkbox" class="w-5 h-5 shrink-0" style="accent-color: var(--accent);" />
+          </label>
+          <p class="text-[11.5px] leading-relaxed" style="color: var(--muted);">默认不包含背景图、AI Key 与飞鹅云 UKEY，避免导出文件过大或泄露密钥。</p>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <button type="button" data-action="close-modal-btn" class="btn-tap glass-chip py-3 rounded-full text-[14px] font-semibold">取消</button>
+          <button type="button" data-action="export-backup-confirm" class="btn-tap glass-pill-btn py-3 rounded-full text-[14px] font-bold text-white">导出</button>
+        </div>
+      `;
+      showModal();
+      if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+    }
+
     function openPrinterSettingsModal() {
       const title = document.getElementById('modal-title');
       const form = document.getElementById('modal-form');
@@ -980,7 +1057,7 @@
 
       form.dataset.mode = 'printer-settings';
       delete form.dataset.editId;
-      title.textContent = '飞鹅云打印机';
+      title.textContent = '飞鹅云标签打印';
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
           <p class="font-semibold" style="color: var(--ink);">云端托管打印</p>
@@ -1038,18 +1115,18 @@
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="field-label">出纸方向</label>
+            <label class="field-label">方向</label>
             ${renderSelectShell({
               name: 'direction',
               selected: String(cfg.direction),
               options: [
-                { value: '1', label: '正向出纸' },
-                { value: '0', label: '反向出纸' }
+                { value: '1', label: '正向（1）' },
+                { value: '0', label: '反向（0）' }
               ]
             })}
           </div>
           <div>
-            <label class="field-label">默认打印份数</label>
+            <label class="field-label">打印份数</label>
             <input name="copies" type="number" min="1" max="20" step="1" required value="${escapeHtml(cfg.copies)}" class="glass-input w-full" />
           </div>
         </div>
@@ -1082,11 +1159,23 @@
 
       form.dataset.mode = 'ai-settings';
       delete form.dataset.editId;
-      title.textContent = 'AI 助手与模型设置';
+      title.textContent = 'AI 助手与模型';
       form.innerHTML = `
         <div class="variant-editor-card space-y-1 text-[12px] leading-relaxed" style="color: var(--muted);">
           <p class="font-semibold" style="color: var(--ink);">离线 + 云端混合模式</p>
           <p>默认离线可用（本地秒回配方、库存、效期与快捷录入）。启用云端模型并填写 API Key 后，复杂问答会自动带上门店数据交给大模型回答。API Key 仅保存在本机。</p>
+        </div>
+        <div>
+          <label class="field-label">回复模式</label>
+          <input id="ai-reply-mode-input" type="hidden" name="replyMode" value="${cfg.replyMode}" />
+          <div class="grid grid-cols-3 gap-1.5 p-1 rounded-full" style="background: rgba(120,120,128,0.14);" role="group" aria-label="回复模式">
+            ${[
+              { value: 'auto', label: '自动' },
+              { value: 'local', label: '离线' },
+              { value: 'cloud', label: '云端' }
+            ].map(opt => `<button type="button" data-action="ai-reply-mode-seg" data-mode="${opt.value}" aria-pressed="${cfg.replyMode === opt.value ? 'true' : 'false'}" class="btn-tap py-1.5 rounded-full text-[13px] font-semibold ${cfg.replyMode === opt.value ? 'glass-pill-btn text-white' : ''}" ${cfg.replyMode === opt.value ? '' : 'style="color: var(--muted);"'}>${opt.label}</button>`).join('')}
+          </div>
+          <p class="text-[11.5px] mt-1.5 leading-relaxed" style="color: var(--muted);">自动：本地秒回，复杂问题交云端；离线：只用本地，不调用云端；云端：每次交大模型回复。</p>
         </div>
         <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl" style="background: rgba(120, 120, 128, 0.12);">
           <span class="text-[13.5px] font-semibold">启用云端大模型</span>
@@ -1094,18 +1183,6 @@
           <button type="button" role="switch" aria-checked="${cfg.enabled ? 'true' : 'false'}" data-action="toggle-ai-enabled" class="ios-switch ${cfg.enabled ? 'is-on' : ''}">
             <span class="ios-switch-thumb"></span>
           </button>
-        </div>
-        <div>
-          <label class="field-label">回复模式</label>
-          ${renderSelectShell({
-            name: 'replyMode',
-            selected: cfg.replyMode,
-            options: [
-              { value: 'auto', label: '自动模式（默认）' },
-              { value: 'local', label: '仅本地离线' },
-              { value: 'cloud', label: '优先云端模型' }
-            ]
-          })}
         </div>
         <div>
           <label class="field-label">接口协议</label>

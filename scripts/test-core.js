@@ -55,6 +55,7 @@
     loadSource('js/cloud-sync-engine.js'),
     loadSource('js/cloud-sync-ui.js'),
     loadSource('js/ota.js'),
+    loadSource('js/components.js'),
     `
     let passed = 0;
     let failed = 0;
@@ -433,6 +434,140 @@
       assertEq(base.recipes.length, 0, 'deleted');
       applyItemToCloudBaseline(base, 'settings', 'store_settings', false, { expiryWarningMinutes: 90 });
       assertEq(base.settings.expiryWarningMinutes, 90, 'settings merged');
+    });
+
+    test('resolveCustomBgRestoreAction aligns iOS clear / keep / set rules', () => {
+      assertEq(resolveCustomBgRestoreAction({}).action, 'keep', 'missing field keeps');
+      assertEq(resolveCustomBgRestoreAction(null).action, 'keep', 'missing settings keeps');
+      assertEq(resolveCustomBgRestoreAction({ customBg: '' }).action, 'clear', 'empty clears');
+      assertEq(resolveCustomBgRestoreAction({ customBg: '   ' }).action, 'clear', 'blank clears');
+      assertEq(resolveCustomBgRestoreAction({ customBg: null }).action, 'clear', 'null clears');
+      assertEq(resolveCustomBgRestoreAction({ customBg: 'https://example.com/x.png' }).action, 'keep', 'non-data-image keeps');
+      assertEq(resolveCustomBgRestoreAction({ customBg: 123 }).action, 'keep', 'non-string keeps');
+      const valid = 'data:image/jpeg;base64,T0xEQkc=';
+      const setRes = resolveCustomBgRestoreAction({ customBg: '  ' + valid + '  ' });
+      assertEq(setRes.action, 'set', 'valid image sets');
+      assertEq(setRes.value, valid, 'valid image trimmed');
+    });
+
+    test('applyCustomBgRestoreToSettings writes clear / keep / set into target settings', () => {
+      const prevBg = 'data:image/jpeg;base64,T0xEQkc=';
+      const cleared = { customBg: prevBg, customBgCleared: false };
+      assertEq(applyCustomBgRestoreToSettings({ customBg: prevBg }, cleared, { customBg: '' }).action, 'clear', 'clear action');
+      assertEq(cleared.customBg, '', 'clear empties bg');
+      assertEq(cleared.customBgCleared, true, 'clear sets flag');
+      const kept = { customBg: '', customBgCleared: true };
+      assertEq(applyCustomBgRestoreToSettings({ customBg: prevBg, customBgCleared: false }, kept, {}).action, 'keep', 'keep action');
+      assertEq(kept.customBg, prevBg, 'keep restores prev bg');
+      assertEq(kept.customBgCleared, false, 'keep clears flag when bg present');
+      const nextBg = 'data:image/png;base64,TkVXQkc=';
+      const setTarget = { customBg: prevBg, customBgCleared: true };
+      assertEq(applyCustomBgRestoreToSettings({ customBg: prevBg }, setTarget, { customBg: nextBg }).action, 'set', 'set action');
+      assertEq(setTarget.customBg, nextBg, 'set writes new bg');
+      assertEq(setTarget.customBgCleared, false, 'set clears flag');
+    });
+
+    test('resolveWritePermForEntity maps origin and entity permissions', () => {
+      assertEq(resolveWritePermForEntity('recipe', 'brand'), 'recipeWrite', 'brand recipe');
+      assertEq(resolveWritePermForEntity('recipe', 'store'), 'storeRecipeWrite', 'store recipe');
+      assertEq(resolveWritePermForEntity('sop', 'brand'), 'sopWrite', 'brand sop');
+      assertEq(resolveWritePermForEntity('sop', 'store'), 'storeSopWrite', 'store sop');
+      assertEq(resolveWritePermForEntity('inventory'), 'inventoryWrite', 'inventory');
+      assertEq(resolveWritePermForEntity('batch'), 'batchWrite', 'batch');
+      assertEq(resolveWritePermForEntity('stocktake'), 'stocktakeSubmit', 'stocktake');
+      assertEq(resolveWritePermForEntity('hiddenBrand'), 'storeSettingsManage', 'hidden brand');
+      assertEq(resolveWritePermForEntity('brandSettings'), 'brandSettingsWrite', 'brand settings / snippets');
+      assertEq(resolveWritePermForEntity('fetchMaterial'), 'inventoryWrite', 'fetch material');
+    });
+
+    test('guardCloudWritable enforces per-entity perm and allows offline local mode', () => {
+      const prevCfg = localStorage.getItem(CLOUD_CONFIG_KEY);
+      const prevToast = globalThis.showToast;
+      globalThis.showToast = () => {};
+      try {
+        localStorage.removeItem(CLOUD_CONFIG_KEY);
+        assertEq(guardCloudWritable('修改仓库', 'inventoryWrite'), true, 'signed-out local full access');
+        localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify({
+          token: 'test-token',
+          user: { id: 'u1', role: 'staff' },
+          store: { storeId: 's1', name: '测试店' },
+          role: 'staff',
+          permissions: ['batchWrite', 'stocktakeSubmit']
+        }));
+        assertEq(guardCloudWritable('修改效期', 'batchWrite'), true, 'granted perm passes');
+        assertEq(guardCloudWritable('修改仓库', 'inventoryWrite'), false, 'missing perm blocked');
+        assertEq(guardCloudWritable('新增配方', ['recipeWrite', 'storeRecipeWrite']), false, 'array perm none granted blocked');
+        assertEq(guardCloudWritable('新增内容', ['inventoryWrite', 'batchWrite']), true, 'array perm any granted passes');
+        assertEq(guardCloudWritable('修改门店数据'), true, 'readonly guard passes when any write perm held');
+      } finally {
+        globalThis.showToast = prevToast;
+        if (prevCfg === null) localStorage.removeItem(CLOUD_CONFIG_KEY);
+        else localStorage.setItem(CLOUD_CONFIG_KEY, prevCfg);
+      }
+    });
+
+    test('isPrinterPrintReady unifies single and batch print readiness', () => {
+      assertEq(isPrinterPrintReady({ sn: '' }, true), false, 'signed in but no SN not ready');
+      assertEq(isPrinterPrintReady({ sn: '  ' }, true), false, 'blank SN not ready');
+      assertEq(isPrinterPrintReady({ sn: '921500001' }, true), true, 'SN + cloud hosted ready');
+      assertEq(isPrinterPrintReady({ sn: '921500001', user: 'u', ukey: 'k' }, false), true, 'SN + direct creds ready');
+      assertEq(isPrinterPrintReady({ sn: '921500001' }, false), false, 'SN only without cloud/direct not ready');
+      assertEq(isPrinterPrintReady({ user: 'u', ukey: 'k' }, false), false, 'direct creds without SN not ready');
+      assertEq(isPrinterPrintReady(null, true), false, 'missing cfg not ready');
+    });
+
+    test('shouldAutoRefreshExpiry only refreshes visible expiry tab without interruption', () => {
+      const base = { activeTab: 'expiry', documentHidden: false, modalOpen: false, confirmOpen: false, batchActive: false };
+      assertEq(shouldAutoRefreshExpiry(base), true, 'expiry visible refreshes');
+      assertEq(shouldAutoRefreshExpiry({ ...base, activeTab: 'recipes' }), false, 'other tab no refresh');
+      assertEq(shouldAutoRefreshExpiry({ ...base, documentHidden: true }), false, 'background page no refresh');
+      assertEq(shouldAutoRefreshExpiry({ ...base, modalOpen: true }), false, 'modal open no refresh');
+      assertEq(shouldAutoRefreshExpiry({ ...base, confirmOpen: true }), false, 'confirm open no refresh');
+      assertEq(shouldAutoRefreshExpiry({ ...base, batchActive: true }), false, 'batch mode no refresh');
+    });
+
+    test('categoryBadgeColor matches iOS semantic rules and hash fallback', () => {
+      assertEq(categoryBadgeColor('咖啡系列'), '#A2845E', 'coffee brown');
+      assertEq(categoryBadgeColor('现炸小食'), '#FF9500', 'snack orange');
+      assertEq(categoryBadgeColor('果茶系列'), '#FF2D55', 'fruit pink before tea');
+      assertEq(categoryBadgeColor('纯茶奶盖'), '#5856D6', 'milk cap indigo before tea');
+      assertEq(categoryBadgeColor('奶茶系列'), '#30B0C7', 'tea teal');
+      assertEq(categoryBadgeColor('季节限定'), categoryBadgeColor('季节限定'), 'hash stable');
+      assertTrue(__CATEGORY_BADGE_PALETTE.includes(categoryBadgeColor('季节限定')), 'hash in palette');
+    });
+
+    test('buildExportBackupObject honors bg and UKEY options, always strips AI key', () => {
+      const prev = JSON.parse(JSON.stringify(state.settings));
+      try {
+        state.settings.customBg = 'data:image/png;base64,AAAA';
+        state.settings.printer = { ...(state.settings.printer || {}), ukey: 'secret-ukey' };
+        state.settings.ai = { ...(state.settings.ai || {}), apiKey: 'secret-ai' };
+        const def = buildExportBackupObject({});
+        assertEq(def.settings.customBg, '', 'default excludes bg');
+        assertEq(def.settings.printer.ukey, '', 'default excludes ukey');
+        assertEq(def.settings.ai.apiKey, '', 'default excludes ai key');
+        const full = buildExportBackupObject({ includeCustomBg: true, includePrinterSecret: true });
+        assertEq(full.settings.customBg, 'data:image/png;base64,AAAA', 'opt-in includes bg');
+        assertEq(full.settings.printer.ukey, 'secret-ukey', 'opt-in includes ukey');
+        assertEq(full.settings.ai.apiKey, '', 'ai key always stripped');
+      } finally {
+        state.settings = prev;
+      }
+    });
+
+    test('renameRecipeSnippet renames in place and rejects duplicates', () => {
+      const prev = JSON.parse(JSON.stringify(state.settings));
+      try {
+        state.settings.ingredientSnippets = ['少冰版：', '热饮版：'];
+        const ok = renameRecipeSnippet('少冰版：', '去冰版', true);
+        assertEq(ok.ok, true, 'rename ok');
+        assertEq(ok.tag, '去冰版：', 'colon appended');
+        assertEq(getIngredientSnippets()[0], '去冰版：', 'position kept');
+        assertEq(renameRecipeSnippet('去冰版：', '热饮版', true).ok, false, 'duplicate rejected');
+        assertEq(renameRecipeSnippet('不存在：', '新标签', true).ok, false, 'missing rejected');
+      } finally {
+        state.settings = prev;
+      }
     });
 
     console.log('\\nSummary: ' + passed + ' passed, ' + failed + ' failed');

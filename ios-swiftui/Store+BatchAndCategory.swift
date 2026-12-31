@@ -58,6 +58,81 @@ extension ShopStore {
         showToast(favorite ? "已收藏 \(changed) 个配方" : "已取消收藏 \(changed) 个配方")
     }
 
+    func batchSetRecipesHidden(ids: Set<String>, hidden: Bool) {
+        guard !ids.isEmpty else { return }
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
+        let targetIds = state.recipes.filter { ids.contains($0.id) && !$0.isStoreOrigin }.map(\.id)
+        guard !targetIds.isEmpty else {
+            showToast("仅总部配方支持本店隐藏", isError: true)
+            return
+        }
+        var hiddenIds = Set(state.settings.hiddenBrandRecipeIds ?? [])
+        var changed = 0
+        for id in targetIds {
+            if hidden {
+                if hiddenIds.insert(id).inserted { changed += 1 }
+            } else {
+                if hiddenIds.remove(id) != nil { changed += 1 }
+            }
+        }
+        if changed > 0 {
+            state.settings.hiddenBrandRecipeIds = Array(hiddenIds)
+        }
+        showToast(hidden ? "已在本店隐藏 \(changed) 个总部配方" : "已恢复显示 \(changed) 个总部配方")
+    }
+
+    func batchSetSopHidden(ids: Set<String>, hidden: Bool) {
+        guard !ids.isEmpty else { return }
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
+        let targetIds = state.sopDocs.filter { ids.contains($0.id) && !$0.isStoreOrigin }.map(\.id)
+        guard !targetIds.isEmpty else {
+            showToast("仅总部备料支持本店隐藏", isError: true)
+            return
+        }
+        var hiddenIds = Set(state.settings.hiddenBrandSopIds ?? [])
+        var changed = 0
+        for id in targetIds {
+            if hidden {
+                if hiddenIds.insert(id).inserted { changed += 1 }
+            } else {
+                if hiddenIds.remove(id) != nil { changed += 1 }
+            }
+        }
+        if changed > 0 {
+            state.settings.hiddenBrandSopIds = Array(hiddenIds)
+        }
+        showToast(hidden ? "已在本店隐藏 \(changed) 项总部备料" : "已恢复显示 \(changed) 项总部备料")
+    }
+
+    func batchSetInventoryHidden(ids: Set<String>, hidden: Bool) {
+        guard !ids.isEmpty else { return }
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
+        let targetIds = state.inventory.filter { ids.contains($0.id) }.map(\.id)
+        guard !targetIds.isEmpty else { return }
+        var hiddenIds = Set(state.settings.hiddenInventoryIds ?? [])
+        var changed = 0
+        for id in targetIds {
+            if hidden {
+                if hiddenIds.insert(id).inserted { changed += 1 }
+            } else {
+                if hiddenIds.remove(id) != nil { changed += 1 }
+            }
+        }
+        if changed > 0 {
+            state.settings.hiddenInventoryIds = Array(hiddenIds)
+        }
+        showToast(hidden ? "已在本店隐藏 \(changed) 项原料" : "已恢复显示 \(changed) 项原料")
+    }
+
     func batchMoveInventory(ids: Set<String>, to rawCategory: String) {
         let cat = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ids.isEmpty, !cat.isEmpty else { return }

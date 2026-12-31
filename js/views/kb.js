@@ -145,7 +145,7 @@
       if (!container) return;
       const docs = getSopDocs();
       if (docs.length === 0) {
-        container.innerHTML = renderEmptyState('chef-hat', '还没有备料条目', '点击右上角「新备料」开始添加吧。');
+        container.innerHTML = renderEmptyState('chef-hat', '暂无匹配的备料标准', '点击右上角「+」添加新的备料标准');
         return;
       }
       const q = searchQuery.trim().toLowerCase();
@@ -182,7 +182,7 @@
 
       if (filtered.length === 0) {
         const emptyBatchHtml = typeof renderBatchHeaderHtml === 'function' ? renderBatchHeaderHtml('kb', []) : '';
-        container.innerHTML = emptyBatchHtml + renderEmptyState('search-x', '没有找到匹配的备料条目', '换个关键词或分类试试。') + hiddenHintHtml;
+        container.innerHTML = emptyBatchHtml + renderEmptyState('search-x', '暂无匹配的备料标准', '点击右上角「+」添加新的备料标准') + hiddenHintHtml;
         return;
       }
       const batchOn = typeof isBatchActiveFor === 'function' && isBatchActiveFor('kb');
@@ -193,11 +193,7 @@
         const isStoreOrigin = doc.origin === 'store';
         const isHidden = cloudOn && !isStoreOrigin && isHiddenFn('sop', doc.id);
         const canEditThis = isStoreOrigin ? canStoreWrite : canBrandWrite;
-        const originBadgeHtml = cloudOn
-          ? (isStoreOrigin
-            ? `<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">本店自建</span>`
-            : `<span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full font-semibold" style="color: var(--muted);">总部</span>`)
-          : '';
+        const originBadgeHtml = cloudOn ? renderOriginBadgeHtml(isStoreOrigin) : '';
         const hiddenBadgeHtml = isHidden
           ? `<span class="status-badge status-danger text-[10.5px] px-2 py-0.5 font-semibold">已隐藏</span>`
           : '';
@@ -207,7 +203,7 @@
         const activeVar = getActivePrepVariant(doc);
         const pillsHtml = variants.length > 0
           ? renderPillSelector({
-              label: '份量：',
+              label: '份量',
               options: variants.map(v => v.size),
               active: activeVar ? activeVar.size : '',
               action: 'switch-prep-size',
@@ -217,13 +213,11 @@
             })
           : '';
         const metaChips = [];
-        if (doc.shelfLife) metaChips.push(`<span class="glass-chip num-warning text-[10.5px] px-2 py-0.5 rounded-full font-semibold">${escapeHtml(doc.shelfLife)}</span>`);
-        if (doc.storage && doc.storage !== '现炸出品') metaChips.push(`<span class="glass-chip text-[10.5px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);">${escapeHtml(doc.storage)}</span>`);
-        const utensilsLine = [
-          doc.vessel ? `器皿：${doc.vessel}` : '',
-          doc.utensils && doc.utensils !== '/' ? `器具：${doc.utensils}` : ''
-        ].filter(Boolean).join(' · ');
-        const yieldText = (activeVar && activeVar.yieldInfo) ? activeVar.yieldInfo : (doc.yieldInfo || '');
+        if (doc.storage) metaChips.push(`<span class="glass-chip inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);"><i data-lucide="snowflake" class="w-3 h-3"></i>${escapeHtml(doc.storage)}</span>`);
+        if (doc.shelfLife) metaChips.push(`<span class="glass-chip inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full font-medium" style="color: var(--muted);"><i data-lucide="clock" class="w-3 h-3"></i>${escapeHtml(doc.shelfLife)}</span>`);
+        const utensilsLine = [doc.vessel, doc.utensils && doc.utensils !== '/' ? doc.utensils : '']
+          .map(v => String(v || '').trim()).filter(Boolean).join(' · ');
+        const yieldText = activeVar ? (activeVar.yieldInfo || '') : (doc.yieldInfo || '');
         const stepsHtml = typeof renderStructuredStepsHtml === 'function'
           ? renderStructuredStepsHtml(doc.content)
           : `<div class="recipe-ingredients-box text-[13.5px] leading-[1.68] whitespace-pre-line rounded-[18px] p-3.5">${escapeHtml(doc.content)}</div>`;
@@ -235,8 +229,8 @@
                 ${renderBatchCheckHtml('kb', doc.id)}
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <h3 class="text-[16px] font-bold tracking-tight truncate">${escapeHtml(doc.title)}</h3>
-                    <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(doc.category)}</span>
+                    <h3 class="text-[17px] font-semibold tracking-tight truncate">${escapeHtml(doc.title)}</h3>
+                    ${renderCategoryBadgeHtml(doc.category)}
                     ${originBadgeHtml}
                     ${hiddenBadgeHtml}
                   </div>
@@ -253,8 +247,8 @@
               <div class="min-w-0 flex-1">
                 <button type="button" data-action="toggle-kb" data-id="${escapeHtml(doc.id)}" class="w-full text-left">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <h3 class="text-[17px] font-bold tracking-tight">${escapeHtml(doc.title)}</h3>
-                    <span class="glass-chip text-[11px] px-2.5 py-0.5 rounded-full font-semibold" style="color: var(--accent-deep);">${escapeHtml(doc.category)}</span>
+                    <h3 class="text-[17px] font-semibold tracking-tight">${escapeHtml(doc.title)}</h3>
+                    ${renderCategoryBadgeHtml(doc.category)}
                     ${originBadgeHtml}
                     ${hiddenBadgeHtml}
                   </div>
@@ -263,58 +257,59 @@
                 </button>
                 ${pillsHtml}
               </div>
-              <button type="button" data-action="toggle-kb" data-id="${escapeHtml(doc.id)}" aria-label="${expanded ? '收起备料' : '展开备料'}" class="btn-tap glass-chip w-8 h-8 rounded-full flex items-center justify-center shrink-0" style="color: var(--muted);">
+              <button type="button" data-action="toggle-kb" data-id="${escapeHtml(doc.id)}" aria-label="${expanded ? '收起备料' : '展开备料'}" class="btn-tap hit-44 w-8 h-8 flex items-center justify-center shrink-0" style="color: var(--muted); background: transparent; border: none;">
                 <i data-lucide="${expanded ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4"></i>
               </button>
             </div>
             ${expanded ? `
               <div class="recipe-card-body px-4 pb-4 pt-3.5 space-y-3.5 relative z-10">
-                <div class="recipe-detail-grid${(activeVar || utensilsLine) && doc.content ? '' : ' is-single'}">
-                  ${(activeVar || utensilsLine) ? `
-                    <div class="space-y-3.5">
-                      ${activeVar ? `
-                        <div>
-                          <p class="prep-section-label"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i><span>原料配比（${escapeHtml(activeVar.size)}）</span></p>
-                          <div class="recipe-ingredients-box prep-kv-card">${renderPrepKeyValueLines(activeVar.ingredients)}</div>
-                        </div>
-                      ` : ''}
-                      ${utensilsLine ? `
-                        <div>
-                          <p class="prep-section-label"><i data-lucide="wrench" class="w-3.5 h-3.5"></i><span>器皿与器具</span></p>
-                          <div class="recipe-ingredients-box text-[13px] leading-relaxed rounded-[16px] px-3.5 py-2.5" style="color: var(--muted);">${escapeHtml(utensilsLine)}</div>
-                        </div>
-                      ` : ''}
-                    </div>
-                  ` : ''}
-                  ${(doc.content || yieldText || doc.tips) ? `
-                    <div class="space-y-3.5">
-                      ${doc.content ? `
-                        <div>
-                          <p class="prep-section-label"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>${activeVar ? '制作步骤' : '备料与操作说明'}</span></p>
-                          ${stepsHtml}
-                        </div>
-                      ` : ''}
-                      ${yieldText ? `
-                        <div>
-                          <p class="prep-section-label num-ok"><i data-lucide="cup-soda" class="w-3.5 h-3.5"></i><span>参考出杯 / 份量</span></p>
-                          <div class="kb-yield-box prep-kv-card">${renderPrepKeyValueLines(yieldText)}</div>
-                        </div>
-                      ` : ''}
-                      ${doc.tips ? `
-                        <div>
-                          <p class="prep-section-label num-warning"><i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i><span>注意事项</span></p>
-                          <div class="kb-tips-box text-[13px] leading-relaxed whitespace-pre-line rounded-[16px] px-3.5 py-3">${escapeHtml(doc.tips)}</div>
-                        </div>
-                      ` : ''}
-                    </div>
-                  ` : ''}
+                <div class="recipe-detail-grid">
+                  <div class="space-y-3.5">
+                    ${activeVar && String(activeVar.ingredients || '').trim() ? `
+                      <div>
+                        <p class="prep-section-label"><i data-lucide="leaf" class="w-3.5 h-3.5"></i><span>配比（${escapeHtml(activeVar.size)}）</span></p>
+                        <div class="recipe-ingredients-box prep-kv-card">${renderPrepKeyValueLines(activeVar.ingredients)}</div>
+                      </div>
+                    ` : ''}
+                    ${!activeVar && doc.summary ? `
+                      <div>
+                        <p class="prep-section-label"><i data-lucide="align-left" class="w-3.5 h-3.5"></i><span>摘要</span></p>
+                        <div class="recipe-ingredients-box text-[13px] leading-relaxed rounded-[16px] px-3.5 py-2.5">${escapeHtml(doc.summary)}</div>
+                      </div>
+                    ` : ''}
+                    ${yieldText ? `
+                      <div>
+                        <p class="prep-section-label"><i data-lucide="cup-soda" class="w-3.5 h-3.5"></i><span>参考出杯</span></p>
+                        <div class="kb-yield-box prep-kv-card">${renderPrepKeyValueLines(yieldText)}</div>
+                      </div>
+                    ` : ''}
+                    ${utensilsLine ? `
+                      <div>
+                        <p class="prep-section-label"><i data-lucide="wrench" class="w-3.5 h-3.5"></i><span>器皿与器具</span></p>
+                        <div class="recipe-ingredients-box text-[13px] leading-relaxed rounded-[16px] px-3.5 py-2.5" style="color: var(--muted);">${escapeHtml(utensilsLine)}</div>
+                      </div>
+                    ` : ''}
+                  </div>
+                  <div class="space-y-3.5">
+                    ${doc.content ? `
+                      <div>
+                        <p class="prep-section-label"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i><span>操作步骤</span></p>
+                        ${stepsHtml}
+                      </div>
+                    ` : ''}
+                    ${doc.tips ? `
+                      <div>
+                        <p class="prep-section-label num-warning"><i data-lucide="info" class="w-3.5 h-3.5"></i><span>注意事项</span></p>
+                        <div class="kb-tips-box text-[13px] leading-relaxed whitespace-pre-line rounded-[16px] px-3.5 py-3">${escapeHtml(doc.tips)}</div>
+                      </div>
+                    ` : ''}
+                  </div>
                 </div>
                 <div class="recipe-card-footer flex items-center justify-between gap-2 flex-wrap">
-                  <span class="text-[11.5px]" style="color: var(--muted);">更新于 ${escapeHtml(doc.updatedAt || offsetDate(0))}</span>
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <button type="button" data-action="kb-history" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
+                  <button type="button" data-action="kb-history" data-id="${escapeHtml(doc.id)}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-1.5 rounded-full" style="color: var(--muted);">
                       <i data-lucide="history" class="w-3.5 h-3.5"></i> v${getItemVersion(doc)} · 历史${Array.isArray(doc.revisions) && doc.revisions.length > 0 ? ` (${doc.revisions.length})` : ''}
-                    </button>
+                  </button>
+                  <div class="flex items-center gap-2 flex-wrap ml-auto">
                     ${canHideBrand && !isStoreOrigin ? `
                       <button type="button" data-action="toggle-hide-brand-sop" data-id="${escapeHtml(doc.id)}" data-hidden="${isHidden ? '0' : '1'}" class="btn-tap glass-chip inline-flex items-center gap-1 text-[12px] font-semibold px-3 py-1.5 rounded-full" style="color: var(--muted);">
                         <i data-lucide="${isHidden ? 'eye' : 'eye-off'}" class="w-3.5 h-3.5"></i> ${isHidden ? '恢复显示' : '本店隐藏'}
@@ -370,11 +365,11 @@
           ? (kbIsBrandScope ? renderBrandScopeHintHtml('备料/SOP') : renderStoreScopeHintHtml('备料/SOP'))
           : ''}
         <div>
-          <label class="field-label">备料名称 *</label>
+          <label class="field-label">备料标题 *</label>
           <input name="title" required value="${isEdit ? escapeHtml(doc.title) : ''}" placeholder="例如：摇美味奶茶 / 黄金珍珠" class="glass-input w-full" />
         </div>
         <div>
-          <label class="field-label">所属分类</label>
+          <label class="field-label">分类</label>
           ${renderSelectShell({
             name: 'category',
             selected: isEdit ? doc.category : (cats[0] || DEFAULT_SOP_CATEGORIES[0]),
@@ -384,12 +379,16 @@
         <div class="grid grid-cols-2 gap-2.5">
           <div>
             <label class="field-label">保存方式</label>
-            <input name="storage" value="${isEdit ? escapeHtml(doc.storage || '') : ''}" placeholder="如：冷藏 / 保温桶" class="glass-input w-full" />
+            <input name="storage" value="${isEdit ? escapeHtml(doc.storage || '') : ''}" placeholder="保存方式（如：冷藏保存）" class="glass-input w-full" />
           </div>
           <div>
-            <label class="field-label">保质期 / 时长</label>
-            <input name="shelfLife" value="${isEdit ? escapeHtml(doc.shelfLife || '') : ''}" placeholder="如：4小时 / 3天" class="glass-input w-full" />
+            <label class="field-label">保质期</label>
+            <input name="shelfLife" value="${isEdit ? escapeHtml(doc.shelfLife || '') : ''}" placeholder="保质期（如：4小时）" class="glass-input w-full" />
           </div>
+        </div>
+        <div>
+          <label class="field-label">摘要说明</label>
+          <input name="summary" value="${isEdit ? escapeHtml(doc.summary || '') : ''}" placeholder="一句话概括本项备料重点" class="glass-input w-full" />
         </div>
         <div class="space-y-2.5">
           <p class="field-label mb-0">多份量配比（可选）</p>
@@ -403,32 +402,28 @@
         </div>
         <div class="grid grid-cols-2 gap-2.5">
           <div>
-            <label class="field-label">存储器皿</label>
-            <input name="vessel" value="${isEdit ? escapeHtml(doc.vessel || '') : ''}" placeholder="如：量壶 / 份数盒" class="glass-input w-full" />
+            <label class="field-label">器皿</label>
+            <input name="vessel" value="${isEdit ? escapeHtml(doc.vessel || '') : ''}" placeholder="器皿（如：保温桶）" class="glass-input w-full" />
           </div>
           <div>
-            <label class="field-label">取用器具</label>
-            <input name="utensils" value="${isEdit ? escapeHtml(doc.utensils || '') : ''}" placeholder="如：0.5cm漏勺" class="glass-input w-full" />
+            <label class="field-label">器具</label>
+            <input name="utensils" value="${isEdit ? escapeHtml(doc.utensils || '') : ''}" placeholder="器具（如：电子秤、滤网）" class="glass-input w-full" />
           </div>
         </div>
         <div>
-          <label class="field-label">摘要说明</label>
-          <input name="summary" value="${isEdit ? escapeHtml(doc.summary || '') : ''}" placeholder="一句话概括本项备料重点" class="glass-input w-full" />
-        </div>
-        <div>
-          <label class="field-label">制作步骤 / 操作说明 *</label>
-          <textarea name="content" rows="5" required placeholder="1. ...\n2. ...\n3. ..." class="glass-input w-full px-3.5 py-2.5 rounded-2xl text-[13.5px]">${isEdit ? escapeHtml(doc.content || '') : ''}</textarea>
-        </div>
-        <div>
-          <label class="field-label">参考出杯 / 份量（可选）</label>
+          <label class="field-label">通用参考出杯</label>
           <textarea name="yieldInfo" rows="2" placeholder="如：1L/瓶 · 某饮品 5 杯" class="glass-input w-full px-3.5 py-2 rounded-2xl text-[13px]">${isEdit ? escapeHtml(doc.yieldInfo || '') : ''}</textarea>
         </div>
         <div>
-          <label class="field-label">注意事项 / 补救方法（可选）</label>
+          <label class="field-label">制作步骤 *</label>
+          <textarea name="content" rows="5" required placeholder="1. ...\n2. ...\n3. ..." class="glass-input w-full px-3.5 py-2.5 rounded-2xl text-[13.5px]">${isEdit ? escapeHtml(doc.content || '') : ''}</textarea>
+        </div>
+        <div>
+          <label class="field-label">注意事项</label>
           <textarea name="tips" rows="2" placeholder="如：不能用热水解冻 / 开封后冷藏3天" class="glass-input w-full px-3.5 py-2 rounded-2xl text-[13px]">${isEdit ? escapeHtml(doc.tips || '') : ''}</textarea>
         </div>
         <div class="space-y-2 pt-1">
-          <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存备料'}</button>
+          <button type="submit" class="btn-tap glass-pill-btn w-full py-3 rounded-full text-[14px] font-bold text-white">${isEdit ? '保存修改' : '保存'}</button>
           ${isEdit ? `
             <div class="variant-editor-card space-y-2">
               <div class="flex items-center justify-between">
@@ -570,12 +565,12 @@
 
       form.dataset.mode = 'prep-settings';
       delete form.dataset.editId;
-      title.textContent = '备料设置 · 分类管理';
+      title.textContent = '备料分类管理';
       form.innerHTML = `
         <p class="text-[12.5px] leading-relaxed" style="color: var(--muted);">按住卡片或左侧手柄上下拖动可调整顺序；默认和自定义分类都可改名，改名后已有备料会自动同步。</p>
         <div class="flex gap-2">
-          <input id="new-prep-cat-input" type="text" placeholder="输入新备料分类（如 糖浆预调）" class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
-          <button type="button" data-action="add-prep-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">+ 添加</button>
+          <input id="new-prep-cat-input" type="text" placeholder="输入新分类名称..." class="glass-input flex-1 min-w-0 px-3 py-2.5 rounded-xl text-[13.5px]" />
+          <button type="button" data-action="add-prep-cat" class="btn-tap glass-pill-btn px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-white shrink-0">添加</button>
         </div>
         <div id="prep-cat-list" class="space-y-2"></div>
         <button type="submit" class="btn-tap glass-chip w-full py-2.5 rounded-full text-[13.5px] font-semibold">完成</button>

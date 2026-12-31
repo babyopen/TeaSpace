@@ -71,20 +71,22 @@ struct CategoryBadge: View {
     }
 }
 
-/// 总部/本店来源徽标（与 Web originBadge 对齐，仅云端登录时展示）
+/// 门店自建来源徽标（仅云端登录且为门店自建时展示“自建”，总部条目不展示）
 struct OriginBadge: View {
     @Environment(\.colorScheme) private var scheme
     let isStoreOrigin: Bool
     var body: some View {
-        let tint: Color = isStoreOrigin ? .green : .blue
-        Text(isStoreOrigin ? "本店自建" : "总部")
-            .font(.caption2.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        if isStoreOrigin {
+            let tint: Color = .green
+            Text("自建")
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(tint.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        }
     }
 }
 
@@ -110,12 +112,12 @@ struct HiddenBrandItemsSheet: View {
 
     var body: some View {
         InsetSheetContainer(title: "已隐藏的总部条目") {
-            if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty {
+            if store.hiddenBrandRecipes.isEmpty && store.hiddenBrandSopDocs.isEmpty && store.hiddenInventoryItems.isEmpty {
                 Section {
                     ContentUnavailableView(
-                        "没有已隐藏的总部条目",
+                        "没有已隐藏的条目",
                         systemImage: "eye",
-                        description: Text("在本店隐藏的总部配方与备料会出现在这里，可随时恢复显示")
+                        description: Text("在本店隐藏的配方、备料与仓库原料会出现在这里，可随时恢复显示")
                     )
                     .listRowBackground(Color.clear)
                 }
@@ -160,7 +162,27 @@ struct HiddenBrandItemsSheet: View {
                 }
                 .insetGroupedRow()
             }
-            if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty {
+            if !store.hiddenInventoryItems.isEmpty {
+                Section("仓库原料（\(store.hiddenInventoryItems.count)）") {
+                    ForEach(store.hiddenInventoryItems) { item in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.body.weight(.medium))
+                                Text(item.category).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复显示") {
+                                store.setInventoryHidden(item.id, hidden: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.brand(for: scheme))
+                            .disabled(!store.canHideInventory)
+                        }
+                    }
+                }
+                .insetGroupedRow()
+            }
+            if !store.hiddenBrandRecipes.isEmpty || !store.hiddenBrandSopDocs.isEmpty || !store.hiddenInventoryItems.isEmpty {
                 Section {
                     Button("全部恢复显示") {
                         store.restoreAllHiddenBrandItems()
@@ -168,7 +190,7 @@ struct HiddenBrandItemsSheet: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(AppTheme.brand(for: scheme))
                     .frame(maxWidth: .infinity)
-                    .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop)
+                    .disabled(!store.canHideBrandRecipes && !store.canHideBrandSop && !store.canHideInventory)
                 }
                 .insetGroupedRow()
             }
@@ -223,11 +245,7 @@ struct RecipesView: View {
     }
 
     private func toggleSelection(_ id: String) {
-        if selectedIds.contains(id) {
-            selectedIds.remove(id)
-        } else {
-            selectedIds.insert(id)
-        }
+        selectedIds.toggleMembership(id)
     }
 
     private var filters: [String] {
@@ -259,8 +277,7 @@ struct RecipesView: View {
 
     /// 无搜索词时被本店隐藏过滤掉的总部配方数（底部提示行计数，与 Web 一致）
     private var hiddenBrandRecipeCount: Int {
-        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-              store.isCloudSignedIn, !store.canWriteBrandRecipes else { return 0 }
+        guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return 0 }
         var count = 0
         for r in store.state.recipes where !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) {
             count += 1
@@ -274,8 +291,7 @@ struct RecipesView: View {
         let effectiveFilter = activeFilters.contains(selectedFilter) ? selectedFilter : "全部"
         return store.state.recipes.filter { r in
             if !isSearching {
-                if store.isCloudSignedIn && !store.canWriteBrandRecipes
-                    && !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) { return false }
+                if !r.isStoreOrigin && store.isBrandRecipeHidden(r.id) { return false }
                 if effectiveFilter == "收藏" { return r.favorite }
                 if effectiveFilter == "上新" { return r.isCurrentlyNew }
                 if effectiveFilter != "全部" && r.category.trimmingCharacters(in: .whitespacesAndNewlines) != effectiveFilter { return false }
@@ -315,12 +331,16 @@ struct RecipesView: View {
         let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
 
         return NavigationStack {
+            ScrollViewReader { scrollProxy in
             List {
-                // 分类筛选栏
-                Section {
-                    FilterBarView(options: currentFilters, selection: $selectedFilter)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
+                // 顶部分类胶囊栏（在顶部时展开显示，上滑后收起为导航栏左侧 [ = ] 按钮）
+                if searchText.trimmingCharacters(in: .whitespaces).isEmpty && !currentFilters.isEmpty {
+                    Section {
+                        FilterBarView(options: currentFilters, selection: $selectedFilter)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+                    .id("recipe-top-filter")
                 }
 
                 // 配方列表
@@ -385,6 +405,16 @@ struct RecipesView: View {
                                                 editorTarget = .edit(recipe)
                                             } label: {
                                                 Label("编辑配方", systemImage: "pencil")
+                                            }
+                                        }
+
+                                        if store.canHideBrandRecipes && !recipe.isStoreOrigin {
+                                            let isHidden = store.isBrandRecipeHidden(recipe.id)
+                                            Button {
+                                                store.setBrandRecipeHidden(recipe.id, hidden: !isHidden)
+                                                if !isHidden && expandedId == recipe.id { expandedId = nil }
+                                            } label: {
+                                                Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
                                             }
                                         }
 
@@ -457,7 +487,7 @@ struct RecipesView: View {
                 hiddenSelectedCount: hiddenSelCount,
                 allVisibleSelected: allSelected,
                 hasVisibleItems: !visibleIds.isEmpty,
-                searchPrompt: "搜索饮品、原料或步骤...",
+                searchPrompt: "搜索饮品、原料...",
                 searchText: $searchText,
                 onToggleSelectAll: {
                     if allSelected {
@@ -466,15 +496,43 @@ struct RecipesView: View {
                         selectedIds.formUnion(visibleIds)
                     }
                 },
-                onCancelBatch: { exitBatchMode() }
-            ) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("备料") {
-                        showPrep = true
+                onCancelBatch: { exitBatchMode() },
+                leading: {
+                    let activeFilter = currentFilters.contains(selectedFilter) ? selectedFilter : "全部"
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            ForEach(currentFilters, id: \.self) { option in
+                                Button {
+                                    selectedFilter = option
+                                    withAnimation(AppMotion.spring(response: 0.28, dampingFraction: 0.88, reduceMotion: reduceMotion)) {
+                                        scrollProxy.scrollTo("recipe-top-filter", anchor: .top)
+                                    }
+                                } label: {
+                                    if activeFilter == option {
+                                        Label(option, systemImage: "checkmark")
+                                    } else {
+                                        Text(option)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: activeFilter == "全部" ? "equal" : "equal.circle.fill")
+                                .foregroundStyle(activeFilter == "全部" ? Color.primary : AppTheme.brand(for: scheme))
+                        }
+                        .accessibilityLabel("筛选分类，当前\(activeFilter)")
                     }
                 }
-                if !store.isCloudReadOnly {
-                    ToolbarItem(placement: .topBarTrailing) {
+            ) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showPrep = true
+                    } label: {
+                        Text("备料")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityLabel("备料")
+
+                    if !store.isCloudReadOnly {
                         Button {
                             createKind = .recipe
                             sharedCreateTitle = ""
@@ -482,50 +540,71 @@ struct RecipesView: View {
                         } label: {
                             Label("新增配方", systemImage: "plus")
                         }
+                        .accessibilityLabel("新增配方")
                     }
                 }
             }
             .batchBottomToolbar(
                 isActive: isBatchMode,
                 hideTabBar: isBatchMode,
-                items: [
-                    BatchActionItem(
-                        id: "move",
-                        title: "移动",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchMoveSheet = true
-                    },
-                    BatchActionItem(
-                        id: "new",
-                        title: batchAllNew ? "取消上新" : "上新",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
-                        exitBatchMode()
-                    },
-                    BatchActionItem(
-                        id: "fav",
-                        title: batchAllFavorite ? "取消收藏" : "收藏",
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
-                        exitBatchMode()
-                    },
-                    BatchActionItem(
-                        id: "delete",
-                        title: "删除",
-                        isDestructive: true,
-                        isDisabled: selectedIds.isEmpty
-                    ) {
-                        showBatchDeleteConfirm = true
+                items: {
+                    let selectedBrandRecipes = selectedRecipes.filter { !$0.isStoreOrigin }
+                    let allSelectedBrandHidden = !selectedBrandRecipes.isEmpty && selectedBrandRecipes.allSatisfy { store.isBrandRecipeHidden($0.id) }
+                    var items: [BatchActionItem] = [
+                        BatchActionItem(
+                            id: "move",
+                            title: "移动",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchMoveSheet = true
+                        },
+                        BatchActionItem(
+                            id: "new",
+                            title: batchAllNew ? "取消上新" : "上新",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            store.batchSetRecipesNew(ids: selectedIds, isNew: !batchAllNew)
+                            exitBatchMode()
+                        },
+                        BatchActionItem(
+                            id: "fav",
+                            title: batchAllFavorite ? "取消收藏" : "收藏",
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            store.batchSetRecipesFavorite(ids: selectedIds, favorite: !batchAllFavorite)
+                            exitBatchMode()
+                        }
+                    ]
+                    if store.canHideBrandRecipes {
+                        items.append(
+                            BatchActionItem(
+                                id: "hide",
+                                title: allSelectedBrandHidden ? "恢复" : "隐藏",
+                                isDisabled: selectedBrandRecipes.isEmpty
+                            ) {
+                                store.batchSetRecipesHidden(ids: selectedIds, hidden: !allSelectedBrandHidden)
+                                exitBatchMode()
+                            }
+                        )
                     }
-                ]
+                    items.append(
+                        BatchActionItem(
+                            id: "delete",
+                            title: "删除",
+                            isDestructive: true,
+                            isDisabled: selectedIds.isEmpty
+                        ) {
+                            showBatchDeleteConfirm = true
+                        }
+                    )
+                    return items
+                }()
             )
             .sheet(isPresented: $showPrep) {
                 PrepSheetWrapper()
                     .environmentObject(store)
                     .tint(AppTheme.brand(for: scheme))
+            }
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: batchHapticTick)
@@ -634,8 +713,8 @@ struct RecipesView: View {
     private func recipeHeaderBadges(_ recipe: Recipe, showFavorite: Bool = false) -> some View {
         HStack(spacing: 6) {
             CategoryBadge(text: recipe.category)
-            if store.isCloudSignedIn {
-                OriginBadge(isStoreOrigin: recipe.isStoreOrigin)
+            if store.isCloudSignedIn && recipe.isStoreOrigin {
+                OriginBadge(isStoreOrigin: true)
             }
             if store.isCloudSignedIn && !recipe.isStoreOrigin && store.isBrandRecipeHidden(recipe.id) {
                 HiddenBrandBadge()
@@ -827,45 +906,6 @@ struct RecipesView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    if store.canHideBrandRecipes && !recipe.isStoreOrigin {
-                        let isHidden = store.isBrandRecipeHidden(recipe.id)
-                        Button {
-                            store.setBrandRecipeHidden(recipe.id, hidden: !isHidden)
-                            if !isHidden && expandedId == recipe.id { expandedId = nil }
-                        } label: {
-                            Label(isHidden ? "恢复显示" : "本店隐藏", systemImage: isHidden ? "eye" : "eye.slash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if recipe.isStoreOrigin ? store.canWriteStoreRecipes : store.canWriteBrandRecipes {
-                        Button {
-                            editorTarget = .edit(recipe)
-                        } label: {
-                            Label("编辑配方", systemImage: "pencil")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            pendingDeleteRecipe = recipe
-                        } label: {
-                            Label("删除配方", systemImage: "trash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.red)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill()
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
                 .padding(.top, 4)
         }
@@ -873,1164 +913,3 @@ struct RecipesView: View {
     }
 }
 
-struct RecipeEditorSheet: View {
-    @EnvironmentObject private var store: ShopStore
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-
-    let existing: Recipe?
-    let categories: [String]
-    var createKind: Binding<FormulaCreateKind>? = nil
-    var sharedTitle: Binding<String>? = nil
-    let onSave: (Recipe) -> Void
-    let onDelete: (String) -> Void
-
-    private let presetSizes = ["中杯", "大杯", "霸王杯"]
-
-    @State private var name: String
-    @State private var category: String
-    @State private var favorite: Bool
-    @State private var isNew: Bool
-    @State private var newUntil: String
-    @State private var variants: [CupVariant]
-    @State private var activeVariantIndex = 0
-    @State private var customSizeName = ""
-    @State private var showAddCustomSize = false
-    @State private var newSnippetName = ""
-    @State private var snippetAlertTarget: SnippetTarget?
-    @State private var editingSnippet: SnippetEditTarget?
-    @State private var editingSnippetText = ""
-    @State private var pendingDeleteSnippet: SnippetEditTarget?
-    @State private var showSaveVersionAlert = false
-    @State private var newVersionNote = ""
-    @State private var duplicateRecipeAlert: Recipe?
-    @State private var pendingRemoveVariantIndex: Int?
-    @FocusState private var focusedField: EditorFocus?
-
-    private enum EditorFocus: Hashable {
-        case name, variantName, ingredients, steps
-    }
-
-    private enum SnippetTarget {
-        case ingredient, step
-    }
-
-    private struct SnippetEditTarget {
-        let tag: String
-        let isIngredient: Bool
-    }
-
-    private var isDirty: Bool {
-        if let existing {
-            let origVariants = existing.variants.isEmpty
-                ? [CupVariant(size: existing.size, ingredients: existing.ingredients, steps: existing.steps)]
-                : existing.variants
-            let origIsNew = existing.isNew == true && ((existing.newUntil ?? "").isEmpty || String((existing.newUntil ?? "").prefix(10)) >= DateHelper.offsetDate(0))
-            return name != existing.name
-                || category != existing.category
-                || favorite != existing.favorite
-                || isNew != origIsNew
-                || variants != origVariants
-        }
-        return !name.trimmingCharacters(in: .whitespaces).isEmpty
-            || variants.contains { !$0.ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.steps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
-    // 与 Web 必填对齐：名称、各杯型名与配比必填，首杯型步骤必填（其余杯型留空沿用首杯型）
-    private var isFormValid: Bool {
-        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-        guard !variants.isEmpty else { return false }
-        guard variants.allSatisfy({
-            !$0.size.trimmingCharacters(in: .whitespaces).isEmpty
-                && !$0.ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) else { return false }
-        return !variants[0].steps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var displayCategories: [String] {
-        if let existing, !existing.category.isEmpty, !categories.contains(existing.category) {
-            return [existing.category] + categories
-        }
-        return categories.isEmpty ? ["奶茶系列"] : categories
-    }
-
-    init(
-        existing: Recipe?,
-        categories: [String],
-        createKind: Binding<FormulaCreateKind>? = nil,
-        sharedTitle: Binding<String>? = nil,
-        onSave: @escaping (Recipe) -> Void,
-        onDelete: @escaping (String) -> Void
-    ) {
-        self.existing = existing
-        self.categories = categories
-        self.createKind = createKind
-        self.sharedTitle = sharedTitle
-        self.onSave = onSave
-        self.onDelete = onDelete
-
-        if let r = existing {
-            let initialCats = categories.isEmpty ? [r.category] : categories
-            let today = DateHelper.offsetDate(0)
-            let storedUntil = (r.newUntil ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let activeNew = r.isNew == true && (storedUntil.isEmpty || String(storedUntil.prefix(10)) >= today)
-            _name = State(initialValue: r.name)
-            _category = State(initialValue: initialCats.contains(r.category) ? r.category : r.category)
-            _favorite = State(initialValue: r.favorite)
-            _isNew = State(initialValue: activeNew)
-            _newUntil = State(initialValue: activeNew ? (storedUntil.isEmpty ? DateHelper.offsetDate(30) : String(storedUntil.prefix(10))) : "")
-            _variants = State(
-                initialValue: r.variants.isEmpty
-                    ? [CupVariant(size: r.size, ingredients: r.ingredients, steps: r.steps)]
-                    : r.variants
-            )
-        } else {
-            _name = State(initialValue: sharedTitle?.wrappedValue ?? "")
-            _category = State(initialValue: categories.first ?? "奶茶系列")
-            _favorite = State(initialValue: false)
-            _isNew = State(initialValue: true)
-            _newUntil = State(initialValue: DateHelper.offsetDate(30))
-            _variants = State(initialValue: [CupVariant(size: "中杯", ingredients: "", steps: "")])
-        }
-    }
-
-    var body: some View {
-        GlassEditorSheet(
-            title: existing == nil ? "新增配方" : "编辑配方",
-            saveLabel: existing == nil ? "保存" : "保存修改",
-            saveDisabled: !isFormValid,
-            isDirty: isDirty,
-            deleteTitle: existing != nil ? "删除配方" : nil,
-            deleteConfirmTitle: "确认删除配方？",
-            deleteMessage: "删除后将无法撤销，建议先备份数据。",
-            onSave: save,
-            onDelete: existing.map { r in { onDelete(r.id) } },
-            dismissKeyboardAction: { focusedField = nil }
-        ) {
-            if existing == nil, let kindBinding = createKind {
-                Section {
-                    Picker("新增类型", selection: kindBinding) {
-                        ForEach(FormulaCreateKind.allCases) { kind in
-                            Text(kind.rawValue).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-            }
-            basicInfoSection
-            variantSection
-                .glassSheetRowBackground()
-            if variants.indices.contains(activeVariantIndex) {
-                ingredientsSection(at: activeVariantIndex)
-                stepsSection(at: activeVariantIndex)
-            }
-            if existing != nil {
-                versionSection
-            }
-        }
-        .alert(
-            "移除杯型",
-            isPresented: Binding(
-                get: { pendingRemoveVariantIndex != nil },
-                set: { if !$0 { pendingRemoveVariantIndex = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) {
-                pendingRemoveVariantIndex = nil
-            }
-            Button("移除", role: .destructive) {
-                if let idx = pendingRemoveVariantIndex {
-                    removeVariant(at: idx)
-                }
-                pendingRemoveVariantIndex = nil
-            }
-        } message: {
-            let size = pendingRemoveVariantIndex.flatMap { variants.indices.contains($0) ? variants[$0].size : nil } ?? ""
-            Text("确定移除杯型「\(size)」吗？该杯型的配比与步骤将一并删除。")
-        }
-        .alert("保存为新版本", isPresented: $showSaveVersionAlert) {
-            TextField("修改备注（选填，如：冰糖减 5ml）", text: $newVersionNote)
-            Button("保存新版本") {
-                let recipe = buildRecipe()
-                if let dup = store.findRecipeByName(recipe.name, excludingId: existing?.id) {
-                    store.showToast("已存在同名配方「\(dup.name)」，请换个名称", isError: true)
-                    return
-                }
-                store.saveRecipeNewVersion(recipe, note: newVersionNote)
-                newVersionNote = ""
-                dismiss()
-            }
-            Button("取消", role: .cancel) {
-                newVersionNote = ""
-            }
-        } message: {
-            Text("将先把当前已保存的 v\(existing?.currentVersion ?? 1) 存入历史，再写入新内容为 v\((existing?.currentVersion ?? 1) + 1)。")
-        }
-        .alert(
-            "已存在同名配方",
-            isPresented: Binding(
-                get: { duplicateRecipeAlert != nil },
-                set: { if !$0 { duplicateRecipeAlert = nil } }
-            ),
-            presenting: duplicateRecipeAlert
-        ) { dup in
-            Button("更新为新版本") {
-                var next = buildRecipe()
-                next.id = dup.id
-                next.name = dup.name
-                next.favorite = dup.favorite || next.favorite
-                next.version = dup.version
-                next.revisions = dup.revisions
-                store.saveRecipeNewVersion(next, note: "同名新增覆盖前自动备份")
-                duplicateRecipeAlert = nil
-                dismiss()
-            }
-            Button("取消", role: .cancel) {
-                duplicateRecipeAlert = nil
-            }
-        } message: { dup in
-            Text("配方库中已有「\(dup.name)」（当前 v\(dup.currentVersion)），是否更新为新版本 v\(dup.currentVersion + 1)？旧版本将自动存入历史配方。")
-        }
-        .alert("新增自定义杯型", isPresented: $showAddCustomSize) {
-            TextField("如：分享桶 1.5L", text: $customSizeName)
-            Button("添加") {
-                addVariant(customSizeName)
-                customSizeName = ""
-            }
-            Button("取消", role: .cancel) {
-                customSizeName = ""
-            }
-        } message: {
-            Text("输入杯型名称后点击添加，将自动复制当前配比。")
-        }
-        .alert(
-            snippetAlertTarget == .ingredient ? "新增原料配比标签" : "新增制作步骤标签",
-            isPresented: Binding(
-                get: { snippetAlertTarget != nil },
-                set: { if !$0 { snippetAlertTarget = nil } }
-            )
-        ) {
-            TextField("如：少冰版", text: $newSnippetName)
-            Button("添加") {
-                if let target = snippetAlertTarget {
-                    store.addSnippet(newSnippetName, isIngredient: target == .ingredient)
-                }
-                newSnippetName = ""
-                snippetAlertTarget = nil
-            }
-            Button("取消", role: .cancel) {
-                newSnippetName = ""
-                snippetAlertTarget = nil
-            }
-        } message: {
-            Text("自动在末尾补全冒号，长按任意标签可修改或删除。")
-        }
-        .alert(
-            "修改标签「\(editingSnippet?.tag ?? "")」",
-            isPresented: Binding(
-                get: { editingSnippet != nil },
-                set: { if !$0 { editingSnippet = nil } }
-            )
-        ) {
-            TextField("输入新标签名称", text: $editingSnippetText)
-            Button("保存") {
-                if let target = editingSnippet {
-                    store.renameSnippet(from: target.tag, to: editingSnippetText, isIngredient: target.isIngredient)
-                }
-                editingSnippetText = ""
-                editingSnippet = nil
-            }
-            Button("取消", role: .cancel) {
-                editingSnippetText = ""
-                editingSnippet = nil
-            }
-        } message: {
-            Text("保存后将自动在末尾补全冒号。")
-        }
-        .alert(
-            "删除标签",
-            isPresented: Binding(
-                get: { pendingDeleteSnippet != nil },
-                set: { if !$0 { pendingDeleteSnippet = nil } }
-            ),
-            presenting: pendingDeleteSnippet
-        ) { target in
-            Button("取消", role: .cancel) {
-                pendingDeleteSnippet = nil
-            }
-            Button("删除", role: .destructive) {
-                store.removeSnippet(target.tag, isIngredient: target.isIngredient)
-                pendingDeleteSnippet = nil
-            }
-        } message: { target in
-            Text("确定删除标签「\(target.tag)」吗？删除后仅移除快捷标签，不影响已保存配方中的内容。")
-        }
-    }
-
-    private var currentVersionNumber: Int {
-        existing?.currentVersion ?? 1
-    }
-
-    private var saveNewVersionLabel: String {
-        "保存为新版本（当前 v\(currentVersionNumber) → v\(currentVersionNumber + 1)）"
-    }
-
-    private var basicInfoSection: some View {
-        Section("基本信息") {
-            TextField("饮品名称 *", text: $name)
-                .focused($focusedField, equals: .name)
-                .onChange(of: name) { _, newValue in
-                    if existing == nil {
-                        sharedTitle?.wrappedValue = newValue
-                    }
-                }
-            Picker("分类", selection: $category) {
-                ForEach(displayCategories, id: \.self) { cat in
-                    Text(cat).tag(cat)
-                }
-            }
-            Toggle("标为收藏", isOn: $favorite)
-            Toggle(isOn: Binding(
-                get: { isNew },
-                set: { next in
-                    isNew = next
-                    newUntil = next ? DateHelper.offsetDate(30) : ""
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("标为上新")
-                    Text(isNew && !newUntil.isEmpty ? "展示至 \(newUntil)" : "默认展示 30 天")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .glassSheetRowBackground()
-    }
-
-    private func snippetChip(tag: String, isIngredient: Bool) -> some View {
-        Button {
-            appendSnippet(tag, toIngredients: isIngredient)
-        } label: {
-            Text("+ \(tag)")
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(AppTheme.brand(for: scheme))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .softActionPill(tint: AppTheme.brand(for: scheme))
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Section("标签「\(tag)」") {
-                Button {
-                    editingSnippetText = tag.trimmingCharacters(in: CharacterSet(charactersIn: "：:"))
-                    editingSnippet = SnippetEditTarget(tag: tag, isIngredient: isIngredient)
-                } label: {
-                    Label("修改「\(tag)」", systemImage: "pencil")
-                }
-                Button(role: .destructive) {
-                    pendingDeleteSnippet = SnippetEditTarget(tag: tag, isIngredient: isIngredient)
-                } label: {
-                    Label("删除「\(tag)」", systemImage: "trash")
-                }
-            }
-        }
-    }
-
-    private func addSnippetButton(target: SnippetTarget, label: String) -> some View {
-        Button {
-            newSnippetName = ""
-            snippetAlertTarget = target
-        } label: {
-            Image(systemName: "plus")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(AppTheme.brand(for: scheme))
-                .frame(width: 28, height: 28)
-                .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
-    private func ingredientsSection(at index: Int) -> some View {
-        let sizeTitle = variants[index].size
-        let tags = store.state.settings.ingredientSnippets
-        return Section("【\(sizeTitle)】原料配比") {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(tags, id: \.self) { tag in
-                        snippetChip(tag: tag, isIngredient: true)
-                    }
-                    addSnippetButton(target: .ingredient, label: "添加原料配比标签")
-                }
-                .padding(.vertical, 2)
-            }
-
-            ZStack(alignment: .topLeading) {
-                if variants[index].ingredients.isEmpty {
-                    Text("例如：\n冰沙版：\n冰糖：45ml\n茉莉：100ml\n加料：桑甚原浆 60ml")
-                        .font(.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $variants[index].ingredients)
-                    .font(.body)
-                    .focused($focusedField, equals: .ingredients)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 132)
-            }
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .glassSheetRowBackground()
-    }
-
-    private func stepsSection(at index: Int) -> some View {
-        let sizeTitle = variants[index].size
-        let tags = store.state.settings.stepSnippets
-        return Section("【\(sizeTitle)】制作步骤（留空沿用首杯型）") {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(tags, id: \.self) { tag in
-                        snippetChip(tag: tag, isIngredient: false)
-                    }
-                    addSnippetButton(target: .step, label: "添加制作步骤标签")
-                }
-                .padding(.vertical, 2)
-            }
-
-            ZStack(alignment: .topLeading) {
-                if variants[index].steps.isEmpty {
-                    Text("例如：\n冰饮：纸杯中加料→摇杯加冰糖、茶汤→加冰块摇匀\n去冰：…\n注：可提前备料冷藏")
-                        .font(.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $variants[index].steps)
-                    .font(.body)
-                    .focused($focusedField, equals: .steps)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 132)
-            }
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .glassSheetRowBackground()
-    }
-
-    @ViewBuilder
-    private var versionSection: some View {
-        Section("版本管理") {
-            Button {
-                newVersionNote = ""
-                showSaveVersionAlert = true
-            } label: {
-                Label(saveNewVersionLabel, systemImage: "clock.badge.plus")
-            }
-            .disabled(!isFormValid)
-        }
-        .glassSheetRowBackground()
-    }
-
-    private func hasVariantSize(_ size: String) -> Bool {
-        variants.contains { $0.size == size }
-    }
-
-    @ViewBuilder
-    private var variantSection: some View {
-        Section("杯型规格") {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(variants.indices, id: \.self) { idx in
-                        variantTabButton(at: idx)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(presetSizes, id: \.self) { preset in
-                        presetSizeButton(preset)
-                    }
-
-                    Button {
-                        customSizeName = ""
-                        showAddCustomSize = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(AppTheme.brand(for: scheme))
-                            .frame(width: 28, height: 28)
-                            .softActionPill(tint: AppTheme.brand(for: scheme), in: Circle())
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("添加自定义杯型")
-                }
-                .padding(.vertical, 2)
-            }
-
-            if variants.indices.contains(activeVariantIndex) {
-                HStack {
-                    Text("当前规格名")
-                        .foregroundStyle(.secondary)
-                    TextField("杯型名称（如 中杯）", text: $variants[activeVariantIndex].size)
-                        .multilineTextAlignment(.trailing)
-                        .focused($focusedField, equals: .variantName)
-                    if variants.count > 1 {
-                        Button(role: .destructive) {
-                            requestRemoveVariant(at: activeVariantIndex)
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.leading, 6)
-                    }
-                }
-            }
-        }
-    }
-
-    private func requestRemoveVariant(at idx: Int) {
-        guard variants.indices.contains(idx) else { return }
-        let v = variants[idx]
-        let hasContent = !v.ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !v.steps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hasContent {
-            pendingRemoveVariantIndex = idx
-        } else {
-            removeVariant(at: idx)
-        }
-    }
-
-    private func removeVariant(at idx: Int) {
-        guard variants.indices.contains(idx), variants.count > 1 else { return }
-        variants.remove(at: idx)
-        activeVariantIndex = min(activeVariantIndex, variants.count - 1)
-    }
-
-    private func variantTabButton(at idx: Int) -> some View {
-        let isActive = activeVariantIndex == idx
-        let title = variants[idx].size.isEmpty ? "未命名" : variants[idx].size
-        return Button {
-            activeVariantIndex = idx
-        } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(isActive ? AppTheme.onBrand(for: scheme) : .primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background {
-                    if isActive {
-                        Capsule().fill(AppTheme.brand(for: scheme))
-                    }
-                }
-                .modifier(ConditionalGlassPill(enabled: !isActive))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func presetSizeButton(_ preset: String) -> some View {
-        let exists = hasVariantSize(preset)
-        let fgColor: Color = exists ? Color.secondary : AppTheme.brand(for: scheme)
-        return Button {
-            addVariant(preset)
-        } label: {
-            Text("+ \(preset)")
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(fgColor)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .softActionPill(tint: exists ? nil : AppTheme.brand(for: scheme))
-                .opacity(exists ? 0.55 : 1)
-        }
-        .buttonStyle(.plain)
-        .disabled(exists)
-    }
-
-    private func appendSnippet(_ tag: String, toIngredients: Bool) {
-        guard variants.indices.contains(activeVariantIndex) else { return }
-        if toIngredients {
-            let current = variants[activeVariantIndex].ingredients
-            variants[activeVariantIndex].ingredients = current.isEmpty ? "\(tag)\n" : (current.hasSuffix("\n") ? "\(current)\n\(tag)\n" : "\(current)\n\n\(tag)\n")
-            focusedField = .ingredients
-        } else {
-            let current = variants[activeVariantIndex].steps
-            variants[activeVariantIndex].steps = current.isEmpty ? "\(tag)" : (current.hasSuffix("\n") ? "\(current)\(tag)" : "\(current)\n\(tag)")
-            focusedField = .steps
-        }
-    }
-
-    private func addVariant(_ rawName: String) {
-        let s = rawName.trimmingCharacters(in: .whitespaces)
-        guard !s.isEmpty, !variants.contains(where: { $0.size == s }) else { return }
-        let ref = variants.last ?? CupVariant(size: "中杯", ingredients: "", steps: "")
-        variants.append(CupVariant(size: s, ingredients: ref.ingredients, steps: ref.steps))
-        activeVariantIndex = variants.count - 1
-    }
-
-    private func buildRecipe() -> Recipe {
-        let baseSteps = (variants.first?.steps ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedVariants = variants
-            .map { v in
-                let trimmedSteps = v.steps.trimmingCharacters(in: .whitespacesAndNewlines)
-                return CupVariant(
-                    size: v.size.trimmingCharacters(in: .whitespaces),
-                    ingredients: v.ingredients.trimmingCharacters(in: .whitespacesAndNewlines),
-                    steps: trimmedSteps.isEmpty ? baseSteps : trimmedSteps
-                )
-            }
-            .filter { !$0.size.isEmpty }
-        let finalVariants = cleanedVariants.isEmpty
-            ? [CupVariant(size: "中杯", ingredients: "", steps: "")]
-            : cleanedVariants
-        let primary = finalVariants[0]
-        let resolvedNewUntil: String?
-        if isNew {
-            let today = DateHelper.offsetDate(0)
-            let trimmed = newUntil.trimmingCharacters(in: .whitespacesAndNewlines)
-            resolvedNewUntil = (!trimmed.isEmpty && String(trimmed.prefix(10)) >= today)
-                ? String(trimmed.prefix(10))
-                : DateHelper.offsetDate(30)
-        } else {
-            resolvedNewUntil = nil
-        }
-        return Recipe(
-            id: existing?.id ?? "r_\(UUID().uuidString.prefix(8))",
-            name: name.trimmingCharacters(in: .whitespaces),
-            category: category,
-            size: primary.size,
-            favorite: favorite,
-            isNew: isNew,
-            newUntil: resolvedNewUntil,
-            ingredients: primary.ingredients,
-            steps: primary.steps,
-            variants: finalVariants,
-            version: existing?.version,
-            revisions: existing?.revisions
-        )
-    }
-
-    private func save() {
-        let draft = buildRecipe()
-        if let existing {
-            if let dup = store.findRecipeByName(draft.name, excludingId: existing.id) {
-                store.showToast("已存在同名配方「\(dup.name)」，请换个名称", isError: true)
-                return
-            }
-            onSave(draft)
-            dismiss()
-            return
-        }
-        if let dup = store.findRecipeByName(draft.name) {
-            if store.isSameRecipeContent(dup, draft) {
-                store.showToast("配方库中已存在完全相同的「\(dup.name)」，无需重复添加")
-                return
-            }
-            duplicateRecipeAlert = dup
-            return
-        }
-        onSave(draft)
-        dismiss()
-    }
-}
-
-private struct RecipeHistorySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-
-    let recipe: Recipe
-    let onRestore: (String) -> Void
-
-    @State private var pendingRestore: RecipeRevision?
-
-    private var revisions: [RecipeRevision] {
-        recipe.revisions ?? []
-    }
-
-    var body: some View {
-        HistoryRecordSheet(
-            title: "版本历史",
-            sectionTitle: "历史快照（共 \(revisions.count) 条）",
-            items: revisions,
-            emptyTitle: "暂无历史版本",
-            emptySystemImage: "clock",
-            emptyDescription: "在「编辑配方」底部点击「保存为新版本」即可留档。",
-            header: {
-                Section("当前版本") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text("v\(recipe.currentVersion)")
-                                    .font(.headline.weight(.bold))
-                                Text("使用中")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.brand(for: scheme))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(AppTheme.brand(for: scheme).opacity(0.14), in: Capsule())
-                            }
-                            Text("\(recipe.name) · \(recipe.category)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text("\(recipe.variants.count) 种杯型")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                }
-                .glassSheetRowBackground()
-            },
-            rowSummary: { rev in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("v\(rev.version)")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text(rev.source == "restore" ? "回滚备份" : (rev.source == "import" ? "导入更新" : (rev.source == "ai" ? "AI 录入" : "手动保存")))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                    }
-                    if !rev.note.isEmpty {
-                        Text(rev.note)
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                    }
-                    Text(rev.savedAt)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            },
-            detail: { rev in
-                let previewVars = rev.variants.isEmpty
-                    ? [CupVariant(size: rev.size, ingredients: rev.ingredients, steps: rev.steps)]
-                    : rev.variants
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(previewVars) { v in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("【\(v.size)】原料配比")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(v.ingredients.isEmpty ? "暂未填写" : v.ingredients)
-                                .font(.callout)
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            if !v.steps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text("【\(v.size)】制作步骤")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 2)
-                                Text(v.steps)
-                                    .font(.callout)
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                        }
-                    }
-
-                    HStack {
-                        Spacer()
-                        Button {
-                            pendingRestore = rev
-                        } label: {
-                            Label("恢复此版本", systemImage: "arrow.uturn.backward")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.brand(for: scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .softActionPill(tint: AppTheme.brand(for: scheme))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.top, 4)
-                }
-            }
-        )
-        .confirmationDialog(
-            "确认恢复到 v\(pendingRestore?.version ?? 1)？",
-            isPresented: Binding(
-                get: { pendingRestore != nil },
-                set: { if !$0 { pendingRestore = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("恢复此版本") {
-                if let rev = pendingRestore {
-                    onRestore(rev.id)
-                }
-                pendingRestore = nil
-                dismiss()
-            }
-            Button("取消", role: .cancel) {
-                pendingRestore = nil
-            }
-        } message: {
-            Text("当前版本会先自动备份到历史记录，不会丢失。")
-        }
-    }
-}
-
-
-// MARK: - 配方内容智能分组与可读排版（零数据结构改动，直接解析多版本与步骤）
-
-private enum RecipeBlockStyle {
-    case slush    // 冰沙 / 冰饮 / 冷饮
-    case noIce    // 去冰 / 常温
-    case hot      // 热饮 / 温热
-    case note     // 备注 / 提示
-    case neutral
-
-    var tint: Color {
-        switch self {
-        case .slush: return .cyan
-        case .noIce: return .blue
-        case .hot: return .orange
-        case .note: return .yellow
-        case .neutral: return .secondary
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .slush: return "snowflake"
-        case .noIce: return "drop.fill"
-        case .hot: return "flame.fill"
-        case .note: return "info.circle.fill"
-        case .neutral: return "tag.fill"
-        }
-    }
-
-    static func classify(_ title: String) -> RecipeBlockStyle {
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.hasPrefix("注") || t.hasPrefix("备注") || t.hasPrefix("提示") || t.hasPrefix("小贴士") {
-            return .note
-        }
-        if t.contains("去冰") || t.contains("少冰") || t.contains("常温") {
-            return .noIce
-        }
-        if t.contains("冰沙") || t.contains("冰饮") || t.contains("冷") || t.contains("正常冰") {
-            return .slush
-        }
-        if t.contains("热") || t.contains("温") {
-            return .hot
-        }
-        return .neutral
-    }
-}
-
-private struct ParsedBlock {
-    let title: String?
-    let style: RecipeBlockStyle
-    let lines: [String]
-}
-
-private func parseRecipeBlocks(_ raw: String) -> [ParsedBlock] {
-    let normalized = raw
-        .replacingOccurrences(of: "\r\n", with: "\n")
-        .replacingOccurrences(of: "\r", with: "\n")
-    let rawGroups = normalized
-        .components(separatedBy: "\n\n")
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-
-    return rawGroups.map { group in
-        let lines = group
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard let first = lines.first else {
-            return ParsedBlock(title: nil, style: .neutral, lines: [])
-        }
-        if (first.hasSuffix("：") || first.hasSuffix(":")) && lines.count > 1 {
-            let cleanTitle = String(first.dropLast()).trimmingCharacters(in: .whitespaces)
-            return ParsedBlock(
-                title: cleanTitle,
-                style: RecipeBlockStyle.classify(cleanTitle),
-                lines: Array(lines.dropFirst())
-            )
-        }
-        if let split = splitKeyValue(first) {
-            let style = RecipeBlockStyle.classify(split.key)
-            if style != .neutral && lines.count == 1 {
-                return ParsedBlock(title: split.key, style: style, lines: [split.value])
-            }
-        }
-        return ParsedBlock(title: nil, style: .neutral, lines: lines)
-    }
-}
-
-private func splitKeyValue(_ line: String) -> (key: String, value: String)? {
-    if let range = line.range(of: "：") {
-        let k = String(line[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-        let v = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-        if !k.isEmpty && !v.isEmpty && k.count <= 8 {
-            return (k, v)
-        }
-    }
-    if let range = line.range(of: ":") {
-        let k = String(line[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-        let v = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-        if !k.isEmpty && !v.isEmpty && k.count <= 8 {
-            return (k, v)
-        }
-    }
-    return nil
-}
-
-private struct StructuredRecipeIngredientsView: View {
-    @Environment(\.colorScheme) private var scheme
-    let rawText: String
-
-    private func sectionHeaderInfo(for line: String) -> (title: String, style: RecipeBlockStyle)? {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasSuffix("：") || trimmed.hasSuffix(":") else { return nil }
-        let title = String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, title.count <= 8 else { return nil }
-        let style = RecipeBlockStyle.classify(title)
-        guard style != .neutral else { return nil }
-        return (title, style)
-    }
-
-    var body: some View {
-        let blocks = parseRecipeBlocks(rawText)
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                VStack(alignment: .leading, spacing: 8) {
-                    if let title = block.title {
-                        HStack(spacing: 5) {
-                            Image(systemName: block.style.icon)
-                                .font(.caption.weight(.semibold))
-                            Text(title)
-                                .font(.subheadline.weight(.bold))
-                        }
-                        .foregroundStyle(block.style == .neutral ? AppTheme.brand(for: scheme) : block.style.tint)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            (block.style == .neutral ? AppTheme.brand(for: scheme) : block.style.tint).opacity(scheme == .dark ? 0.22 : 0.14),
-                            in: Capsule()
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(Array(block.lines.enumerated()), id: \.offset) { idx, line in
-                            if let header = sectionHeaderInfo(for: line) {
-                                HStack(spacing: 5) {
-                                    Image(systemName: header.style.icon)
-                                        .font(.caption.weight(.semibold))
-                                    Text(header.title)
-                                        .font(.subheadline.weight(.bold))
-                                }
-                                .foregroundStyle(header.style.tint)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    header.style.tint.opacity(scheme == .dark ? 0.22 : 0.14),
-                                    in: Capsule()
-                                )
-                                .padding(.top, idx > 0 ? 6 : 0)
-                            } else if line.hasPrefix("（") || line.hasPrefix("(") {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Image(systemName: "lightbulb.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 3)
-                                    Text(line)
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .padding(.top, 2)
-                            } else if let kv = splitKeyValue(line) {
-                                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Text(kv.key)
-                                        .font(.callout.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(minWidth: 52, alignment: .leading)
-                                    Text(kv.value)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Spacer(minLength: 0)
-                                }
-                            } else {
-                                Text(line)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                                    .lineSpacing(4)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    (block.style == .neutral ? Color(.tertiarySystemFill) : block.style.tint.opacity(scheme == .dark ? 0.12 : 0.08)),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-            }
-        }
-    }
-}
-
-private struct StructuredRecipeStepsView: View {
-    @Environment(\.colorScheme) private var scheme
-    let rawText: String
-    var customTags: [String] = []
-
-    private let keywordRules: [(String, Color)] = [
-        ("冷饮版", .cyan),
-        ("冷饮", .cyan),
-        ("冰沙版", .cyan),
-        ("冰沙", .cyan),
-        ("冰心", .cyan),
-        ("冰饮版", .cyan),
-        ("冰饮", .cyan),
-        ("去冰版", .blue),
-        ("去冰", .blue),
-        ("少冰版", .teal),
-        ("少冰", .teal),
-        ("常温版", .teal),
-        ("常温", .teal),
-        ("热饮版", .orange),
-        ("热饮", .orange),
-        ("温热", .orange),
-        ("冰糖", .pink),
-        ("糖度", .pink),
-        ("甜度", .pink),
-        ("茶汤", .teal),
-        ("茶底", .teal),
-        ("奶底", .teal),
-        ("基底", .teal),
-        ("加料", .purple),
-        ("配料", .purple),
-        ("餐具", .green),
-        ("冰", .cyan),
-        ("热", .orange),
-        ("小贴士", .yellow),
-        ("注意", .yellow),
-        ("备注", .yellow),
-        ("提示", .yellow),
-        ("注：", .yellow),
-        ("注:", .yellow)
-    ]
-
-    var body: some View {
-        let blocks = parseRecipeBlocks(rawText)
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                let isNote = block.style == .note
-                let accentColor = block.style == .neutral ? AppTheme.brand(for: scheme) : (isNote ? .orange : block.style.tint)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    if let title = block.title {
-                        HStack(spacing: 5) {
-                            Image(systemName: block.style.icon)
-                                .font(.caption.weight(.semibold))
-                            Text(title)
-                                .font(.subheadline.weight(.bold))
-                        }
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            accentColor.opacity(scheme == .dark ? 0.22 : 0.14),
-                            in: Capsule()
-                        )
-                    }
-
-                    ForEach(Array(block.lines.enumerated()), id: \.offset) { idx, line in
-                        if idx > 0 && isVariantLineStart(line) {
-                            Divider()
-                                .opacity(0.45)
-                                .padding(.vertical, 2)
-                        }
-                        Text(highlightedLine(line))
-                            .font(.body)
-                            .lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    (isNote ? Color.orange.opacity(scheme == .dark ? 0.16 : 0.10) : (block.style == .neutral ? Color(.tertiarySystemFill) : block.style.tint.opacity(scheme == .dark ? 0.12 : 0.08))),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-            }
-        }
-    }
-
-    private var effectiveRules: [(String, Color)] {
-        let builtInSet = Set(keywordRules.map { $0.0.trimmingCharacters(in: CharacterSet(charactersIn: "：:")) })
-        var extra: [(String, Color)] = []
-        var seen = builtInSet
-        let accent = AppTheme.brand(for: scheme)
-        for raw in customTags {
-            let kw = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "：:"))
-            guard !kw.isEmpty, !seen.contains(kw) else { continue }
-            seen.insert(kw)
-            extra.append((kw, accent))
-        }
-        extra.sort { $0.0.count > $1.0.count }
-        return keywordRules + extra
-    }
-
-    private func isVariantLineStart(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return effectiveRules.contains { rule in
-            let kw = rule.0
-            if kw.hasSuffix("：") || kw.hasSuffix(":") {
-                return trimmed.hasPrefix(kw)
-            }
-            return trimmed.hasPrefix("\(kw)：") || trimmed.hasPrefix("\(kw):")
-        }
-    }
-
-    private func highlightedLine(_ line: String) -> AttributedString {
-        var attributed = AttributedString(line)
-        attributed.foregroundColor = .primary
-
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        for (keyword, color) in effectiveRules {
-            let cleanKeyword = keyword.trimmingCharacters(in: CharacterSet(charactersIn: "：:"))
-            let matchedPrefix: String?
-            if trimmed.hasPrefix("\(cleanKeyword)：") || trimmed.hasPrefix("\(cleanKeyword):") {
-                matchedPrefix = cleanKeyword
-            } else {
-                matchedPrefix = nil
-            }
-            if let prefix = matchedPrefix,
-               let range = attributed.range(of: prefix) {
-                attributed[range].foregroundColor = color
-                attributed[range].font = .body.weight(.bold)
-                break
-            }
-        }
-        return attributed
-    }
-}

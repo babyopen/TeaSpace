@@ -2,6 +2,29 @@
  * components.js — 通用 UI 封装组件：筛选胶囊栏、规格/份量选择器、表单底部栏、统一标签打印弹窗
  */
 
+// 分类语义分色（移植 iOS CategoryBadge：关键词语义 + djb2 确定性哈希）
+const __CATEGORY_BADGE_PALETTE = ['#30B0C7', '#007AFF', '#5856D6', '#AF52DE', '#FF2D55', '#FF9500', '#A2845E', '#00C7BE'];
+function categoryBadgeColor(category) {
+  const t = String(category || '').trim();
+  if (/咖啡|美式|拿铁|浓缩|摩卡/.test(t)) return '#A2845E';
+  if (/炸鸡|小食|小吃|蛋糕|甜品|烘焙|面包/.test(t)) return '#FF9500';
+  if (/果|莓|桑葚|桃|柠|橙|柚|芒|杨枝/.test(t)) return '#FF2D55';
+  if (/芝士|奶盖|黑芝麻|芋|可可|巧克力|奥利奥/.test(t)) return '#5856D6';
+  if (/茶|乌龙|茉莉|观音|红韵|轻乳/.test(t)) return '#30B0C7';
+  let hash = 5381n;
+  for (const ch of t) hash = ((hash << 5n) + hash + BigInt(ch.codePointAt(0))) & 0xFFFFFFFFFFFFFFFFn;
+  return __CATEGORY_BADGE_PALETTE[Number(hash % BigInt(__CATEGORY_BADGE_PALETTE.length))];
+}
+function renderCategoryBadgeHtml(category) {
+  const color = categoryBadgeColor(category);
+  return `<span class="status-badge text-[10.5px] px-2 py-0.5 font-semibold" style="color: ${color}; background: color-mix(in srgb, ${color} 14%, transparent);">${escapeHtml(category)}</span>`;
+}
+function renderOriginBadgeHtml(isStoreOrigin) {
+  return isStoreOrigin
+    ? '<span class="status-badge status-ok text-[10.5px] px-2 py-0.5 font-semibold">本店自建</span>'
+    : '<span class="status-badge status-info text-[10.5px] px-2 py-0.5 font-semibold">总部</span>';
+}
+
 function renderFilterPills({ options = [], active = '全部', dataAttr = 'data-filter' } = {}) {
   return options.map(opt => {
     const isActive = opt === active;
@@ -93,9 +116,10 @@ function openLabelPrintModal(batch) {
   if (!batch) return;
   __activePrintBatch = batch;
   const cfg = getPrinterSettings();
-  const localReady = Boolean(cfg.user && cfg.ukey && cfg.sn);
-  const cloudReady = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
-  const ready = localReady || cloudReady;
+  const cloudSignedIn = typeof isCloudSignedIn === 'function' && isCloudSignedIn();
+  const ready = typeof isPrinterPrintReady === 'function'
+    ? isPrinterPrintReady(cfg, cloudSignedIn)
+    : Boolean(cfg.sn && (cloudSignedIn || (cfg.user && cfg.ukey)));
   const info = getExpiryInfo(batch, getWarnMinutes());
   const openedAt = formatDateTime ? formatDateTime(new Date()) : '';
   const footerText = batch.note ? `备注：${String(batch.note).slice(0, 14)}` : ((state.account && state.account.storeName) || 'Tea Space');
@@ -136,17 +160,12 @@ function openLabelPrintModal(batch) {
         <span>出纸方向</span>
         <span>${cfg.direction === 0 ? '反向（0）' : '正向（1）'}</span>
       </div>
-      ${localReady ? '' : (cloudReady ? `
+      ${ready ? '' : `
         <div class="pt-2 border-t flex items-center justify-between gap-2" style="border-color: var(--divider);">
-          <span class="text-[12px] font-medium" style="color: var(--muted);">已通过云端代理打印（使用云端默认打印机配置）</span>
-          <button type="button" data-action="goto-printer-settings" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">自定义</button>
+          <span class="text-[12px] font-medium" style="color: var(--warning);">${cfg.sn ? '请先登录门店账号通过云端使用打印机，或在打印机设置中填写应急直连 USER / UKEY' : '尚未配置飞鹅云打印机，请先绑定打印机 SN'}</span>
+          <button type="button" data-action="goto-printer-settings" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold shrink-0" style="color: var(--accent-deep);">去配置打印机</button>
         </div>
-      ` : `
-        <div class="pt-2 border-t flex items-center justify-between gap-2" style="border-color: var(--divider);">
-          <span class="text-[12px] font-medium" style="color: #D97706;">尚未配置飞鹅云打印机</span>
-          <button type="button" data-action="goto-printer-settings" class="btn-tap glass-chip px-3 py-1 rounded-full text-[12px] font-semibold" style="color: var(--accent-deep);">去配置</button>
-        </div>
-      `)}
+      `}
     </div>
     <div id="print-modal-result" class="hidden variant-editor-card text-[12.5px] leading-relaxed"></div>
     <div class="grid grid-cols-2 gap-2.5 pt-1">

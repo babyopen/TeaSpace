@@ -72,7 +72,7 @@
         hintEl = document.createElement('p');
         hintEl.id = 'modal-dup-hint';
         hintEl.className = 'text-[11.5px] mt-1.5 font-medium';
-        hintEl.style.color = '#D97706';
+        hintEl.style.color = 'var(--warning)';
         inputEl.insertAdjacentElement('afterend', hintEl);
       }
       hintEl.textContent = hintText;
@@ -168,6 +168,44 @@
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
+      // 按实体细化权限守卫（现有动作入口统一拦截）：配方 / SOP 按总部 vs 本店来源，
+      // 分类与快捷标签属总部设置，本店隐藏属门店设置；未登录本地全权。
+      const __modalPerm = (() => {
+        const resolve = typeof resolveWritePermForEntity === 'function' ? resolveWritePermForEntity : () => '';
+        const itemId = btn.dataset.id || '';
+        const recipeOrigin = () => {
+          const t = state.recipes.find(r => r.id === itemId);
+          return t && t.origin === 'store' ? 'store' : 'brand';
+        };
+        const sopOrigin = () => {
+          const t = getSopDocs().find(d => d.id === itemId);
+          return t && t.origin === 'store' ? 'store' : 'brand';
+        };
+        if (['save-recipe-new-version', 'restore-recipe-rev', 'delete-recipe-modal'].includes(action)) {
+          return resolve('recipe', recipeOrigin());
+        }
+        if (['save-kb-new-version', 'restore-kb-rev', 'delete-kb-modal'].includes(action)) {
+          return resolve('sop', sopOrigin());
+        }
+        if (action === 'delete-inventory-modal') return resolve('inventory');
+        if (action === 'delete-expiry-modal' || action === 'save-and-print-expiry') return resolve('batch');
+        if (action === 'delete-st-log') return resolve('stocktake');
+        if (action === 'toggle-hide-brand-recipe' || action === 'toggle-hide-brand-sop'
+          || action === 'restore-all-hidden-brand') return resolve('hiddenBrand');
+        if (action === 'delete-material-catalog-item') return resolve('materialCatalog');
+        if (['confirm-add-snippet', 'remove-recipe-snippet', 'rename-recipe-snippet',
+          'move-recipe-cat', 'add-recipe-cat', 'rename-recipe-cat', 'delete-recipe-cat',
+          'move-inv-cat', 'add-inv-cat', 'rename-inv-cat', 'delete-inv-cat',
+          'move-prep-cat', 'add-prep-cat', 'rename-prep-cat', 'delete-prep-cat'].includes(action)) {
+          return resolve('brandSettings');
+        }
+        if (action === 'webdav-restore-merge' || action === 'webdav-restore-replace') return '__readonly__';
+        return '';
+      })();
+      if (__modalPerm && typeof guardCloudWritable === 'function'
+        && !guardCloudWritable('修改门店数据', __modalPerm === '__readonly__' ? '' : __modalPerm)) {
+        return;
+      }
       if (action === 'expiry-mode') {
         const modeInput = document.querySelector('#modal-form input[name="expiryMode"]');
         if (modeInput && (btn.dataset.mode === 'duration' || btn.dataset.mode === 'closing')) {
@@ -193,6 +231,17 @@
         const input = document.getElementById('print-copies-input');
         const delta = Number(btn.dataset.delta) || 0;
         syncPrintCopiesUI((Number(input && input.value) || 1) + delta);
+      } else if (action === 'ai-reply-mode-seg') {
+        const mode = ['auto', 'local', 'cloud'].includes(btn.dataset.mode) ? btn.dataset.mode : 'auto';
+        const inp = document.getElementById('ai-reply-mode-input');
+        if (inp) inp.value = mode;
+        document.querySelectorAll('[data-action="ai-reply-mode-seg"]').forEach(el => {
+          const active = el.dataset.mode === mode;
+          el.classList.toggle('glass-pill-btn', active);
+          el.classList.toggle('text-white', active);
+          el.style.color = active ? '' : 'var(--muted)';
+          el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
       } else if (action === 'toggle-ai-enabled') {
         const inp = document.getElementById('ai-enabled-input');
         const next = !(inp && inp.value === '1');
@@ -227,6 +276,11 @@
           submitBtn.disabled = !val;
           submitBtn.style.opacity = val ? '' : '0.45';
         }
+      } else if (action === 'export-backup-confirm') {
+        const includeCustomBg = Boolean(document.getElementById('export-include-bg') && document.getElementById('export-include-bg').checked);
+        const includePrinterSecret = Boolean(document.getElementById('export-include-ukey') && document.getElementById('export-include-ukey').checked);
+        closeModal();
+        exportBackupJson({ includeCustomBg, includePrinterSecret });
       } else if (action === 'close-modal-btn') {
         closeModal();
       } else if (action === 'ota-save-and-check') {
@@ -234,7 +288,7 @@
         const raw = urlInput ? String(urlInput.value || '').trim() : '';
         if (raw && !otaSanitizeHttpsUrl(raw)) {
           const box = document.getElementById('ota-status-box');
-          if (box) box.innerHTML = `<p style="color: #C81E1E;">清单地址必须为有效的 https:// 链接</p>`;
+          if (box) box.innerHTML = `<p style="color: var(--danger);">清单地址必须为有效的 https:// 链接</p>`;
           showToast('清单地址必须为 https://');
           return;
         }
@@ -261,7 +315,7 @@
               applyBtn.disabled = false;
               applyBtn.textContent = '重试下载并应用';
             }
-            if (box) box.innerHTML = `<p style="color: #C81E1E;">${escapeHtml(res.reason || '热更新失败')}</p>`;
+            if (box) box.innerHTML = `<p style="color: var(--danger);">${escapeHtml(res.reason || '热更新失败')}</p>`;
             showToast(res.reason || '热更新失败');
           }
         });
@@ -300,7 +354,7 @@
           } else {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '拉取失败';
             }
             showToast(res.error || '拉取失败', true);
@@ -345,7 +399,7 @@
           } else {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '推送失败';
             }
             showToast(res.error || '推送失败', true);
@@ -368,7 +422,7 @@
           } else {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '拉取失败';
             }
             showToast(res.error || '拉取失败', true);
@@ -408,7 +462,7 @@
           if (box && res.ok) {
             box.innerHTML = renderCloudMembersHtml(res.members, cfg.user && cfg.user.userId);
           } else if (box) {
-            box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: #C81E1E;">${escapeHtml(res.error || '刷新失败')}</p>`;
+            box.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--danger);">${escapeHtml(res.error || '刷新失败')}</p>`;
           }
         });
       } else if (action === 'cloud-open-create-member') {
@@ -588,7 +642,7 @@
         const itemId = btn.dataset.id || '';
         const nextHidden = btn.dataset.hidden === '1';
         if (itemId && typeof setBrandItemHidden === 'function') {
-          if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) return;
+          if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据', 'storeSettingsManage')) return;
           setBrandItemHidden(type, itemId, nextHidden);
           saveState();
           render();
@@ -601,7 +655,7 @@
             : (type === 'sop' ? '已恢复显示该总部备料' : '已恢复显示该总部配方'));
         }
       } else if (action === 'restore-all-hidden-brand') {
-        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据')) return;
+        if (typeof guardCloudWritable === 'function' && !guardCloudWritable('修改门店数据', 'storeSettingsManage')) return;
         const hidden = typeof getHiddenBrandItems === 'function' ? getHiddenBrandItems() : { recipes: [], sops: [] };
         hidden.recipes.forEach(r => setBrandItemHidden('recipe', r.id, false));
         hidden.sops.forEach(d => setBrandItemHidden('sop', d.id, false));
@@ -670,7 +724,7 @@
         if (!emailValid) {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = '#C81E1E';
+            box.style.color = 'var(--danger)';
             box.textContent = '请输入有效的邮箱地址';
           }
           showToast('请输入有效的邮箱地址', true);
@@ -687,7 +741,7 @@
             btn.textContent = '发送验证码';
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.error || '发送失败';
             }
             showToast(res.error || '发送失败', true);
@@ -695,7 +749,7 @@
           }
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = '#1E7A50';
+            box.style.color = 'var(--success)';
             box.textContent = res.message || '验证码已发送至邮箱，10 分钟内有效';
           }
           showToast('验证码已发送');
@@ -765,7 +819,7 @@
         testWebDavConnection(draft).then((res) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.style.color = res.ok ? 'var(--success)' : 'var(--danger)';
             box.textContent = res.msg;
           }
           showToast(res.ok ? 'WebDAV 连接成功' : res.msg);
@@ -776,7 +830,7 @@
         const showErr = (msg) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = '#C81E1E';
+            box.style.color = 'var(--danger)';
             box.textContent = msg;
           }
           showToast(msg);
@@ -818,7 +872,7 @@
             uploadWebDavBackup(draft, customFileName).then((res) => {
               if (box) {
                 box.classList.remove('hidden');
-                box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+                box.style.color = res.ok ? 'var(--success)' : 'var(--danger)';
                 box.textContent = res.msg;
               }
               showToast(res.msg);
@@ -839,13 +893,13 @@
         listWebDavBackups(draft).then((res) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.style.color = res.ok ? 'var(--success)' : 'var(--danger)';
             box.textContent = res.msg;
           }
           if (res.ok) {
             renderWebDavRemoteList(res.files);
           } else if (listBox) {
-            listBox.innerHTML = `<p class="text-[12px] text-center py-2" style="color: #C81E1E;">读取失败</p>`;
+            listBox.innerHTML = `<p class="text-[12px] text-center py-2" style="color: var(--danger);">读取失败</p>`;
           }
         });
       } else if (action === 'webdav-restore-merge' || action === 'webdav-restore-replace') {
@@ -864,7 +918,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = res.msg;
             }
             showToast(res.msg);
@@ -903,19 +957,23 @@
                 if (prev.settings && prev.settings.ai && prev.settings.ai.apiKey && sanitizedPartial.settings && sanitizedPartial.settings.ai && !sanitizedPartial.settings.ai.apiKey) {
                   sanitizedPartial.settings.ai.apiKey = prev.settings.ai.apiKey;
                 }
+                // 背景口径对齐 iOS：明确空/null/空白才清，缺失/非法保留，合法才设置。
+                const bgRestore = partial.customBgChanged && typeof applyCustomBgRestoreToSettings === 'function'
+                  ? applyCustomBgRestoreToSettings(prev.settings, sanitizedPartial.settings, res.data && res.data.settings)
+                  : { action: 'keep', value: '' };
                 state = sanitizedPartial;
                 if (!saveState()) {
                   state = prev;
                   return;
                 }
-                if (partial.customBgChanged) {
+                if (partial.customBgChanged && bgRestore.action !== 'keep') {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
                   const nextBg = state.settings.customBg || '';
                   saveCustomBg(nextBg);
                   if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
                     if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
                     if (typeof cloudUploadUserBg === 'function') {
-                      cloudUploadUserBg(nextBg, !nextBg).catch(() => {});
+                      cloudUploadUserBg(nextBg, bgRestore.action === 'clear').catch(() => {});
                     }
                   }
                 }
@@ -991,8 +1049,6 @@
               onConfirm: () => {
                 const prev = state;
                 const prevSizes = selectedSizes;
-                const prevBg = sanitizeAvatarUrl(state.settings && state.settings.customBg);
-                const prevBgCleared = Boolean(state.settings && state.settings.customBgCleared);
                 const prevUkey = (state.settings && state.settings.printer && state.settings.printer.ukey) || '';
                 const prevAiKey = (state.settings && state.settings.ai && state.settings.ai.apiKey) || '';
                 state = clean;
@@ -1003,24 +1059,23 @@
                 if (prevAiKey && state.settings && state.settings.ai && !state.settings.ai.apiKey) {
                   state.settings.ai.apiKey = prevAiKey;
                 }
-                if (clean.settings.customBg) {
-                  state.settings.customBgCleared = false;
-                } else {
-                  state.settings.customBg = prevBg;
-                  state.settings.customBgCleared = prevBgCleared;
-                }
+                // 背景口径对齐 iOS：明确空/null/空白才清，缺失/非法保留，合法才设置。
+                const bgRestore = typeof applyCustomBgRestoreToSettings === 'function'
+                  ? applyCustomBgRestoreToSettings(prev.settings, state.settings, res.data && res.data.settings)
+                  : { action: clean.settings.customBg ? 'set' : 'keep', value: clean.settings.customBg || '' };
                 if (!saveState()) {
                   state = prev;
                   selectedSizes = prevSizes;
                   return;
                 }
-                if (clean.settings.customBg) {
+                if (bgRestore.action !== 'keep') {
                   window.__customBgMutationSeq = (window.__customBgMutationSeq || 0) + 1;
-                  saveCustomBg(clean.settings.customBg);
+                  const nextBg = state.settings.customBg || '';
+                  saveCustomBg(nextBg);
                   if (typeof isCloudSignedIn === 'function' && isCloudSignedIn()) {
                     if (typeof markUserSyncPending === 'function') markUserSyncPending('customBg');
                     if (typeof cloudUploadUserBg === 'function') {
-                      cloudUploadUserBg(clean.settings.customBg, false).catch(() => {});
+                      cloudUploadUserBg(nextBg, bgRestore.action === 'clear').catch(() => {});
                     }
                   }
                 }
@@ -1125,7 +1180,7 @@
         const target = getSopDocs().find(d => d.id === delId);
         openConfirmDialog({
           title: '删除备料',
-          message: target ? `确定删除「${target.title}」吗？删除后无法恢复。` : '确定删除这条备料吗？',
+          message: target ? `确定删除「${target.title}」吗？删除后将无法恢复。` : '确定删除这条备料吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -1192,6 +1247,26 @@
         }
       } else if (action === 'insert-recipe-snippet') {
         insertRecipeSnippet(btn.dataset.tag, btn.dataset.target === 'ingredient');
+      } else if (action === 'rename-recipe-snippet') {
+        const tag = btn.dataset.tag;
+        const isIng = btn.dataset.target === 'ingredient';
+        openConfirmDialog({
+          title: `修改标签「${tag}」`,
+          message: '保存后将自动在末尾补全冒号。',
+          confirmText: '保存',
+          danger: false,
+          icon: 'pencil',
+          input: { value: String(tag || '').replace(/[：:]+$/, ''), placeholder: '输入新标签名称' },
+          onConfirm: (rawInput) => {
+            const res = renameRecipeSnippet(tag, rawInput, isIng);
+            if (res.ok) {
+              renderVariantEditorList();
+              showToast(`已修改标签为「${res.tag}」`);
+            } else {
+              showToast(res.msg, true);
+            }
+          }
+        });
       } else if (action === 'remove-recipe-snippet') {
         const tag = btn.dataset.tag;
         const isIng = btn.dataset.target === 'ingredient';
@@ -1384,8 +1459,8 @@
         openConfirmDialog({
           title: '删除配方',
           message: target
-            ? `确定删除配方「${target.name}」吗？删除后无法恢复。`
-            : '确定删除这款配方吗？删除后无法恢复。',
+            ? `确定删除「${target.name}」吗？删除后将无法恢复。`
+            : '确定删除这款配方吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -1763,8 +1838,8 @@
         openConfirmDialog({
           title: '删除原料',
           message: target
-            ? `确定删除原料「${target.name}」吗？删除后无法恢复。`
-            : '确定删除这项原料吗？删除后无法恢复。',
+            ? `确定删除「${target.name}」吗？删除后将无法恢复。`
+            : '确定删除这项原料吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -1781,8 +1856,8 @@
         openConfirmDialog({
           title: '删除效期记录',
           message: target
-            ? `确定删除效期批次「${target.name}」吗？删除后无法恢复。`
-            : '确定删除这条效期记录吗？删除后无法恢复。',
+            ? `确定删除效期批次「${target.name}」吗？删除后将无法恢复。`
+            : '确定删除这条效期记录吗？删除后将无法恢复。',
           confirmText: '删除',
           icon: 'trash-2',
           onConfirm: () => {
@@ -1851,7 +1926,7 @@
           if (!res.ok) {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = '#C81E1E';
+              box.style.color = 'var(--danger)';
               box.textContent = `绑定失败：${res.msg}`;
             }
             showToast(res.msg, true);
@@ -1864,7 +1939,7 @@
           queryFeiePrinterStatus(draft).then((st) => {
             if (box) {
               box.classList.remove('hidden');
-              box.style.color = st.ok ? '#1E7A50' : '#B45309';
+              box.style.color = st.ok ? 'var(--success)' : 'var(--warning)';
               box.textContent = st.ok
                 ? `${res.msg} · 当前状态：${String(st.data || '在线')}`
                 : `${res.msg}（状态查询：${st.msg}）`;
@@ -1884,7 +1959,7 @@
         queryFeiePrinterStatus(draft).then((res) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.style.color = res.ok ? 'var(--success)' : 'var(--danger)';
             box.textContent = res.ok ? `连接成功：${String(res.data || '在线')}` : `查询失败：${res.msg}`;
           }
           showToast(res.ok ? '打印机状态查询成功' : res.msg);
@@ -1906,7 +1981,7 @@
         printExpiryLabel(sampleBatch, draft, 1).then((res) => {
           if (box) {
             box.classList.remove('hidden');
-            box.style.color = res.ok ? '#1E7A50' : '#C81E1E';
+            box.style.color = res.ok ? 'var(--success)' : 'var(--danger)';
             box.textContent = res.ok ? `已下发测试打印（单号：${String(res.data || 'ok')}）` : `打印失败：${res.msg}`;
           }
           showToast(res.ok ? '已发送测试效期贴' : res.msg);

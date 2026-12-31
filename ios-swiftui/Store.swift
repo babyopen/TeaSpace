@@ -914,10 +914,13 @@ final class ShopStore: ObservableObject {
     var canWriteBatches: Bool { !isCloudSignedIn || hasCloudPermission("batchWrite") }
     var canSubmitStocktake: Bool { !isCloudSignedIn || hasCloudPermission("stocktakeSubmit") }
     var canHideBrandRecipes: Bool {
-        isCloudSignedIn && !canWriteBrandRecipes && hasCloudPermission("storeSettingsManage")
+        !isCloudSignedIn || hasCloudPermission("storeSettingsManage") || isCloudBrandOwner
     }
     var canHideBrandSop: Bool {
-        isCloudSignedIn && !canWriteBrandSop && hasCloudPermission("storeSettingsManage")
+        !isCloudSignedIn || hasCloudPermission("storeSettingsManage") || isCloudBrandOwner
+    }
+    var canHideInventory: Bool {
+        !isCloudSignedIn || hasCloudPermission("storeSettingsManage") || isCloudBrandOwner
     }
 
     func isBrandRecipeHidden(_ id: String) -> Bool {
@@ -928,12 +931,20 @@ final class ShopStore: ObservableObject {
         (state.settings.hiddenBrandSopIds ?? []).contains(id)
     }
 
+    func isInventoryHidden(_ id: String) -> Bool {
+        (state.settings.hiddenInventoryIds ?? []).contains(id)
+    }
+
     var hiddenBrandRecipes: [Recipe] {
         state.recipes.filter { !$0.isStoreOrigin && isBrandRecipeHidden($0.id) }
     }
 
     var hiddenBrandSopDocs: [SopDoc] {
         state.sopDocs.filter { !$0.isStoreOrigin && isBrandSopHidden($0.id) }
+    }
+
+    var hiddenInventoryItems: [InventoryItem] {
+        state.inventory.filter { isInventoryHidden($0.id) }
     }
 
     func setBrandRecipeHidden(_ id: String, hidden: Bool) {
@@ -966,6 +977,21 @@ final class ShopStore: ObservableObject {
         showToast(hidden ? "已在本店隐藏该总部备料" : "已恢复显示该总部备料")
     }
 
+    func setInventoryHidden(_ id: String, hidden: Bool) {
+        guard canWriteStoreSettings else {
+            showToast("权限不足，无法调整本店隐藏设置", isError: true)
+            return
+        }
+        var ids = state.settings.hiddenInventoryIds ?? []
+        if hidden {
+            if !ids.contains(id) { ids.append(id) }
+        } else {
+            ids.removeAll { $0 == id }
+        }
+        state.settings.hiddenInventoryIds = ids
+        showToast(hidden ? "已在本店隐藏该原料" : "已恢复显示该原料")
+    }
+
     func restoreAllHiddenBrandItems() {
         guard canWriteStoreSettings else {
             showToast("权限不足，无法调整本店隐藏设置", isError: true)
@@ -973,7 +999,8 @@ final class ShopStore: ObservableObject {
         }
         state.settings.hiddenBrandRecipeIds = []
         state.settings.hiddenBrandSopIds = []
-        showToast("已恢复显示全部总部条目")
+        state.settings.hiddenInventoryIds = []
+        showToast("已恢复显示全部隐藏条目")
     }
 
     /// 总部物料导入计划（与 Web fetch-material-catalog 同口径：按规范化名称去重、初始库存 0）

@@ -166,3 +166,13 @@ struct BatchMoveCategorySheet: View {
         }
     }
 }
+
+extension Set where Element == String {
+    mutating func toggleMembership(_ id: String) {
+        if contains(id) {
+            remove(id)
+        } else {
+            insert(id)
+        }
+    }
+}

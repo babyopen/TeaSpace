@@ -184,7 +184,9 @@ function persistCurrentCloudMeta(storeId) {
       syncRev: Number(cfg.syncRev || 0),
       syncMode: String(cfg.syncMode || '')
     }));
-  } catch (e) {}
+  } catch (e) {
+    console.warn('[teaspace] saveCloudConfig 失败:', e && e.message ? e.message : e);
+  }
 }
 
 function restoreCloudMeta(storeId) {
@@ -553,7 +555,7 @@ function renderCurrentStoreBar() {}
 // 总部数据编辑提示：保存后全品牌门店生效
 function renderBrandScopeHintHtml(kindLabel) {
   if (!isCloudSignedIn()) return '';
-  return `<div class="variant-editor-card text-[12px] leading-relaxed" style="color: #B45309;">
+  return `<div class="variant-editor-card text-[12px] leading-relaxed" style="color: var(--warning);">
     <p class="font-semibold">总部${escapeHtml(kindLabel || '数据')} · 全店生效</p>
     <p>这是品牌总部条目，保存后将同步到全品牌所有门店；如只想改本店，请新建本店条目或在本店隐藏总部条目。</p>
   </div>`;
@@ -588,11 +590,33 @@ function getCloudRoleLabel(role) {
   return map[String(role || '')] || '只读';
 }
 
+// 实体 → 写权限映射（对齐 iOS 按总部 / 本店来源拦截）；origin 仅配方 / SOP 区分。
+function resolveWritePermForEntity(kind, origin) {
+  const isStore = origin === 'store';
+  switch (kind) {
+    case 'recipe': return isStore ? 'storeRecipeWrite' : 'recipeWrite';
+    case 'sop': return isStore ? 'storeSopWrite' : 'sopWrite';
+    case 'inventory': return 'inventoryWrite';
+    case 'batch': return 'batchWrite';
+    case 'stocktake': return 'stocktakeSubmit';
+    case 'hiddenBrand': return 'storeSettingsManage';
+    case 'brandSettings': return 'brandSettingsWrite';
+    case 'materialCatalog': return 'brandSettingsWrite';
+    case 'fetchMaterial': return 'inventoryWrite';
+    default: return '';
+  }
+}
+
+// permKey 可为单个权限或权限数组（任一满足即可，如新增配方总部 / 本店二选一）；
+// 未传 permKey 时退回只读总守卫；未登录本地模式全权放行。
 function guardCloudWritable(actionDesc, permKey) {
   if (!isCloudSignedIn()) return true;
-  if (permKey ? hasCloudPermission(permKey) : !isCloudReadOnly()) return true;
+  const permKeys = Array.isArray(permKey) ? permKey.filter(Boolean) : (permKey ? [permKey] : []);
+  if (permKeys.length > 0 ? permKeys.some((k) => hasCloudPermission(k)) : !isCloudReadOnly()) return true;
   if (typeof showToast === 'function') {
-    showToast(`当前账号（${getCloudRoleLabel(loadCloudConfig().role)}）无权${actionDesc || '执行此操作'}`);
+    showToast(isCloudReadOnly()
+      ? `当前为只读账号，无法${actionDesc || '执行此操作'}`
+      : `当前账号权限不足，无法${actionDesc || '执行此操作'}`, true);
   }
   return false;
 }
