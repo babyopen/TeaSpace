@@ -81,9 +81,10 @@ enum BackupCodec {
     /// 安全清洗打印机 API 地址：非空时仅允许有效的 https:// 地址
     static func sanitizePrinterApiUrl(_ rawUrl: String) -> String {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty,
-           let parsedUrl = URL(string: trimmed),
-           parsedUrl.scheme?.lowercased() != "https" || (parsedUrl.host ?? "").isEmpty {
+        guard !trimmed.isEmpty else { return rawUrl }
+        guard let parsedUrl = URL(string: trimmed),
+              parsedUrl.scheme?.lowercased() == "https",
+              !(parsedUrl.host ?? "").isEmpty else {
             return defaultFeieApiUrl
         }
         return rawUrl

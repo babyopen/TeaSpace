@@ -523,9 +523,14 @@ final class ShopStore: ObservableObject {
         sanitized.settings.customBg = currentBg.isEmpty ? "" : Self.bgFileSentinel
         let payload = sanitized
         let storageKey = Self.stateStorageKey(for: activeStoreId)
-        persistenceQueue.async {
-            if let data = try? JSONEncoder().encode(payload) {
+        persistenceQueue.async { [weak self] in
+            do {
+                let data = try JSONEncoder().encode(payload)
                 UserDefaults.standard.set(data, forKey: storageKey)
+            } catch {
+                Task { @MainActor [weak self] in
+                    self?.showToast("本地保存失败，请检查数据后重试", isError: true)
+                }
             }
         }
         if triggerCloudPush {

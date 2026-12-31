@@ -173,11 +173,43 @@ final class TeaSpaceCoreTests: XCTestCase {
             BackupCodec.defaultFeieApiUrl
         )
         XCTAssertEqual(
+            BackupCodec.sanitizePrinterApiUrl("not a valid url"),
+            BackupCodec.defaultFeieApiUrl
+        )
+        XCTAssertEqual(
+            BackupCodec.sanitizePrinterApiUrl("https://[invalid"),
+            BackupCodec.defaultFeieApiUrl
+        )
+        XCTAssertEqual(
             BackupCodec.sanitizePrinterApiUrl(BackupCodec.defaultFeieApiUrl),
             BackupCodec.defaultFeieApiUrl
         )
         XCTAssertEqual(BackupCodec.sanitizeCustomBg("not-a-data-uri"), "")
         XCTAssertEqual(BackupCodec.sanitizeCustomBg("data:image/png;base64,abc"), "data:image/png;base64,abc")
+    }
+
+    func testInventoryItemClampsNegativeAndNonFiniteValues() throws {
+        let negativeJSON = """
+        { "id": "i_neg", "name": "负数测试", "qty": -5.5, "unit": "盒", "minQty": -2 }
+        """
+        let negData = try XCTUnwrap(negativeJSON.data(using: .utf8))
+        let negItem = try JSONDecoder().decode(InventoryItem.self, from: negData)
+        XCTAssertEqual(negItem.qty, 0)
+        XCTAssertEqual(negItem.minQty, 0)
+
+        let nonFiniteJSON = """
+        { "id": "i_nf", "name": "非有限测试", "qty": "NaN", "unit": "盒", "minQty": "Inf" }
+        """
+        let nfData = try XCTUnwrap(nonFiniteJSON.data(using: .utf8))
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Inf",
+            negativeInfinity: "-Inf",
+            nan: "NaN"
+        )
+        let nfItem = try decoder.decode(InventoryItem.self, from: nfData)
+        XCTAssertEqual(nfItem.qty, 0)
+        XCTAssertEqual(nfItem.minQty, 0)
     }
 
     func testBackupCodecRejectsOversizedAndInvalidData() {
