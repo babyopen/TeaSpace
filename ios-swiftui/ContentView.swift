@@ -166,7 +166,7 @@ struct ContentView: View {
                 ProfileView()
             }
 
-            Tab(value: MainTab.ai, role: .search) {
+            Tab(value: MainTab.ai, role: aiTabRole) {
                 AIAssistantView(returnTab: lastMainTab, onReturn: returnFromAI)
             } label: {
                 Label(MainTab.ai.title, systemImage: MainTab.ai.systemImage)
@@ -174,6 +174,16 @@ struct ContentView: View {
         }
         .tint(AppTheme.brand(for: scheme))
         .tabBarMinimizeBehavior(.never)
+    }
+
+    @available(iOS 26.0, *)
+    private var aiTabRole: TabRole {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            return .prominent
+        }
+        #endif
+        return .search
     }
     #endif
 
