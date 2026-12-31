@@ -111,7 +111,8 @@ async function cloudPushData(opts = {}) {
   if (!isCloudOwner()) {
     return { ok: false, error: '当前为只读账号，仅店长可推送云端数据' };
   }
-  return cloudIncrementalPush({ force: Boolean(opts && opts.force) });
+  // 兼容旧调用 cloudPushData(true)（app-events 强制覆盖路径）
+  return cloudIncrementalPush({ force: opts === true || Boolean(opts && opts.force) });
 }
 
 function loadCloudBaseline(storeId) {
@@ -753,6 +754,53 @@ function applyCloudIncrementalItems(items, itemRevs, baselinePayload, dirtyKeys)
   return { changed, itemRevs: nextRevs, baselinePayload: nextBaseline, skippedDirtyCount, skippedDirtyDetails, appliedKeys };
 }
 
+// 基线是否为空（从未成功同步）：payload 无条目、无设置且 itemRevs 为空。
+// 此时无法区分本地条目是未同步新增还是示例/存量数据，dirty diff 与
+// preferRemote 保留新增都跳过，保持首次同步以云端为准的既有语义。
+function isEmptyCloudBaseline(baseline) {
+  if (!baseline || !baseline.payload || typeof baseline.payload !== 'object') return true;
+  if (baseline.itemRevs && Object.keys(baseline.itemRevs).length > 0) return false;
+  const payload = baseline.payload;
+  const hasItems = CLOUD_ENTITY_MAP.some((m) => Array.isArray(payload[m.key]) && payload[m.key].length > 0);
+  if (hasItems) return false;
+  const settings = payload.settings && typeof payload.settings === 'object' ? payload.settings : {};
+  return Object.keys(settings).length === 0;
+}
+
+// preferRemote 采用云端前收集本地未同步新增：基线无、本地有、且不在冲突
+// 明细中的条目。整表替换后合并回这些条目，避免新增被抹掉；它们不进基线，
+// 后续 diff 仍判 dirty 并正常推送。settings 为整包实体，不在此列。
+function collectLocalOnlyAdditions(baselinePayload, conflictKeys) {
+  const additions = [];
+  const localPayload = buildCloudSyncPayload();
+  const base = baselinePayload && typeof baselinePayload === 'object' ? baselinePayload : {};
+  CLOUD_ENTITY_MAP.forEach((map) => {
+    const matchOrigin = (it) => {
+      if (!map.originFilter) return true;
+      return (it && it.origin === 'store' ? 'store' : 'brand') === map.originFilter;
+    };
+    const baseIds = new Set(
+      (Array.isArray(base[map.key]) ? base[map.key] : [])
+        .filter((it) => it && it.id && matchOrigin(it))
+        .map((it) => String(it.id))
+    );
+    (Array.isArray(localPayload[map.key]) ? localPayload[map.key] : []).forEach((item) => {
+      if (!item || !item.id || !matchOrigin(item)) return;
+      const itemId = String(item.id);
+      if (baseIds.has(itemId)) return;
+      if (conflictKeys && conflictKeys.has(`${map.entityType}:${itemId}`)) return;
+      additions.push({
+        key: map.key,
+        entityType: map.entityType,
+        itemId,
+        originFilter: map.originFilter || '',
+        item: JSON.parse(JSON.stringify(item))
+      });
+    });
+  });
+  return additions;
+}
+
 async function cloudIncrementalPull(opts = {}) {
   await acquireCloudSyncGate();
   try {
@@ -770,12 +818,16 @@ async function cloudIncrementalPullInner(opts = {}) {
   const clientStoreId = getCurrentCloudStoreId();
   if (!preferRemote) healStoredSettingsConflicts();
   const cfg = loadCloudConfig();
-  let brandSinceRev = preferRemote ? 0 : Number(cfg.brandRev || 0);
-  let brandSinceEntityType = '';
-  let brandSinceItemId = '';
-  let storeSinceRev = preferRemote ? 0 : Number(cfg.storeRev || cfg.syncRev || 0);
-  let storeSinceEntityType = '';
-  let storeSinceItemId = '';
+  // 上次拉取未完成（超页数上限/中途失败）时从落盘游标续拉，含同 rev 的
+  // entityType/itemId tiebreak；preferRemote 全量重拉不使用续拉游标。
+  const resumeCursor = (!preferRemote && cfg.pullCursor && typeof cfg.pullCursor === 'object')
+    ? cfg.pullCursor : null;
+  let brandSinceRev = preferRemote ? 0 : Number((resumeCursor && resumeCursor.brandRev) || cfg.brandRev || 0);
+  let brandSinceEntityType = (resumeCursor && resumeCursor.brandRev) ? String(resumeCursor.brandEntityType || '') : '';
+  let brandSinceItemId = (resumeCursor && resumeCursor.brandRev) ? String(resumeCursor.brandItemId || '') : '';
+  let storeSinceRev = preferRemote ? 0 : Number((resumeCursor && resumeCursor.storeRev) || cfg.storeRev || cfg.syncRev || 0);
+  let storeSinceEntityType = (resumeCursor && resumeCursor.storeRev) ? String(resumeCursor.storeEntityType || '') : '';
+  let storeSinceItemId = (resumeCursor && resumeCursor.storeRev) ? String(resumeCursor.storeItemId || '') : '';
   let hasMoreBrand = true;
   let hasMoreStore = true;
   let totalItems = 0;
@@ -793,7 +845,10 @@ async function cloudIncrementalPullInner(opts = {}) {
     ? JSON.parse(JSON.stringify(baseline.payload))
     : createEmptyCloudBaselinePayload();
   const dirtyKeys = new Set();
-  if (!preferRemote && !isCloudReadOnly() && cfg.pendingPush) {
+  // dirty 判定不依赖 pendingPush 标志（标志可能被竞态/旧版本漏写，导致
+  // 拉取覆盖本地未同步改动）：始终 diff 基线。每次拉取只 diff 一次，
+  // 成本与一次推送 diff 相同；基线为空（首次同步）跳过，保持云端为准。
+  if (!preferRemote && !isCloudReadOnly() && !isEmptyCloudBaseline(baseline)) {
     const localChanges = computeCloudSyncChanges(baseline.payload, buildCloudSyncPayload(), baseline.itemRevs);
     localChanges.forEach((ch) => {
       if (ch && ch.entityType && ch.itemId) {
@@ -801,7 +856,46 @@ async function cloudIncrementalPullInner(opts = {}) {
       }
     });
   }
+  // preferRemote：整表替换前先收集本地未同步新增（基线为空时无法区分
+  // 新增与示例/存量数据，不保留，保持既有全量语义）
+  const localAdditions = (preferRemote && !isEmptyCloudBaseline(baseline))
+    ? collectLocalOnlyAdditions(
+      baseline.payload,
+      new Set(loadCloudConflictDetails().map((d) => `${d.entityType}:${d.itemId}`))
+    )
+    : [];
   let guardPages = 0;
+
+  // 非 preferRemote 拉取未完成时落盘已拉进度：已应用数据已逐页写入 state，
+  // 这里把基线/itemRevs/冲突明细与续拉游标一并落盘，下次从游标续拉推进，
+  // 不再每轮重拉前 50 页卡死。brandRev/storeRev 不推进（仍为最近一次完整
+  // 同步版本），游标单独存 pullCursor，避免中途 push 推进 rev 跳过未拉区间。
+  // preferRemote 不落盘：半成品基线不能当完整基线（会把未拉到的云端条目
+  // 判为本地删除/新增），保持原样，下次全量重拉。
+  const persistPartialPullProgress = () => {
+    if (preferRemote) return;
+    if (allSkippedDirtyDetails.length > 0) saveCloudConflictDetails(allSkippedDirtyDetails);
+    clearCloudConflictDetails(allAppliedKeys);
+    saveCloudBaseline(nextBaseline, itemRevs);
+    saveCloudConfig({
+      syncMode: 'incremental',
+      role: nextRole,
+      permissions: nextPermissions,
+      pullCursor: {
+        brandRev: brandSinceRev,
+        brandEntityType: brandSinceEntityType,
+        brandItemId: brandSinceItemId,
+        storeRev: storeSinceRev,
+        storeEntityType: storeSinceEntityType,
+        storeItemId: storeSinceItemId
+      },
+      pendingPush: Boolean(cfg.pendingPush) || dirtyKeys.size > 0,
+      ...(totalSkippedDirty > 0 ? {
+        conflictVersion: Math.max(currentBrandRev, currentStoreRev),
+        lastPushError: `${totalSkippedDirty} 条记录存在并发冲突`
+      } : {})
+    });
+  };
 
   while ((hasMoreBrand || hasMoreStore) && guardPages < 50) { // 与 iOS 对齐：50 页 × 100 条/作用域
     guardPages += 1;
@@ -835,6 +929,8 @@ async function cloudIncrementalPullInner(opts = {}) {
           }
         }
       }
+      // 中途失败同样落盘已拉进度（游标仍停在上一成功页），下次续拉
+      persistPartialPullProgress();
       return res;
     }
     if (res.storeId && clientStoreId && res.storeId !== clientStoreId) {
@@ -885,6 +981,9 @@ async function cloudIncrementalPullInner(opts = {}) {
   }
 
   if (hasMoreBrand || hasMoreStore) {
+    // 超过 50 页：先落盘已拉进度再返回，下次拉取从游标续拉推进；
+    // preferRemote 不落盘（半成品基线不安全），下次全量重拉
+    persistPartialPullProgress();
     return {
       ok: false,
       mode: 'incremental',
@@ -908,21 +1007,47 @@ async function cloudIncrementalPullInner(opts = {}) {
       };
     }
   }
+  let preservedLocalAdditions = 0;
   if (preferRemote) {
     applyCloudSyncPayload(nextBaseline);
     clearCloudConflictDetails();
+    // 本地未同步新增合并回采用云端后的状态，不被整表替换抹掉。
+    // 云端已有同 id（nextBaseline 含该条）或云端已知该条（itemRevs 有记录，
+    // 含已删除墓碑）时不保留，以云端为准。保留条目不进基线，下次 diff
+    // 判 dirty 并正常推送。
+    localAdditions.forEach((add) => {
+      const revKey = `${add.entityType}:${add.itemId}`;
+      if (Object.prototype.hasOwnProperty.call(itemRevs, revKey)) return;
+      const remoteArr = Array.isArray(nextBaseline[add.key]) ? nextBaseline[add.key] : [];
+      const inRemote = remoteArr.some((x) => x && String(x.id) === add.itemId
+        && (!add.originFilter || (x.origin === 'store' ? 'store' : 'brand') === add.originFilter));
+      if (inRemote) return;
+      if (!Array.isArray(state[add.key])) state[add.key] = [];
+      const exists = state[add.key].some((x) => x && String(x.id) === add.itemId
+        && (!add.originFilter || (x.origin === 'store' ? 'store' : 'brand') === add.originFilter));
+      if (exists) return;
+      state[add.key].unshift(add.item);
+      preservedLocalAdditions += 1;
+    });
+    if (preservedLocalAdditions > 0) {
+      __skipCloudAutoPush = true;
+      saveState();
+      __skipCloudAutoPush = false;
+    }
   } else {
     if (allSkippedDirtyDetails.length > 0) saveCloudConflictDetails(allSkippedDirtyDetails);
     clearCloudConflictDetails(allAppliedKeys);
   }
   saveCloudBaseline(nextBaseline, itemRevs, undefined, { merge: !preferRemote });
-  const keepPending = dirtyKeys.size > 0;
+  const keepPending = dirtyKeys.size > 0
+    || (preservedLocalAdditions > 0 && !isCloudReadOnly());
   saveCloudConfig({
     syncMode: 'incremental',
     brandRev: currentBrandRev,
     storeRev: currentStoreRev,
     syncRev: currentStoreRev,
     dataVersion: currentStoreRev,
+    pullCursor: null,
     role: nextRole,
     permissions: nextPermissions,
     store: { ...(cfg.store || {}), name: storeName || (cfg.store && cfg.store.name) || '未命名门店', dataVersion: currentStoreRev },
@@ -949,7 +1074,8 @@ async function cloudIncrementalPullInner(opts = {}) {
     dataVersion: currentStoreRev,
     hasPayload: totalItems > 0 || currentBrandRev > 0 || currentStoreRev > 0,
     count: totalItems,
-    skippedDirtyCount: totalSkippedDirty
+    skippedDirtyCount: totalSkippedDirty,
+    preservedLocalAdditions
   };
 }
 
@@ -978,8 +1104,15 @@ async function cloudIncrementalPushInner(opts = {}) {
     const baseline = loadCloudBaseline();
     const currentPayload = buildCloudSyncPayload();
     const rawChanges = computeCloudSyncChanges(baseline.payload, currentPayload, baseline.itemRevs);
+    // 强制覆盖只作用于已记录的冲突条目（冲突明细 entityType:itemId 集合）：
+    // 其余本地变更保留 baseRev 走正常并发检查，不被一并强推覆盖云端。
+    // 无冲突明细时不强制任何条目，正常推送产生的新冲突会先记录明细。
+    const forceKeys = force
+      ? new Set(loadCloudConflictDetails().map((d) => `${d.entityType}:${d.itemId}`))
+      : new Set();
     const changes = force
       ? rawChanges.map((ch) => {
+          if (!forceKeys.has(`${ch.entityType}:${ch.itemId}`)) return ch;
           const copy = { ...ch, force: true };
           delete copy.baseRev;
           return copy;
@@ -1016,6 +1149,7 @@ async function cloudIncrementalPushInner(opts = {}) {
     let totalApplied = 0;
     const allConflicts = [];
     const allRejected = [];
+    const allAppliedKeys = new Set();
     let lastUpdatedAt = new Date().toISOString();
 
     for (let offset = 0; offset < changes.length; offset += CLOUD_SYNC_PUSH_BATCH_SIZE) {
@@ -1084,6 +1218,7 @@ async function cloudIncrementalPushInner(opts = {}) {
         if (!a || !a.entityType || !a.itemId) return;
         const revKey = `${a.entityType}:${a.itemId}`;
         nextRevs[revKey] = Number(a.rev || 0);
+        allAppliedKeys.add(revKey);
         const sent = batchByKey.get(revKey);
         applyItemToCloudBaseline(nextBaseline, a.entityType, a.itemId, Boolean(a.deleted), sent ? sent.data : null);
       });
@@ -1120,6 +1255,7 @@ async function cloudIncrementalPushInner(opts = {}) {
               if (!a || !a.entityType || !a.itemId) return;
               const revKey = `${a.entityType}:${a.itemId}`;
               nextRevs[revKey] = Number(a.rev || 0);
+              allAppliedKeys.add(revKey);
               const sent = batchByKey.get(revKey);
               applyItemToCloudBaseline(nextBaseline, a.entityType, a.itemId, Boolean(a.deleted), sent ? sent.data : null);
             });
@@ -1169,6 +1305,9 @@ async function cloudIncrementalPushInner(opts = {}) {
       conflictVersion: allConflicts.length > 0 ? Math.max(currentBrandRev, currentStoreRev) : 0
     });
     if (allConflicts.length > 0) {
+      // 先清已成功应用条目的旧明细（如强制覆盖成功的冲突项），再合并新冲突，
+      // 避免已解决条目残留在明细里被下次 force 误带
+      clearCloudConflictDetails(allAppliedKeys);
       saveCloudConflictDetails(allConflicts);
     } else {
       clearCloudConflictDetails();

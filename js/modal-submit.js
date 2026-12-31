@@ -3,6 +3,14 @@
  * 自 js/modal-events.js 拆分，必须在 modal-events.js 之后加载。
  */
 
+// 数量表单校验：非有限数（NaN/Infinity）或负数归 0，上限 1e6，
+// 避免裸 Math.max(0, Number(...) || 0) 把 Infinity 写进库存数据。
+function sanitizeQtyInput(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(n, 1e6);
+}
+
     document.getElementById('modal-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const mode = e.target.dataset.mode || 'create';
@@ -434,7 +442,7 @@
           unit: String(fd.get('unit') || '').trim() || '袋',
           spec: String(fd.get('spec') || '').trim(),
           shelfLife: String(fd.get('shelfLife') || '').trim(),
-          minQty: Math.max(0, Number(fd.get('minQty')) || 0),
+          minQty: sanitizeQtyInput(fd.get('minQty')),
           note: String(fd.get('note') || '').trim(),
           updatedAt: offsetDate(0)
         };
@@ -689,8 +697,8 @@
           target.name = name;
           target.category = String(fd.get('category') || target.category);
           target.unit = String(fd.get('unit') || '').trim() || '个';
-          target.qty = Math.max(0, Number(fd.get('qty')) || 0);
-          target.minQty = Math.max(0, Number(fd.get('minQty')) || 0);
+          target.qty = sanitizeQtyInput(fd.get('qty'));
+          target.minQty = sanitizeQtyInput(fd.get('minQty'));
           saveState();
           closeModal();
           render();
@@ -790,8 +798,8 @@
           name,
           category: String(fd.get('category') || ''),
           unit: String(fd.get('unit') || '').trim() || '个',
-          qty: Math.max(0, Number(fd.get('qty')) || 0),
-          minQty: Math.max(0, Number(fd.get('minQty')) || 0)
+          qty: sanitizeQtyInput(fd.get('qty')),
+          minQty: sanitizeQtyInput(fd.get('minQty'))
         });
         showToast('已添加新原料');
       } else {

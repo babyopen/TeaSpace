@@ -42,6 +42,18 @@
   if (!g.window) g.window = g;
   if (!g.console) g.console = { log: print, warn: print, error: print };
 
+  // modal-submit.js 顶层绑定 DOM 事件，无法整文件载入测试环境；
+  // 仅抽取其中的纯函数 sanitizeQtyInput（数量表单校验）原文参与测试，抽不到则跳过其断言。
+  function loadQtySanitizerSource() {
+    try {
+      const src = loadSource('js/modal-submit.js');
+      const m = src.match(/function sanitizeQtyInput\(value\) \{[\s\S]*?\n\}/);
+      return m ? m[0] : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   // Concatenate core files + test suite in one shared lexical scope (works identically in jsc and Node)
   const combinedSource = [
     loadSource('js/beiliao-data.js'),
@@ -55,6 +67,7 @@
     loadSource('js/cloud-sync-engine.js'),
     loadSource('js/cloud-sync-ui.js'),
     loadSource('js/ota.js'),
+    loadQtySanitizerSource(),
     `
     let passed = 0;
     let failed = 0;
@@ -433,6 +446,161 @@
       assertEq(base.recipes.length, 0, 'deleted');
       applyItemToCloudBaseline(base, 'settings', 'store_settings', false, { expiryWarningMinutes: 90 });
       assertEq(base.settings.expiryWarningMinutes, 90, 'settings merged');
+    });
+
+    test('sanitizeState qty boundaries clamp negative/NaN/Infinity to 0 and keep huge finite', () => {
+      const mk = (qty, minQty) => sanitizeState({
+        recipes: [],
+        inventory: [{ id: 'i_qty', name: '边界原料', category: '乳制品', qty, minQty, unit: '盒' }],
+        batches: []
+      }).inventory[0];
+      assertEq(mk(-5, 0).qty, 0, 'negative qty clamped to 0');
+      assertEq(mk(-0.1, 0).qty, 0, 'negative fractional qty clamped to 0');
+      assertEq(mk(NaN, 0).qty, 0, 'NaN qty becomes 0');
+      assertEq(mk(Infinity, 0).qty, 0, 'Infinity qty becomes 0');
+      assertEq(mk(-Infinity, 0).qty, 0, '-Infinity qty becomes 0');
+      assertEq(mk('abc', 0).qty, 0, 'non-numeric qty becomes 0');
+      assertEq(mk(undefined, 0).qty, 0, 'missing qty becomes 0');
+      assertEq(mk(null, 0).qty, 0, 'null qty becomes 0');
+      assertEq(mk(0, 0).qty, 0, 'zero qty preserved');
+      assertEq(mk(2.5, 0).qty, 2.5, 'decimal qty preserved');
+      assertEq(mk('3', 0).qty, 3, 'numeric string qty coerced');
+      assertEq(mk(1, -3).minQty, 0, 'negative minQty clamped to 0');
+      assertEq(mk(1, NaN).minQty, 0, 'NaN minQty becomes 0');
+      assertEq(mk(1, Infinity).minQty, 0, 'Infinity minQty becomes 0');
+      // 超大值：sanitizeState 本身目前无上限（导入/云端拉取的有限大值原样保留），
+      // 上限钳制在表单入口 sanitizeQtyInput（上限 1e6）。此处断言 sanitizeState
+      // 不放大、不产出非有限值；入口函数的精确上限在下方单独断言。
+      const huge = mk(1e308, 0).qty;
+      assertTrue(Number.isFinite(huge) && huge > 0 && huge <= 1e308, 'huge qty stays finite positive and is not amplified');
+      if (typeof sanitizeQtyInput === 'function') {
+        assertEq(sanitizeQtyInput(-1), 0, 'sanitizeQtyInput negative clamped to 0');
+        assertEq(sanitizeQtyInput(NaN), 0, 'sanitizeQtyInput NaN becomes 0');
+        assertEq(sanitizeQtyInput(Infinity), 0, 'sanitizeQtyInput Infinity becomes 0');
+        assertEq(sanitizeQtyInput(-Infinity), 0, 'sanitizeQtyInput -Infinity becomes 0');
+        assertEq(sanitizeQtyInput('abc'), 0, 'sanitizeQtyInput non-numeric becomes 0');
+        assertEq(sanitizeQtyInput(2.5), 2.5, 'sanitizeQtyInput decimal preserved');
+        assertEq(sanitizeQtyInput('3'), 3, 'sanitizeQtyInput numeric string coerced');
+        assertEq(sanitizeQtyInput(1e6), 1e6, 'sanitizeQtyInput at cap preserved');
+        assertEq(sanitizeQtyInput(1e308), 1e6, 'sanitizeQtyInput huge value capped at 1e6');
+      }
+    });
+
+    test('cloud-sync applyCloudIncrementalItems deleted tombstone removes local item and baseline', () => {
+      const prevState = state;
+      const prevSkip = __skipCloudAutoPush;
+      try {
+        state = sanitizeState({
+          recipes: [
+            { id: 'r_keep', name: '保留配方', category: '奶茶系列' },
+            { id: 'r_gone', name: '待删配方', category: '奶茶系列' }
+          ],
+          inventory: [{ id: 'i_gone', name: '待删原料', category: '乳制品', qty: 5, unit: '盒', minQty: 1 }],
+          batches: []
+        });
+        const baseline = createEmptyCloudBaselinePayload();
+        baseline.recipes.push({ id: 'r_keep', name: '保留配方', category: '奶茶系列', origin: 'brand' });
+        baseline.recipes.push({ id: 'r_gone', name: '待删配方', category: '奶茶系列', origin: 'brand' });
+        baseline.inventory.push({ id: 'i_gone', name: '待删原料', category: '乳制品', qty: 5, unit: '盒', minQty: 1 });
+        const items = [
+          { entityType: 'recipe', itemId: 'r_gone', rev: 11, deleted: true, data: null },
+          { entityType: 'inventory', itemId: 'i_gone', rev: 12, deleted: true, data: null },
+          { entityType: 'recipe', itemId: 'r_absent', rev: 13, deleted: true, data: null }
+        ];
+        const res = applyCloudIncrementalItems(items, { 'recipe:r_gone': 3, 'inventory:i_gone': 4 }, baseline, new Set());
+        assertEq(res.changed, true, 'tombstone pull marks changed');
+        assertEq(state.recipes.length, 1, 'deleted recipe removed locally');
+        assertEq(state.recipes[0].id, 'r_keep', 'kept recipe untouched');
+        assertEq(state.inventory.length, 0, 'deleted inventory removed locally');
+        assertEq(res.itemRevs['recipe:r_gone'], 11, 'recipe tombstone rev advanced');
+        assertEq(res.itemRevs['inventory:i_gone'], 12, 'inventory tombstone rev advanced');
+        assertEq(res.itemRevs['recipe:r_absent'], 13, 'absent-item tombstone rev still advanced');
+        assertEq(res.baselinePayload.recipes.length, 1, 'baseline recipe tombstone applied');
+        assertEq(res.baselinePayload.inventory.length, 0, 'baseline inventory tombstone applied');
+        assertTrue(res.appliedKeys.has('recipe:r_gone'), 'tombstone counted as applied');
+        assertEq(res.skippedDirtyCount, 0, 'no dirty skips for clean tombstones');
+      } finally {
+        state = prevState;
+        __skipCloudAutoPush = prevSkip;
+      }
+    });
+
+    test('cloud-sync dirty skip records conflict details for update and tombstone', () => {
+      const prevState = state;
+      const prevSkip = __skipCloudAutoPush;
+      try {
+        state = sanitizeState({
+          recipes: [
+            { id: 'r_dirty', name: '本地未推送名', category: '奶茶系列' },
+            { id: 'r_dirty_del', name: '本地保留名', category: '奶茶系列' },
+            { id: 'r_clean', name: '旧云端名', category: '奶茶系列' }
+          ],
+          inventory: [],
+          batches: []
+        });
+        const baseline = createEmptyCloudBaselinePayload();
+        baseline.recipes.push({ id: 'r_dirty', name: '基线旧名', category: '奶茶系列', origin: 'brand' });
+        const items = [
+          { entityType: 'recipe', itemId: 'r_dirty', rev: 9, deleted: false, data: { id: 'r_dirty', name: '云端新名', category: '奶茶系列' } },
+          { entityType: 'recipe', itemId: 'r_dirty_del', rev: 10, deleted: true, data: null },
+          { entityType: 'recipe', itemId: 'r_clean', rev: 11, deleted: false, data: { id: 'r_clean', name: '新云端名', category: '奶茶系列' } }
+        ];
+        const dirtyKeys = new Set(['recipe:r_dirty', 'recipe:r_dirty_del']);
+        const res = applyCloudIncrementalItems(items, { 'recipe:r_dirty': 2, 'recipe:r_dirty_del': 5, 'recipe:r_clean': 3 }, baseline, dirtyKeys);
+        assertEq(res.skippedDirtyCount, 2, 'both dirty rows skipped');
+        assertEq(res.skippedDirtyDetails.length, 2, 'conflict detail recorded per dirty row');
+        const updDetail = res.skippedDirtyDetails.find(d => d.itemId === 'r_dirty');
+        assertTrue(Boolean(updDetail), 'update conflict detail present');
+        assertEq(updDetail.entityType, 'recipe', 'detail entityType');
+        assertEq(updDetail.baseRev, 2, 'detail carries local baseRev');
+        assertEq(updDetail.serverItem.rev, 9, 'detail carries server rev');
+        assertEq(updDetail.serverItem.data.name, '云端新名', 'detail carries server data');
+        assertEq(updDetail.localData.name, '本地未推送名', 'detail carries local data');
+        const delDetail = res.skippedDirtyDetails.find(d => d.itemId === 'r_dirty_del');
+        assertTrue(Boolean(delDetail), 'tombstone conflict detail present');
+        assertEq(delDetail.baseRev, 5, 'tombstone detail baseRev');
+        assertEq(delDetail.serverItem.deleted, true, 'tombstone detail marks deleted');
+        assertEq(delDetail.localData.name, '本地保留名', 'tombstone detail carries local data');
+        assertTrue(Boolean(state.recipes.find(r => r.id === 'r_dirty_del')), 'dirty local item not deleted by tombstone');
+        assertEq(state.recipes.find(r => r.id === 'r_dirty').name, '本地未推送名', 'dirty local edit not overwritten');
+        assertEq(state.recipes.find(r => r.id === 'r_clean').name, '新云端名', 'clean item still applied');
+        assertEq(res.itemRevs['recipe:r_dirty'], 2, 'dirty rev not advanced');
+        assertEq(res.itemRevs['recipe:r_dirty_del'], 5, 'dirty tombstone rev not advanced');
+        assertEq(res.itemRevs['recipe:r_clean'], 11, 'clean rev advanced');
+        assertEq(res.appliedKeys.has('recipe:r_dirty'), false, 'dirty key not in appliedKeys');
+        assertTrue(res.appliedKeys.has('recipe:r_clean'), 'clean key in appliedKeys');
+        assertEq(res.baselinePayload.recipes.find(r => r.id === 'r_dirty').name, '基线旧名', 'baseline not advanced for dirty item');
+      } finally {
+        state = prevState;
+        __skipCloudAutoPush = prevSkip;
+      }
+    });
+
+    test('cloud-sync computeCloudSyncChanges emits tombstones for deletions across scopes', () => {
+      const base = createEmptyCloudBaselinePayload();
+      base.recipes.push({ id: 'r_keep', name: '保留', category: '奶茶系列', origin: 'brand' });
+      base.recipes.push({ id: 'r_del', name: '删配方', category: '奶茶系列', origin: 'brand' });
+      base.inventory.push({ id: 'i_del', name: '删原料', category: '乳制品', qty: 1, unit: '盒', minQty: 0 });
+      base.batches.push({ id: 'b_del', name: '删批次', storage: '冷藏', expiryDate: offsetDate(1) });
+      const cur = createEmptyCloudBaselinePayload();
+      cur.recipes.push({ id: 'r_keep', name: '保留', category: '奶茶系列', origin: 'brand' });
+      const revs = { 'recipe:r_del': 4, 'inventory:i_del': 6 };
+      const changes = computeCloudSyncChanges(base, cur, revs);
+      assertEq(changes.length, 3, 'exactly three tombstones, unchanged item produces none');
+      const byId = {};
+      changes.forEach(c => { byId[c.itemId] = c; });
+      assertEq(byId.r_del.deleted, true, 'recipe tombstone deleted flag');
+      assertEq(byId.r_del.data, null, 'recipe tombstone data null');
+      assertEq(byId.r_del.entityType, 'recipe', 'recipe tombstone entityType');
+      assertEq(byId.r_del.scope, 'brand', 'recipe tombstone brand scope');
+      assertEq(byId.r_del.baseRev, 4, 'recipe tombstone baseRev carried');
+      assertEq(byId.i_del.deleted, true, 'inventory tombstone deleted flag');
+      assertEq(byId.i_del.scope, 'store', 'inventory tombstone store scope');
+      assertEq(byId.i_del.baseRev, 6, 'inventory tombstone baseRev carried');
+      assertEq(byId.b_del.deleted, true, 'batch tombstone deleted flag');
+      assertEq(byId.b_del.entityType, 'batch', 'batch tombstone entityType');
+      assertEq(byId.b_del.baseRev, undefined, 'tombstone without known rev has undefined baseRev');
+      assertEq(computeCloudSyncChanges(createEmptyCloudBaselinePayload(), createEmptyCloudBaselinePayload(), {}).length, 0, 'empty to empty produces no changes');
     });
 
     console.log('\\nSummary: ' + passed + ' passed, ' + failed + ' failed');
