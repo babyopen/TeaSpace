@@ -39,11 +39,13 @@ struct PrepView: View {
     @State private var showBatchDeleteConfirm = false
     @State private var batchHapticTick = 0
     @State private var showHiddenBrandItems = false
+    @State private var cachedFilters: [String] = ["全部"]
+    @State private var cachedFilteredDocs: [SopDoc] = []
+    @State private var cachedVisibleIds: [String] = []
+    @State private var cachedHiddenBrandSopCount = 0
 
     private var hiddenSelectedCount: Int {
-        let currentFilters = filters
-        let visibleIds = computeFilteredDocs(using: currentFilters).map(\.id)
-        return selectedIds.subtracting(visibleIds).count
+        selectedIds.subtracting(cachedVisibleIds).count
     }
 
     private func exitBatchMode() {
@@ -61,7 +63,7 @@ struct PrepView: View {
         }
     }
 
-    private var filters: [String] {
+    private func computeFilters() -> [String] {
         let usedCategories = Set(
             store.state.sopDocs
                 .map { $0.category.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -86,7 +88,7 @@ struct PrepView: View {
     }
 
     /// 无搜索词时被本店隐藏过滤掉的总部备料数（底部提示行计数，与 Web 一致）
-    private var hiddenBrandSopCount: Int {
+    private func computeHiddenBrandSopCount() -> Int {
         guard searchText.trimmingCharacters(in: .whitespaces).isEmpty,
               store.isCloudSignedIn, !store.canWriteBrandSop else { return 0 }
         var count = 0
@@ -125,12 +127,22 @@ struct PrepView: View {
         }
     }
 
+    private func recomputeCache() {
+        let nextFilters = computeFilters()
+        let nextFiltered = computeFilteredDocs(using: nextFilters)
+        cachedFilters = nextFilters
+        cachedFilteredDocs = nextFiltered
+        cachedVisibleIds = nextFiltered.map(\.id)
+        cachedHiddenBrandSopCount = computeHiddenBrandSopCount()
+    }
+
     var body: some View {
-        let currentFilters = filters
-        let currentFiltered = computeFilteredDocs(using: currentFilters)
-        let visibleIds = currentFiltered.map(\.id)
+        let currentFilters = cachedFilters
+        let currentFiltered = cachedFilteredDocs
+        let visibleIds = cachedVisibleIds
         let hiddenSelCount = selectedIds.subtracting(visibleIds).count
         let allSelected = !visibleIds.isEmpty && visibleIds.allSatisfy { selectedIds.contains($0) }
+        let hiddenBrandSopCount = cachedHiddenBrandSopCount
 
         return List {
             Section {
@@ -376,7 +388,17 @@ struct PrepView: View {
         .onChange(of: store.isCloudReadOnly) { _, ro in
             if ro && isBatchMode { exitBatchMode() }
         }
-        .onChange(of: store.state.sopDocs.count) { _, _ in
+        .onAppear {
+            recomputeCache()
+        }
+        .onChange(of: searchText) { _, _ in
+            recomputeCache()
+        }
+        .onChange(of: selectedFilter) { _, _ in
+            recomputeCache()
+        }
+        .onChange(of: store.state.sopDocs) { _, _ in
+            recomputeCache()
             let idSet = Set(store.state.sopDocs.map(\.id))
             if let exp = expandedId, !idSet.contains(exp) {
                 expandedId = nil
@@ -387,6 +409,15 @@ struct PrepView: View {
             } else {
                 selectedIds.formIntersection(idSet)
             }
+        }
+        .onChange(of: store.state.settings.prepCategories) { _, _ in
+            recomputeCache()
+        }
+        .onChange(of: store.state.settings.hiddenBrandSopIds) { _, _ in
+            recomputeCache()
+        }
+        .onChange(of: store.isCloudSignedIn) { _, _ in
+            recomputeCache()
         }
     }
 
@@ -403,26 +434,15 @@ struct PrepView: View {
     }
 
     private func prepTitleAndBadges(_ doc: SopDoc) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 6) {
-                Text(doc.title)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                prepHeaderBadges(doc)
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(doc.title)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    prepHeaderBadges(doc)
-                    Spacer(minLength: 0)
-                }
-            }
+        HStack(alignment: .center, spacing: 6) {
+            Text(doc.title)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.86)
+            prepHeaderBadges(doc)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
         }
     }
 
