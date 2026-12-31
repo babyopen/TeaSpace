@@ -105,11 +105,36 @@ jobs:
           zip -r -y "$IPA_NAME" Payload
           echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
 
+      - name: Generate OTA manifest.plist
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          REPOSITORY: ${{ github.repository }}
+          OTA_IPA_BASE_URL: ${{ vars.OTA_IPA_BASE_URL }}
+          OTA_BUNDLE_ID: ${{ vars.OTA_BUNDLE_ID }}
+        run: |
+          TAG="v${APP_VERSION}"
+          IPA_NAME="TeaSpace-v${APP_VERSION}-b${BUILD_NUMBER}-unsigned.ipa"
+          if [ -n "$OTA_IPA_BASE_URL" ]; then
+            IPA_URL="${OTA_IPA_BASE_URL%/}/${IPA_NAME}"
+          else
+            IPA_URL="https://github.com/${REPOSITORY}/releases/download/${TAG}/${IPA_NAME}"
+          fi
+          BUNDLE_ID="${OTA_BUNDLE_ID:-com.teaspace.app}"
+          bash scripts/generate-ota-manifest.sh \
+            --ipa-url "$IPA_URL" \
+            --version "$APP_VERSION" \
+            --bundle-id "$BUNDLE_ID" \
+            --title "Tea Space" \
+            --out "ios-swiftui/build/manifest.plist"
+
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: TeaSpace-iOS-v${{ steps.version.outputs.app_version }}-b${{ steps.version.outputs.build_number }}-unsigned-ipa
-          path: ios-swiftui/build/TeaSpace-v${{ steps.version.outputs.app_version }}-b${{ steps.version.outputs.build_number }}-unsigned.ipa
+          path: |
+            ios-swiftui/build/TeaSpace-v${{ steps.version.outputs.app_version }}-b${{ steps.version.outputs.build_number }}-unsigned.ipa
+            ios-swiftui/build/manifest.plist
           if-no-files-found: error
           retention-days: 30
 
@@ -123,26 +148,28 @@ jobs:
         run: |
           TAG="v${APP_VERSION}"
           IPA_PATH="ios-swiftui/build/TeaSpace-v${APP_VERSION}-b${BUILD_NUMBER}-unsigned.ipa"
+          MANIFEST_PATH="ios-swiftui/build/manifest.plist"
           test -f "$IPA_PATH"
+          test -f "$MANIFEST_PATH"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "$COMMIT_SHA" \
               --title "Tea Space ${TAG}" \
-              --notes "GitHub Actions 自动构建发布（未签名 iOS IPA + Android Debug APK + Web 热更新包）。" \
+              --notes "GitHub Actions 自动构建发布（未签名 iOS IPA + OTA manifest.plist + Android Debug APK + Web 热更新包）。" \
               --latest || true
           fi
 
           UPLOADED=0
           for i in 1 2 3; do
-            if gh release upload "$TAG" "$IPA_PATH" --clobber; then
+            if gh release upload "$TAG" "$IPA_PATH" "$MANIFEST_PATH" --clobber; then
               UPLOADED=1
               break
             fi
             sleep 3
           done
           test "$UPLOADED" -eq 1
-          echo "Published ${IPA_PATH} to GitHub Release ${TAG}"
+          echo "Published ${IPA_PATH} and ${MANIFEST_PATH} to GitHub Release ${TAG}"
 
   test-ios:
     name: Run iOS Unit Tests (TeaSpaceTests)
