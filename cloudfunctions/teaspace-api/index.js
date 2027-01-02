@@ -744,6 +744,24 @@ function parseInput(event) {
 // disableAccount）据此中止或在响应中带 auditWarning。detail 不得含
 // 密码/Key/token/邮箱全文。auth 可为 {brand:{brandId}, user:{...}} 伪上下文
 // （login/register/reset 等未登录路径）。
+// 审计风险分级：block=删除类不可逆操作，审计失败在执行前中止；
+// warn=高危但已执行后审计，失败必须在响应带 auditWarning 显式告警；
+// open=普通操作 fail-open 仅打日志。
+const AUDIT_BLOCK_ACTIONS = new Set(['account.delete']);
+const AUDIT_WARN_ACTIONS = new Set([
+  'member.disableAccount', 'member.removeFromStore', 'member.transferStore',
+  'member.passwordReset', 'member.disableInStore', 'brand.transferOwner',
+  'account.resetPasswordByEmail', 'account.changePassword', 'inventory.syncPush'
+]);
+function auditFailurePolicy(action) {
+  if (AUDIT_BLOCK_ACTIONS.has(action)) return 'block';
+  if (AUDIT_WARN_ACTIONS.has(action)) return 'warn';
+  return 'open';
+}
+function auditWarningFor(action, auditOk) {
+  if (auditOk || auditFailurePolicy(action) === 'open') return {};
+  return { auditWarning: '审计日志写入失败，操作已执行，请联系管理员核查 audit_logs' };
+}
 async function writeAuditLog(auth, action, targetType, targetId, storeId, detail) {
   try {
     await db.collection('audit_logs').add({
@@ -1085,7 +1103,7 @@ async function tryAcquireSyncLock(containerId, owner) {
       updatedBy: '',
       clientId: ''
     });
-    return true;
+    return 1;
   } catch (err) {
     if (!isDuplicateKeyError(err)) throw err;
   }
@@ -1094,9 +1112,9 @@ async function tryAcquireSyncLock(containerId, owner) {
     .limit(1)
     .get();
   const lock = (lockRes.data && lockRes.data[0]) || null;
-  if (!lock) return false;
+  if (!lock) return 0;
   if (Number(lock.lockExpiresAt || 0) > Date.now() && lock.lockOwner !== owner) {
-    return false;
+    return 0;
   }
   const casRes = await db.collection('store_items')
     .where({ _id: lock._id, lockVersion: Number(lock.lockVersion || 0) })
@@ -1121,7 +1139,7 @@ async function tryAcquireSyncLock(containerId, owner) {
     statsKeys: casRes && casRes.stats && typeof casRes.stats === 'object' ? Object.keys(casRes.stats) : [],
     updated
   }));
-  if (updated === 1) return true;
+  if (updated === 1) return Number(lock.lockVersion || 0) + 1;
   // 兜底核实：owner 为本次请求唯一值，若锁文档已写成自己即确已持锁，
   // 不受返回值形状影响。
   const verifyRes = await db.collection('store_items')
@@ -1130,15 +1148,17 @@ async function tryAcquireSyncLock(containerId, owner) {
     .get()
     .catch(() => null);
   const verified = verifyRes && verifyRes.data && verifyRes.data[0];
-  return Boolean(verified && verified.lockOwner === owner
-    && Number(verified.lockExpiresAt || 0) > Date.now());
+  return (verified && verified.lockOwner === owner
+    && Number(verified.lockExpiresAt || 0) > Date.now())
+    ? Number(verified.lockVersion || 0) : 0;
 }
 
 async function acquireSyncLock(containerId, owner) {
   const deadline = Date.now() + SYNC_LOCK_WAIT_MS;
   try {
     for (;;) {
-      if (await tryAcquireSyncLock(containerId, owner)) return true;
+      const token = await tryAcquireSyncLock(containerId, owner);
+      if (token) return token;
       if (Date.now() >= deadline) break;
       await sleepMs(80);
     }
@@ -1151,7 +1171,7 @@ async function acquireSyncLock(containerId, owner) {
   // 避免毒化残留到 TTL 到期、期间挡住所有推送。release 按 owner 条件更新，
   // 不会误放他人的锁。
   await releaseSyncLock(containerId, owner);
-  return false;
+  return 0;
 }
 
 // SDK update 返回形状不稳定（顶层 {updated} / 旧版 {stats:{updated}}），
@@ -1181,6 +1201,56 @@ async function verifySyncLock(containerId, owner) {
     }));
     return false;
   }
+}
+
+// 锁续期：仅当前属主且 fencing token（lockVersion）匹配时 CAS 续期并
+// 递增 token。锁已被接管/过期被他人持有时续期失败，调用方必须中止写入。
+async function renewSyncLock(containerId, owner, token) {
+  const res = await db.collection('store_items')
+    .where({
+      storeId: containerId, entityType: SYNC_LOCK_ENTITY, itemId: SYNC_LOCK_ITEM_ID,
+      lockOwner: owner, lockVersion: token
+    })
+    .update({ lockVersion: token + 1, lockExpiresAt: Date.now() + SYNC_LOCK_TTL_MS, rev: 0, updatedAt: nowIso() });
+  return getUpdateCount(res, 0) === 1 ? token + 1 : 0;
+}
+
+// 写前保鲜：剩余有效期不足阈值时续期；续期/校验失败返回 0，调用方中止，
+// 过期持有者不得继续写入。返回最新 token。
+async function ensureSyncLockFresh(containerId, owner, token, renewThresholdMs) {
+  const threshold = renewThresholdMs === undefined ? 1500 : renewThresholdMs;
+  try {
+    const lockRes = await db.collection('store_items')
+      .where({ storeId: containerId, entityType: SYNC_LOCK_ENTITY, itemId: SYNC_LOCK_ITEM_ID })
+      .limit(1).get();
+    const lock = (lockRes.data && lockRes.data[0]) || null;
+    if (!lock || lock.lockOwner !== owner || Number(lock.lockVersion || 0) !== token) return 0;
+    if (Number(lock.lockExpiresAt || 0) - Date.now() > threshold) return token;
+    if (Number(lock.lockExpiresAt || 0) <= Date.now()) return 0; // 已过期不复活
+    return renewSyncLock(containerId, owner, token);
+  } catch (err) { return 0; }
+}
+
+// 批量写入执行器：allSettled 等当前批全部 DB 操作结束才返回（锁在调用方
+// finally 释放，因此不会出现失败先 reject、其余写入仍在飞时释放锁）。
+// 一批有失败则不再启动后续批次；已成功保留，失败明细返回调用方进恢复逻辑。
+async function runWriteBatches(tasks, batchSize, beforeBatch) {
+  const failures = [];
+  let succeeded = 0;
+  for (let i = 0; i < tasks.length; i += batchSize) {
+    if (beforeBatch && !(await beforeBatch())) {
+      failures.push({ index: i, error: 'SYNC_LOCK_LOST' });
+      break;
+    }
+    const batch = tasks.slice(i, i + batchSize);
+    const results = await Promise.allSettled(batch.map((t) => t.run()));
+    results.forEach((r, j) => {
+      if (r.status === 'fulfilled') succeeded += 1;
+      else failures.push({ index: i + j, task: batch[j], error: String((r.reason && r.reason.message) || r.reason || 'write failed') });
+    });
+    if (failures.length > 0) break;
+  }
+  return { succeeded, failures };
 }
 
 async function releaseSyncLock(containerId, owner) {
@@ -1626,12 +1696,13 @@ exports.main = async (event) => {
         updatedAt: nowIso()
       });
       await db.collection('sessions').where({ userId: user.userId }).remove().catch(() => {});
-      await writeAuditLog(
+      const resetAuditOk = await writeAuditLog(
         { brand: { brandId: user.brandId || '' }, user },
         'account.resetPasswordByEmail', 'user', user.userId, '',
         { method: 'emailCode' }
       );
-      return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录' }, 200, httpMode);
+      return formatResponse({ ok: true, message: '密码已重置，请使用新密码登录',
+        ...auditWarningFor('account.resetPasswordByEmail', resetAuditOk) }, 200, httpMode);
     }
 
     // 3d. 通过邮箱验证码直接登录
@@ -1934,9 +2005,10 @@ exports.main = async (event) => {
         .where({ userId: auth.user.userId, _id: db.command.neq(auth.session._id) })
         .remove()
         .catch(() => {});
-      await writeAuditLog(auth, 'account.changePassword', 'user', auth.user.userId,
+      const changeAuditOk = await writeAuditLog(auth, 'account.changePassword', 'user', auth.user.userId,
         auth.store.storeId, { result: 'success' });
-      return formatResponse({ ok: true }, 200, httpMode);
+      return formatResponse({ ok: true,
+        ...auditWarningFor('account.changePassword', changeAuditOk) }, 200, httpMode);
     }
 
     // 6b. 绑定或更换已验证邮箱
@@ -2173,6 +2245,7 @@ exports.main = async (event) => {
       // 锁内重读 dataVersion 分配 rev，冲突检测与写入因此不会被其他推送插入。
       const lockOwner = randomId('synclock', 12);
       const lockedContainers = [];
+      const lockTokens = new Map(); // containerId -> fencing token (lockVersion)
       // 响应先存变量、锁释放后再返回：墓碑清理要移到锁外执行（见 try 后）
       let pushResponse = null;
       let pushAppliedOk = false;
@@ -2184,16 +2257,20 @@ exports.main = async (event) => {
       // 不再泄漏到 TTL。
       try {
       if (needBrandLock) {
-        if (!(await acquireSyncLock(brandContainerId(brandId), lockOwner))) {
+        const brandToken = await acquireSyncLock(brandContainerId(brandId), lockOwner);
+        if (!brandToken) {
           return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
         }
         lockedContainers.push(brandContainerId(brandId));
+        lockTokens.set(brandContainerId(brandId), brandToken);
       }
       if (needStoreLock) {
-        if (!(await acquireSyncLock(storeId, lockOwner))) {
+        const storeToken = await acquireSyncLock(storeId, lockOwner);
+        if (!storeToken) {
           return formatResponse({ ok: false, code: 'SYNC_BUSY', error: '云端同步繁忙，请稍后重试' }, 409, httpMode);
         }
         lockedContainers.push(storeId);
+        lockTokens.set(storeId, storeToken);
       }
       lockAcquiredAt = Date.now();
       console.log('[sync-lock] acquired', JSON.stringify({
@@ -2236,7 +2313,9 @@ exports.main = async (event) => {
         }
       }
       for (let i = 0; i < lookupTasks.length; i += 8) {
-        await Promise.all(lookupTasks.slice(i, i + 8).map((fn) => fn()));
+        const lookupResults = await Promise.allSettled(lookupTasks.slice(i, i + 8).map((fn) => fn()));
+        const lookupFailure = lookupResults.find((r) => r.status === 'rejected');
+        if (lookupFailure) throw lookupFailure.reason;
       }
 
       const writeTasks = [];
@@ -2327,28 +2406,33 @@ exports.main = async (event) => {
           clientId
         };
 
+        // 条件写 fencing：更新只在服务端 rev 仍为写入前值（或低于新 rev）时
+        // 生效，过期锁持有者的延迟写无法覆盖接管者已写的新 rev；条件不满足
+        // 按写入失败处理，客户端重试走冲突/幂等收敛。
+        const taskMeta = { scope: rule.scope, entityType, itemId, rev: newRev };
+        const conditionalUpdate = (query) => async () => {
+          const res = await db.collection('store_items').where(query).update(docPatch);
+          if (getUpdateCount(res, 1) === 0) throw new Error('SYNC_WRITE_FENCED');
+          return res;
+        };
         if (existing) {
           existingMap.set(mapKey, { ...existing, ...docPatch });
-          if (existing._id) {
-            writeTasks.push(() => db.collection('store_items').doc(existing._id).update(docPatch));
-          } else {
-            writeTasks.push(() => db.collection('store_items')
-              .where({ storeId: targetContainerId, entityType, itemId })
-              .update(docPatch));
-          }
+          writeTasks.push({ ...taskMeta, run: conditionalUpdate(existing._id
+            ? { _id: existing._id, rev: serverRev }
+            : { storeId: targetContainerId, entityType, itemId, rev: serverRev }) });
         } else if (seenNewInBatch.has(mapKey)) {
-          writeTasks.push(() => db.collection('store_items')
-            .where({ storeId: targetContainerId, entityType, itemId })
-            .update(docPatch));
+          writeTasks.push({ ...taskMeta, run: conditionalUpdate({
+            storeId: targetContainerId, entityType, itemId, rev: db.command.lt(newRev)
+          }) });
         } else {
           seenNewInBatch.add(mapKey);
           existingMap.set(mapKey, { storeId: targetContainerId, entityType, itemId, ...docPatch });
-          writeTasks.push(() => db.collection('store_items').add({
+          writeTasks.push({ ...taskMeta, run: () => db.collection('store_items').add({
             storeId: targetContainerId,
             entityType,
             itemId,
             ...docPatch
-          }));
+          }) });
         }
         applied.push({ scope: rule.scope, entityType, itemId, rev: newRev, deleted });
         if (entityType === 'inventory') {
@@ -2423,10 +2507,35 @@ exports.main = async (event) => {
       }
 
       if (!reserveFailed) {
-        // 分批并发写入（每批 10 条），显著降低总耗时并避免打满连接池
-        for (let i = 0; i < writeTasks.length; i += 10) {
-          await Promise.all(writeTasks.slice(i, i + 10).map((fn) => fn()));
-        }
+        // 分批并发写入（每批 10 条）：allSettled 等整批结束才继续/释放锁；
+        // 每批前校验并按需续期锁，失锁中止后续批次。部分失败保留已成功
+        // 数据并返回 SYNC_PARTIAL_FAILURE，客户端原样重试幂等收敛。
+        const writeOutcome = await runWriteBatches(writeTasks, 10, async () => {
+          for (const containerId of lockedContainers) {
+            const fresh = await ensureSyncLockFresh(containerId, lockOwner, lockTokens.get(containerId));
+            if (!fresh) return false;
+            lockTokens.set(containerId, fresh);
+          }
+          return true;
+        });
+        if (writeOutcome.failures.length > 0) {
+          const failedKeys = new Set(writeOutcome.failures
+            .filter((f) => f.task)
+            .map((f) => `${f.task.scope}::${f.task.entityType}::${f.task.itemId}`));
+          pushResponse = formatResponse({
+            ok: false,
+            code: 'SYNC_PARTIAL_FAILURE',
+            error: '部分数据写入失败，请重试同步',
+            applied: applied.filter((a) => !failedKeys.has(`${a.scope}::${a.entityType}::${a.itemId}`)),
+            failed: writeOutcome.failures.map((f) => f.task
+              ? { scope: f.task.scope, entityType: f.task.entityType, itemId: f.task.itemId, error: f.error }
+              : { error: f.error }),
+            conflicts,
+            rejected,
+            brandRev: nextBrandRev,
+            storeRev: nextStoreRev
+          }, 500, httpMode);
+        } else {
 
         // 库存流水：锁内写一条汇总审计（actor 在审计文档 actorId/actorName），
         // 明细上限 50 条，避免逐条写拖慢持锁。审计失败不回滚已应用数据，
@@ -2464,6 +2573,7 @@ exports.main = async (event) => {
             updatedBy,
             ...(syncAuditWarning ? { auditWarning: syncAuditWarning } : {})
           }, 200, httpMode);
+        }
         }
       }
       } catch (pushErr) {
@@ -3245,9 +3355,10 @@ exports.main = async (event) => {
       }
       await db.collection('memberships').doc(targetMem._id).remove();
       await revokeUserSessions(targetUserId);
-      await writeAuditLog(auth, 'member.removeFromStore', 'user', targetUserId, targetStoreId,
+      const removeAuditOk = await writeAuditLog(auth, 'member.removeFromStore', 'user', targetUserId, targetStoreId,
         { role: targetMem.role, storeName: targetStore ? targetStore.name : '' });
-      return formatResponse({ ok: true, userId: targetUserId, storeId: targetStoreId }, 200, httpMode);
+      return formatResponse({ ok: true, userId: targetUserId, storeId: targetStoreId,
+        ...auditWarningFor('member.removeFromStore', removeAuditOk) }, 200, httpMode);
     }
 
     // 16d. 调店（从一家店调到另一家店）
@@ -3345,7 +3456,7 @@ exports.main = async (event) => {
       }
       await revokeUserSessions(targetUserId);
       const fromStore = auth.accessibleStores.find((s) => s.storeId === fromStoreId) || fromStoreDoc;
-      await writeAuditLog(auth, 'member.transferStore', 'user', targetUserId, toStoreId, {
+      const transferAuditOk = await writeAuditLog(auth, 'member.transferStore', 'user', targetUserId, toStoreId, {
         fromStoreId, toStoreId, role,
         fromStoreName: fromStore ? fromStore.name : '',
         toStoreName: toStore.name
@@ -3354,7 +3465,8 @@ exports.main = async (event) => {
         ok: true,
         member: targetUser
           ? memberRow(targetUser, toMem, auth.brand.brandId, toStore, toStoreId, auth.brand.name)
-          : { userId: targetUserId, storeId: toStoreId, role }
+          : { userId: targetUserId, storeId: toStoreId, role },
+        ...auditWarningFor('member.transferStore', transferAuditOk)
       }, 200, httpMode);
     }
 
@@ -3563,9 +3675,11 @@ exports.main = async (event) => {
         sessionRevoked = !isSelf;
       }
       const auditStoreId = targetMem.scopeType === 'store' ? targetMem.scopeId : auth.store.storeId;
+      let memberAuditWarning = {};
       for (const [evt, detail] of auditEvents) {
-        await writeAuditLog(auth, evt, 'user', targetUserId, auditStoreId,
+        const evtAuditOk = await writeAuditLog(auth, evt, 'user', targetUserId, auditStoreId,
           { username: targetUser.username, ...detail });
+        memberAuditWarning = { ...memberAuditWarning, ...auditWarningFor(evt, evtAuditOk) };
       }
       const targetStore = targetMem.scopeType === 'store'
         ? auth.accessibleStores.find((s) => s.storeId === targetMem.scopeId)
@@ -3574,6 +3688,7 @@ exports.main = async (event) => {
         ok: true,
         deprecated,
         sessionRevoked,
+        ...memberAuditWarning,
         member: memberRow(
           { ...targetUser, ...userPatch },
           { ...targetMem, ...memPatch },
